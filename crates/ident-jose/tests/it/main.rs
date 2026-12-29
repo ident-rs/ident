@@ -13,7 +13,7 @@ mod row_jwks_multi_alg;
 mod row_jwx;
 mod row_keys;
 mod row_limits;
-#[cfg(all(feature = "rsa-sign", feature = "es512"))]
+#[cfg(all(feature = "rsa-sign", feature = "es512", feature = "ml-dsa"))]
 mod row_node_interop;
 mod row_node_json;
 mod row_oidc_core;

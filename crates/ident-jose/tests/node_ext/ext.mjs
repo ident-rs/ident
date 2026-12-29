@@ -10,6 +10,7 @@ const JWS = {
   ES512: { hash: 'sha512', opts: { dsaEncoding: 'ieee-p1363' } },
   PS384: { hash: 'sha384', opts: PSS('sha384') },
   PS512: { hash: 'sha512', opts: PSS('sha512') },
+  'ML-DSA-65': { hash: null, opts: {} },
 };
 const jwsSign = (alg, jwk, input) =>
   crypto.sign(JWS[alg].hash, input, { key: crypto.createPrivateKey({ key: jwk, format: 'jwk' }), ...JWS[alg].opts });
