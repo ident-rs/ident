@@ -22,7 +22,7 @@ pub(crate) fn download(
     if !answer.ok {
         return Err(failed(
             &format!(
-                "The bucket {BUCKET} names no backup. The first is made in the night after `just deploy` has said that it makes them, or by `ident backup --now`."
+                "The bucket {BUCKET} names no backup. The first is made in the night after `ident deploy` has said that it makes them, or by `ident backup --now`."
             ),
             &answer,
         ));

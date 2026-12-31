@@ -40,17 +40,20 @@ gate:
 # the two Workers to deploy, in target/worker: `worker-hasher` first, then `worker`
 worker: (_out "//homelab/ident-worker:shipped" "homelab/ident-worker/worker" "worker") (_out "//homelab/ident-worker:shipped" "homelab/ident-worker/worker-hasher" "worker")
 
-# what a release holds, in target/release-files: the Workers with the licences of what is in them, the list of the crates they are built from, our crates and the checksums
-release: worker
-    rm -rf {{ target }}/release-files {{ target }}/package
+# what a release holds, in target/release-files: the Workers and the command that deploys them, with the licences of what is in them, the lists of the crates they are built from, our crates and the checksums
+release: worker (_out "//homelab/ident-worker:ident" "homelab/ident-worker/ident" "worker")
+    rm -rf {{ target }}/release-files {{ target }}/package {{ target }}/worker/COMMIT
+    [ -z "$(git status --porcelain)" ] || { echo "commit your changes first: a release names the commit it is built from" >&2; exit 1; }
+    git rev-parse HEAD > {{ target }}/worker/COMMIT
     mkdir -p {{ target }}/release-files
-    cargo about generate --locked --fail -c .ci/about.toml -m homelab/ident-worker/Cargo.toml .ci/about.hbs -o {{ target }}/worker/THIRD-PARTY.txt
+    cargo about generate --locked --fail --features cli -c .ci/about.toml -m homelab/ident-worker/Cargo.toml .ci/about.hbs -o {{ target }}/worker/THIRD-PARTY.txt
     cp "$(rustc --print sysroot)/share/doc/rust/COPYRIGHT-library.html" {{ target }}/worker/RUST-LIBRARY.html
     cp homelab/ui/font/LICENSE {{ target }}/worker/LICENSE-FONTS
     cp LICENSE LICENSE-APACHE NOTICES.md {{ target }}/worker/
     tar --sort=name --owner=0 --group=0 --numeric-owner --mtime="$(git log -1 --format=@%ct)" -C {{ target }} -czf {{ target }}/release-files/ident-worker.tar.gz worker
     cargo cyclonedx --manifest-path homelab/ident-worker/Cargo.toml --target wasm32-unknown-unknown --no-build-deps --format json --spec-version 1.5
-    cp homelab/ident-worker/ident-worker.cdx.json {{ target }}/release-files/
+    cargo cyclonedx --manifest-path homelab/ident-worker/Cargo.toml --features cli --target x86_64-unknown-linux-gnu --override-filename ident-command.cdx --no-build-deps --format json --spec-version 1.5
+    cp homelab/ident-worker/ident-worker.cdx.json homelab/ident-worker/ident-command.cdx.json {{ target }}/release-files/
     cargo package --locked --workspace --exclude ident-wipe --exclude ident-worker --exclude ident-conformance
     cp {{ target }}/package/*.crate {{ target }}/release-files/
     cd {{ target }}/release-files && sha256sum * > SHA256SUMS
