@@ -45,6 +45,32 @@ release:
   script:
     - glab release create "$CI_COMMIT_TAG" --name "ident $CI_COMMIT_TAG" --notes "$CI_COMMIT_TAG_MESSAGE" --use-package-registry target/release-files/*
 
+# After the release, since nothing takes a published version back. crates.io knows this project and this file ("trusted publishing") and gives the job a token for 30 minutes.
+# It skips what crates.io has already, so run it again if it stopped half way. It publishes nothing if a crate is new there: an owner does that crate's first version, as CONTRIBUTING.md says.
+publish:
+  image: !reference [gate, image]
+  tags: [ci-vm]
+  resource_group: gate
+  needs: [build, release]
+  rules:
+    - if: $CI_COMMIT_TAG
+  id_tokens:
+    CRATES_IO_ID_TOKEN: { aud: crates.io }
+  script:
+    - ./setup.sh
+    - |
+      version=${CI_COMMIT_TAG#v} left=0 skip=()
+      for file in target/release-files/*.crate; do
+        crate=$(basename "$file" "-$version.crate")
+        there=$(curl -fsS "https://index.crates.io/${crate:0:2}/${crate:2:2}/$crate") || { echo "$crate could not be read at crates.io: is it new?"; exit 1; }
+        case $there in *"\"vers\":\"$version\""*) skip+=(--exclude "$crate") ;; *) left=$((left + 1)) ;; esac
+      done
+      if [ "$left" = 0 ]; then echo "crates.io has them all"; exit 0; fi
+      answer=$(printf '{"jwt":"%s"}' "$CRATES_IO_ID_TOKEN" | curl -sS --fail-with-body -A ident-rs --json @- https://crates.io/api/v1/trusted_publishing/tokens) || { echo "$answer"; exit 1; }
+      CARGO_REGISTRY_TOKEN=$(node -p 'JSON.parse(fs.readFileSync(0)).token' <<< "$answer")
+      export CARGO_REGISTRY_TOKEN
+      cargo publish --locked --workspace --no-verify "${skip[@]}" # the job build has verified them
+
 # The tools of .ci/Containerfile as an image in the registry of this project, made anew when one of them changes. A job names it by the digest that the script prints last, so a new image is taken into use by a landing of its own. A failure is a warning: it is a download more often than a fault of ours, and the image in use stays.
 tools:
   image: quay.io/buildah/stable:v1.46.1-immutable@sha256:12132e724a8a5c7e6970c3fced03f3db6c8077d9afa08803df274df4cf3de846
