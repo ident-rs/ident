@@ -16,7 +16,7 @@ Welcome. Ident began as a hobby project of two people, and we want to make it a 
 
 **Run it.** [Put it on your own Cloudflare account](homelab/DEPLOY.md) as a trial (it needs the paid plan and a domain), connect your applications, and tell us what broke, what confused you and what worked.
 
-**Build it.** [`work.toml`](work.toml) lists what comes next, and your own idea is welcome too.
+**Build it.** [ROADMAP.md](ROADMAP.md) lists what comes next, and your own idea is welcome too.
 
 For anything but a way in, questions included, open an issue on [GitLab](https://gitlab.com/ident-rs/ident/-/issues) or [GitHub](https://github.com/ident-rs/ident/issues).
 

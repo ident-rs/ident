@@ -8,7 +8,7 @@ default:
 
 how := '''
 From an idea to main:
-  1. Take a task from work.toml, or your own idea. Branch from main.
+  1. Take an item from ROADMAP.md, or your own idea. Branch from main.
   2. Write the code and its test. While you do:  just check <crate>   (just fix  repairs format and lints)
   3. Break the code by hand once, see the test fail, undo it. Keep only the test.
   4. Someone who did not write the change reads it. A reader reads; the gate is not theirs to run.

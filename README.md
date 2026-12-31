@@ -14,7 +14,7 @@ We build it to run our own homelabs. The provider runs on Cloudflare Workers, so
 - **More protocols.** OpenID Connect is implemented. LDAP and RADIUS are planned.
 - **Production use.** Run it daily and have its security reviewed from outside the project. Neither has happened yet.
 
-**You can help with that.** Run a trial, build on it, or spend some AI and compute on trying to break it: [CONTRIBUTING.md](/CONTRIBUTING.md) says where to start.
+**You can help with that.** Run a trial, build on it, or spend some AI and compute on trying to break it: [CONTRIBUTING.md](/CONTRIBUTING.md) says where to start, and [ROADMAP.md](/ROADMAP.md) what comes next.
 
 Status: pre-release and not audited ([SECURITY.md](/SECURITY.md)). Any interface may change. [SCOPE.md](/SCOPE.md) says what is built and what is not.
 
