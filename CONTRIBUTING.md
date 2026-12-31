@@ -32,7 +32,9 @@ Somebody who did not write the change reads it, and an owner decides and lands i
 
 ## Release
 
-An owner lands the new version in the root `Cargo.toml` and runs `cargo publish --workspace --dry-run` there, since a published version stays for good. Then comes the tag, `git tag -a v<version>` on that commit: its message is the text of the release, which CI makes from it with the Workers and the command that deploys them, the crates, the lists of the crates the Workers and the command are built from and the checksums. `just release` builds the same files here. Last is `cargo publish --workspace`.
+An owner lands the new version in the root `Cargo.toml` and runs `cargo publish --workspace --dry-run` there, since a published version stays for good. Then comes the tag, `git tag -a v<version>` on that commit: its message is the text of the release, which CI makes from it with the Workers and the command that deploys them, the crates, the lists of the crates the Workers and the command are built from and the checksums. `just release` builds the same files here. Last, CI publishes the crates.
+
+crates.io takes them from CI alone once it knows the crate. So for a new one an owner publishes the first version by hand, adds the GitHub team with `cargo owner --add github:ident-rs:owners <crate>`, and registers this project under the crate's Settings, Trusted Publishing: GitLab, namespace `ident-rs`, project `ident`, workflow `.gitlab-ci.yml`, no environment.
 
 ## Tests and comments
 
