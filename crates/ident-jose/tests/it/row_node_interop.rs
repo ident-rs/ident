@@ -3,8 +3,8 @@ use std::io::Write;
 use std::process::{Command, Stdio};
 
 use ident_jose::{
-    Alg, EdDsa, ErrorKind, Es256, Es384, Es512, Header, Hs256, Jws, Kid, LocalAlg, Ps256, Ps384,
-    Ps512, Rs256, SecretJwk, Unsigned,
+    Alg, EdDsa, ErrorKind, Es256, Es384, Es512, Header, Hs256, Jws, Kid, LocalAlg, MlDsa65, Ps256,
+    Ps384, Ps512, Rs256, SecretJwk, Unsigned,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::value::RawValue;
@@ -39,10 +39,10 @@ const EXT: Half = Half {
     keys_path: concat!(env!("CARGO_MANIFEST_DIR"), "/tests/node_ext/ext-keys.json"),
     keys: include_str!("../node_ext/ext-keys.json"),
     section: Some("jws"),
-    algs: &["ES512", "PS384", "PS512"],
+    algs: &["ES512", "PS384", "PS512", "ML-DSA-65"],
 };
 
-const PRIVATE: [&str; 7] = ["d", "p", "q", "dp", "dq", "qi", "k"];
+const PRIVATE: [&str; 8] = ["d", "p", "q", "dp", "dq", "qi", "k", "priv"];
 
 type Fail = Box<dyn std::error::Error>;
 type Members = BTreeMap<String, Box<RawValue>>;
@@ -130,6 +130,14 @@ fn sign_rsa<A: ident_jose::BlindedAlg>(
     Ok(token.as_str().to_owned())
 }
 
+fn sign_ml_dsa(jwk: &str, kid: &str, payload: &str) -> Result<String, Fail> {
+    let key = SecretJwk::decode(jwk.as_bytes())?.signing_key::<MlDsa65>()?;
+    let header = Header::<MlDsa65>::new().with_kid(Kid::new(kid)?);
+    let token = Unsigned::<MlDsa65>::jws(header, payload.as_bytes())?
+        .sign_hedged(&key, &mut ident_testkit::seeded(7))?;
+    Ok(token.as_str().to_owned())
+}
+
 fn sign(alg: &str, jwk: &str, kid: &str, payload: &str) -> Result<String, Fail> {
     match alg {
         "RS256" => sign_rsa::<Rs256>(jwk, kid, payload),
@@ -141,6 +149,7 @@ fn sign(alg: &str, jwk: &str, kid: &str, payload: &str) -> Result<String, Fail> 
         "ES384" => sign_local::<Es384>(jwk, kid, payload),
         "EdDSA" => sign_local::<EdDsa>(jwk, kid, payload),
         "HS256" => sign_local::<Hs256>(jwk, kid, payload),
+        "ML-DSA-65" => sign_ml_dsa(jwk, kid, payload),
         other => Err(format!("unknown alg {other}").into()),
     }
 }
@@ -161,6 +170,7 @@ fn verify(alg: &str, jwk: &str, token: &str) -> Result<Vec<u8>, ident_jose::Erro
         "ES384" => verify_with::<Es384>(jwk, token),
         "EdDSA" => verify_with::<EdDsa>(jwk, token),
         "HS256" => verify_with::<Hs256>(jwk, token),
+        "ML-DSA-65" => verify_with::<MlDsa65>(jwk, token),
         _ => Err(ErrorKind::UnsupportedAlg.into()),
     }
 }
