@@ -36,7 +36,7 @@ This page describes the first public version. ["What is built"](#what-is-built) 
 
 Everything that the first version does is built and tested on a developer's machine. A trial deployment on Cloudflare has carried real sign-ins with real applications in a browser, and has sent mail. No household depends on one yet.
 
-One thing has no page yet: seeing whether last night's backup was made. [homelab/RECOVERY.md](homelab/RECOVERY.md#the-backup) has a way for it. [`work.toml`](work.toml) lists what is to be built next.
+One thing has no page yet: seeing whether last night's backup was made. [homelab/RECOVERY.md](homelab/RECOVERY.md#the-backup) has a way for it. [ROADMAP.md](ROADMAP.md) lists what is to be built next.
 
 This is not proven:
 
