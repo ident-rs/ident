@@ -1,0 +1,43 @@
+[package]
+name = "ident-jose"
+description = "JWS, JWK, JWA and JWT with each algorithm bound to its key's type and the RFC 8725 practices as the only behaviour"
+authors.workspace = true
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+readme.workspace = true
+include.workspace = true
+
+[features]
+default = ["ml-dsa"]
+es512 = ["dep:p521"]
+# Marvin residual risk (RUSTSEC-2023-0071)
+rsa-sign = ["dep:rand_core"]
+ml-dsa = ["dep:ml-dsa", "dep:rand_core"]
+
+[dependencies]
+ident-base.workspace = true
+ident-expose.workspace = true
+serde = { workspace = true, features = ["alloc", "derive"] }
+serde_json = { workspace = true, features = ["alloc", "raw_value"] }
+sha2.workspace = true
+hmac.workspace = true
+p256 = { workspace = true, features = ["ecdsa"] }
+p384 = { workspace = true, features = ["ecdsa"] }
+p521 = { version = "0.14", default-features = false, features = ["ecdsa"], optional = true }
+ecdsa = { version = "0.17", default-features = false, features = ["algorithm"] }
+ed25519-dalek.workspace = true
+ml-dsa = { workspace = true, features = ["alloc", "rand_core", "zeroize"], optional = true }
+rsa = { workspace = true, features = ["pkcs1v15"] }
+rand_core = { workspace = true, optional = true }
+
+[dev-dependencies]
+serde = { workspace = true, features = ["derive"] }
+serde_json = { workspace = true, features = ["std"] }
+ident-testkit.workspace = true
+proptest.workspace = true
+
+[lints]
+workspace = true

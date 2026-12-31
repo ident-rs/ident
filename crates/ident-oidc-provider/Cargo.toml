@@ -1,0 +1,29 @@
+[package]
+name = "ident-oidc-provider"
+description = "An OpenID Connect provider: discovery, JWKS, the authorization, token and UserInfo endpoints and the refresh grant, as steps over a store the host supplies"
+authors.workspace = true
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+readme.workspace = true
+include.workspace = true
+
+[dependencies]
+ident-base.workspace = true
+ident-expose.workspace = true
+ident-jose.workspace = true
+http.workspace = true
+serde = { workspace = true, features = ["derive", "std"] }
+serde_json = { workspace = true, features = ["std"] }
+
+[dev-dependencies]
+# signs under a context, which ident-jose has no way to do; the version is ident-jose's
+ml-dsa = { version = "0.1.3", default-features = false, features = ["alloc"] }
+ident-jose = { workspace = true, features = ["rsa-sign"] }
+proptest.workspace = true
+ident-testkit.workspace = true
+
+[lints]
+workspace = true

@@ -1,0 +1,35 @@
+load("//.bazel:defs.bzl", "ident_crate")
+
+ident_crate(
+    name = "ident-conformance",
+    bins = {
+        "demo": "src/bin/demo.rs",
+        "oidf-host": "src/main.rs",
+    },
+    deps = [
+        "//crates/ident-base",
+        "//crates/ident-factor",
+        "//crates/ident-jose",
+        "//crates/ident-oidc-provider",
+        "//crates/ident-store-memory",
+        "//crates/ident-testkit",
+        "//crates/ident-webauthn-rp",
+        "//homelab/ident-accounts",
+        "//homelab/ident-host",
+    ],
+)
+
+# what oidf/run.sh starts in its containers; built with -c opt
+genrule(
+    name = "oidf",
+    srcs = [
+        ":oidf-host",
+        "@workerd//:workerd",
+    ],
+    outs = [
+        "run/oidf-host",
+        "run/workerd",
+    ],
+    cmd = "cp $(SRCS) $(RULEDIR)/run/",
+    tags = ["manual"],
+)

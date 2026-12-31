@@ -1,0 +1,32 @@
+[package]
+name = "ident-factor"
+description = "Argon2id passwords under a PHC policy, TOTP, look-up recovery codes and one attempt throttle, as sans-IO verdicts over the ident-base store effect"
+authors.workspace = true
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+readme.workspace = true
+include.workspace = true
+
+[features]
+std = ["ident-base/std"]
+
+[dependencies]
+ident-base.workspace = true
+ident-expose.workspace = true
+sha2.workspace = true
+subtle.workspace = true
+argon2 = { version = "0.6", default-features = false, features = ["alloc", "password-hash", "zeroize"] }
+hmac = { workspace = true, features = ["zeroize"] }
+sha1 = { workspace = true, features = ["zeroize"] }
+zeroize.workspace = true
+
+[dev-dependencies]
+ident-testkit.workspace = true
+proptest.workspace = true
+serde = { workspace = true, features = ["derive", "std"] }
+
+[lints]
+workspace = true

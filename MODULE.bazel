@@ -1,0 +1,125 @@
+module(name = "ident")
+
+bazel_dep(name = "llvm", version = "0.8.28")
+bazel_dep(name = "platforms", version = "1.1.0")
+bazel_dep(name = "rules_rust", version = "0.76.2")
+bazel_dep(name = "rules_shell", version = "0.8.0")
+bazel_dep(name = "toml.bzl", version = "0.6.1")
+
+register_toolchains("@llvm//toolchain:all")
+
+rust = use_extension("@rules_rust//rust:extensions.bzl", "rust")
+rust.toolchain(
+    edition = "2024",
+    file = "//:rust-toolchain.toml",
+)
+use_repo(rust, "rust_toolchains")
+
+register_toolchains("@rust_toolchains//:all")
+
+crate = use_extension("@rules_rust//crate_universe:extensions.bzl", "crate")
+crate.from_cargo(
+    name = "crates",
+    cargo_lockfile = "//:Cargo.lock",
+    # a new crate goes here too: a change to a manifest that is not here goes unseen
+    manifests = [
+        "//:Cargo.toml",
+        "//crates/ident-base:Cargo.toml",
+        "//crates/ident-expose:Cargo.toml",
+        "//crates/ident-factor:Cargo.toml",
+        "//crates/ident-jose:Cargo.toml",
+        "//crates/ident-oidc-provider:Cargo.toml",
+        "//crates/ident-password-inprocess:Cargo.toml",
+        "//crates/ident-store-memory:Cargo.toml",
+        "//crates/ident-testkit:Cargo.toml",
+        "//crates/ident-webauthn-rp:Cargo.toml",
+        "//crates/ident-wipe:Cargo.toml",
+        "//homelab/ident-accounts:Cargo.toml",
+        "//homelab/ident-conformance:Cargo.toml",
+        "//homelab/ident-host:Cargo.toml",
+        "//homelab/ident-worker:Cargo.toml",
+    ],
+    supported_platform_triples = [
+        "x86_64-unknown-linux-gnu",
+        "wasm32-unknown-unknown",
+    ],
+)
+
+# third-party crypto, which is slow unless it is optimised; the checks of a debug build stay on in the tests here, and are not in the wasm, which ships
+SLOW = [
+    "argon2",
+    "crypto-bigint",
+    "p256",
+    "p384",
+    "p521",
+]
+
+[
+    crate.annotation(
+        crate = name,
+        rustc_flags = ["-Copt-level=3"],
+    )
+    for name in SLOW
+]
+
+[
+    crate.annotation_select(
+        crate = name,
+        rustc_flags = [
+            "-Cdebug-assertions=on",
+            "-Coverflow-checks=on",
+        ],
+        triples = ["x86_64-unknown-linux-gnu"],
+    )
+    for name in SLOW
+]
+
+# rules_rust takes no dependency under cfg(target_feature = "sse2"), and ml-kem has this one there; its version is that of Cargo.lock
+crate.annotation_select(
+    crate = "ml-kem",
+    deps_str = ["@crates__cpufeatures-0.3.2//:cpufeatures"],
+    triples = ["x86_64-unknown-linux-gnu"],
+)
+
+use_repo(crate, "crates")
+
+
+features = use_repo_rule("//.bazel:cargo.bzl", "features")
+
+features(name = "features")
+
+node = use_repo_rule("//.bazel:node.bzl", "node")
+
+node(name = "nodejs")
+
+# renovate.json finds the versions and checksums of these by their form
+http_archive = use_repo_rule("@bazel_tools//tools/build_defs/repo:http.bzl", "http_archive")
+
+# checks the types of homelab/ui; nothing of it is shipped
+http_archive(
+    name = "typescript",
+    build_file_content = """
+exports_files(["lib/tsc"])
+filegroup(name = "lib", srcs = glob(["lib/**"]), visibility = ["//visibility:public"])
+""",
+    integrity = "sha512-LSv/JtN5OWFCbptROBUlqgGaYF1f7oF8jDCvrZiGIUQJZZEfCWI6QPVzV3L/o8at0PavPSzrjVhfUPdpJvg0cg==",
+    strip_prefix = "package",
+    url = "https://registry.npmjs.org/@typescript/typescript-linux-x64/-/typescript-linux-x64-7.1.2.tgz",
+)
+
+# the same version as in homelab/ident-worker/Cargo.toml
+http_archive(
+    name = "wasm_bindgen",
+    build_file_content = 'exports_files(["wasm-bindgen"])',
+    sha256 = "9687f3bb551b9f66f37ed32a40d7913a00f7962db653054e56857bc306c3227f",
+    strip_prefix = "wasm-bindgen-0.2.130-x86_64-unknown-linux-musl",
+    url = "https://github.com/wasm-bindgen/wasm-bindgen/releases/download/0.2.130/wasm-bindgen-0.2.130-x86_64-unknown-linux-musl.tar.gz",
+)
+
+http_archive(
+    name = "workerd",
+    build_file_content = 'exports_files(["workerd"])',
+    patch_cmds = ["chmod +x workerd"],
+    sha256 = "3987463bd99bab1d8648a5a4158c20846e3f7a4a849937c676f4419ff3d858d5",
+    url = "https://github.com/cloudflare/workerd/releases/download/v1.20261120.1/workerd-linux-64.gz",
+)

@@ -1,0 +1,13 @@
+[settings]
+lockfile = true
+idiomatic_version_file_enable_tools = ["rust"] # rust-toolchain.toml says which Rust; without this mise takes it out of mise.lock
+
+[tools]
+just = "1.59.0"
+bazel = "9.4.0" # builds and tests; what it needs for that MODULE.bazel pins
+node = "26.15.1" # runs wrangler, and nothing of a build
+age = "1.4.0" # `just deploy` seals the keys file with it, so a new version is tried before it is taken
+"github:EmbarkStudios/cargo-deny" = "0.22.3"
+"npm:wrangler" = "4.177.0" # `just deploy` reads what it answers, so a new version is read before it is taken
+"github:EmbarkStudios/cargo-about" = "0.9.3" # the licences of what a Worker holds, for `just release`
+"github:CycloneDX/cyclonedx-rust-cargo" = "cargo-cyclonedx-0.5.10" # the list of the crates the Workers are built from, for `just release`

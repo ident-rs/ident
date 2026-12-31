@@ -1,0 +1,23 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<title>{{title}}</title>
+<link rel="preload" href="{{assets}}/geist.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="{{assets}}/base.css">
+{{scripts}}
+</head>
+<body>
+<a class="skip" href="#main">Skip to the content</a>
+{{bar}}
+<main id="main" tabindex="-1">
+<h1>{{title}}</h1>
+<noscript><p>This page needs JavaScript. Only a script can ask your browser for a passkey or send what you decide.</p></noscript>
+<p id="status" role="status"></p>
+<div id="alert" role="alert" tabindex="-1"></div>
+{{content}}
+</main>
+</body>
+</html>

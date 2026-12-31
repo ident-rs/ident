@@ -1,0 +1,6 @@
+# what cargo-about takes into THIRD-PARTY.txt of a release: the crates compiled into a Worker
+accepted = ["MIT", "Apache-2.0", "BSD-3-Clause", "Unicode-3.0"]
+targets = ["wasm32-unknown-unknown"]
+ignore-build-dependencies = true
+ignore-dev-dependencies = true
+private = { ignore = true }

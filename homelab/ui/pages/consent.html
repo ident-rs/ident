@@ -1,0 +1,27 @@
+<title>Allow this application?</title>
+<link rel="preload" as="fetch" href="/api/v1/account" crossorigin>
+<div id="closed" data-heading="Not open to this account" hidden>
+<p data-who>You are signed in as <strong data-field="username"></strong>.</p>
+<p><bdi><strong data-field="client"></strong></bdi> is not open to this account. If it should be, ask the person who runs this service.</p>
+<div class="choice"><button id="back" class="plain" type="button">Go back</button><a data-other class="button plain" href="/login">Use another account</a></div>
+</div>
+<div id="consent" data-heading="Allow this application?" hidden>
+<p><span data-who>You are signed in as <strong data-field="username"></strong>.</span> <a data-other href="/login">Use another account</a></p>
+<p><bdi><strong data-field="client"></strong></bdi> <span class="beside" data-field="beside"></span> asks to:</p>
+<ul id="scopes"></ul>
+<p id="resource">For use at <strong data-field="resource"></strong>.</p>
+<p>Allow it only if you know it and came here from it.</p>
+<p id="remembering" class="check"><input id="remember" type="checkbox" autocomplete="off"><label for="remember">Remember that I allow this</label></p>
+<div class="choice"><button id="deny" class="plain" type="button">Do not allow</button><button id="allow" class="plain" type="button">Allow</button></div>
+</div>
+{{scopes}}
+<template id="say-loading">Reading.</template>
+<template id="say-sending">Sending.</template>
+<template id="say-sent">Taking you back. If this page stays, go back to the application.</template>
+<template id="say-missing"><p>This link is not complete. Go back to the application and start again.</p></template>
+<template id="say-gone"><p>This question is over. Go back to the application and start again.</p></template>
+<template id="say-signed-out"><p>You are signed out. Go back to the application and start again.</p></template>
+<template id="say-busy"><p>The server is busy. Try again in a moment.</p></template>
+<template id="say-limited"><p>Too many attempts. Try again in <span data-field="seconds"></span> seconds.</p></template>
+<template id="say-unreachable"><p>There was no answer. Check your connection, then try again.</p></template>
+<template id="say-failed"><p>Something went wrong here. Try again later.</p></template>

@@ -1,0 +1,9 @@
+load("//.bazel:defs.bzl", "ident_crate")
+
+ident_crate(
+    name = "ident-testkit",
+    deps = [
+        "//crates/ident-base",
+        "//crates/ident-store-memory",
+    ],
+)

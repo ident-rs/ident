@@ -1,0 +1,51 @@
+{
+  "$schema": "https://docs.renovatebot.com/renovate-schema.json",
+  "extends": ["config:recommended", "group:allNonMajor"],
+  "timezone": "America/New_York",
+  "schedule": ["before 6am on monday"],
+  "minimumReleaseAge": "7 days",
+  "minimumReleaseAgeBehaviour": "timestamp-optional",
+  "prHourlyLimit": 0,
+  "osvVulnerabilityAlerts": true,
+  "packageRules": [
+    {
+      "description": "Before 1.0 a minor version may break us, and the crypto crates move together: a merge request of their own",
+      "matchManagers": ["cargo"],
+      "matchUpdateTypes": ["minor"],
+      "matchCurrentVersion": "/^0\\./",
+      "groupName": "crates before 1.0"
+    }
+  ],
+  "customManagers": [
+    {
+      "description": "mise itself, which setup.sh downloads",
+      "customType": "regex",
+      "managerFilePatterns": ["/^setup\\.sh$/"],
+      "matchStrings": ["mise_version=(?<currentValue>\\S+)\\s+mise_sha256=(?<currentDigest>[a-f0-9]{64})"],
+      "depNameTemplate": "jdx/mise",
+      "datasourceTemplate": "github-release-attachments"
+    },
+    {
+      "description": "What a build downloads from GitHub: workerd, and wasm-bindgen, which has to move with the crate",
+      "customType": "regex",
+      "managerFilePatterns": ["/^MODULE\\.bazel$/"],
+      "matchStrings": ["sha256 = \"(?<currentDigest>[a-f0-9]{64})\",\\s+(?:strip_prefix = \"[^\"]+\",\\s+)?url = \"https://github\\.com/(?<depName>[^/]+/[^/]+)/releases/download/(?<currentValue>[^/]+)/[^\"]+\""],
+      "datasourceTemplate": "github-release-attachments"
+    },
+    {
+      "description": "TypeScript, which npm names by version and checksum",
+      "customType": "regex",
+      "managerFilePatterns": ["/^MODULE\\.bazel$/"],
+      "matchStrings": ["integrity = \"(?<currentDigest>sha512-[^\"]+)\",\\s+strip_prefix = \"package\",\\s+url = \"https://registry\\.npmjs\\.org/@typescript/typescript-linux-x64/-/typescript-linux-x64-(?<currentValue>[^\"]+)\\.tgz\""],
+      "depNameTemplate": "typescript",
+      "datasourceTemplate": "custom.typescript",
+      "versioningTemplate": "npm"
+    }
+  ],
+  "customDatasources": {
+    "typescript": {
+      "defaultRegistryUrlTemplate": "https://registry.npmjs.org/@typescript%2Ftypescript-linux-x64",
+      "transformTemplates": ["{ \"releases\": [$each(versions, function($v, $k) { { \"version\": $k, \"digest\": $v.dist.integrity, \"releaseTimestamp\": $lookup($$.time, $k) } })] }"]
+    }
+  }
+}

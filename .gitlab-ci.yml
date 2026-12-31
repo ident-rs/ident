@@ -1,0 +1,86 @@
+# The gate once more, for each landing on main, on a machine of its own. The gate on your machine decides; nobody waits for this one.
+# However fast changes land, it takes one machine: a newer landing ends the gate of an older one, and two jobs never run side by side.
+workflow:
+  auto_cancel: { on_new_commit: interruptible }
+  rules:
+    - if: $CI_PIPELINE_SOURCE == "push" && $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH
+    - if: $CI_COMMIT_TAG =~ /^v/
+    - if: $CI_PIPELINE_SOURCE == "schedule"
+
+gate:
+  image: $CI_REGISTRY_IMAGE/ci@sha256:343a7cf382b9a91243a3cd42e19004cf6d99f13aee962900bc3231e107717039
+  tags: [ci-vm]
+  interruptible: true
+  resource_group: gate
+  rules:
+    - if: $CI_PIPELINE_SOURCE == "push"
+  script:
+    - ./setup.sh # brings in what mise.toml or rust-toolchain.toml changed since the image was made; mise itself and Fedora's packages are the image's
+    - just gate
+
+# A tag `v<version>` that passes the gate becomes a release, with the tag's message as its text. `just release` says what is in it.
+build:
+  image: !reference [gate, image]
+  tags: [ci-vm]
+  resource_group: gate
+  needs: [gate]
+  rules:
+    - if: $CI_COMMIT_TAG
+  script:
+    - grep -qxF "version = \"${CI_COMMIT_TAG#v}\"" Cargo.toml # a tag for another version than the crates have stops here
+    - ./setup.sh
+    - just release
+  artifacts:
+    paths: [target/release-files/]
+    expire_in: 1 week # the release keeps its own copy
+
+release:
+  image: registry.gitlab.com/gitlab-org/cli:v1.141.0@sha256:81ed73eacd1fd9d95a5d2e2b259f915beed16a5e8d9d7a5e13f63976ec696578
+  tags: [ci-vm]
+  needs: [build]
+  rules:
+    - if: $CI_COMMIT_TAG
+  variables:
+    GLAB_ENABLE_CI_AUTOLOGIN: "true"
+  script:
+    - glab release create "$CI_COMMIT_TAG" --name "ident $CI_COMMIT_TAG" --notes "$CI_COMMIT_TAG_MESSAGE" --use-package-registry target/release-files/*
+
+# The tools of .ci/Containerfile as an image in the registry of this project, made anew when one of them changes. A job names it by the digest that the script prints last, so a new image is taken into use by a landing of its own. A failure is a warning: it is a download more often than a fault of ours, and the image in use stays.
+tools:
+  image: quay.io/buildah/stable:v1.46.1-immutable@sha256:12132e724a8a5c7e6970c3fced03f3db6c8077d9afa08803df274df4cf3de846
+  tags: [ci-vm]
+  resource_group: gate
+  allow_failure: true
+  rules:
+    - if: $CI_COMMIT_TAG
+      when: never
+    - if: $CI_PIPELINE_SOURCE == "push"
+      changes: [.ci/Containerfile, .mise/**/*, mise.lock, mise.toml, rust-toolchain.toml, setup.sh]
+  variables:
+    BUILDAH_ISOLATION: chroot
+    STORAGE_DRIVER: vfs
+    TOOLS: $CI_REGISTRY_IMAGE/ci:$CI_COMMIT_SHA
+  script:
+    - echo "$CI_REGISTRY_PASSWORD" | buildah login -u "$CI_REGISTRY_USER" --password-stdin "$CI_REGISTRY"
+    - buildah build -f .ci/Containerfile -t "$TOOLS" .
+    - buildah push --compression-format zstd --digestfile digest "$TOOLS"
+    - echo "$CI_REGISTRY_IMAGE/ci@$(cat digest)"
+
+# Once a week, by a schedule: proposes the updates of what we pin, as renovate.json says. RENOVATE_TOKEN is a variable of the environment `renovate` alone, so that no other job sees it.
+renovate:
+  image: { name: "docker.io/renovate/renovate:45.54.1@sha256:b58e539b0be3e1f1189aabcb1157f1ab45a63f94318970fd1b59646dfa555c15", entrypoint: [""] }
+  tags: [ci-vm]
+  resource_group: gate
+  environment: { name: renovate, action: access }
+  timeout: 30 minutes
+  retry: { max: 1, when: runner_system_failure }
+  rules:
+    - if: $CI_PIPELINE_SOURCE == "schedule"
+  variables:
+    GIT_STRATEGY: none
+    RENOVATE_PLATFORM: gitlab
+    RENOVATE_ENDPOINT: $CI_API_V4_URL
+    RENOVATE_REPOSITORIES: $CI_PROJECT_PATH
+    RENOVATE_ONBOARDING: "false"
+  script:
+    - renovate

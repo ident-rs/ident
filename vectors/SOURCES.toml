@@ -1,0 +1,354 @@
+# Where every file of vectors/ comes from. ../NOTICES.md holds the works, their licences and notices. Those in *-derived are made from the standards, with the keys of the others or test keys of their own; tools/ holds most of the scripts.
+
+[source."wycheproof"]
+url = "https://github.com/C2SP/wycheproof"
+revision = "65ca494727a52944c204441c860b039e6786b99b"
+licence = "Apache-2.0"
+changes = "none"
+files = [
+  "wycheproof/ecdsa_secp256r1_sha256_p1363_test.json",
+  "wycheproof/ecdsa_secp256r1_sha256_test.json",
+  "wycheproof/ecdsa_secp384r1_sha384_p1363_test.json",
+  "wycheproof/ecdsa_secp384r1_sha384_test.json",
+  "wycheproof/LICENSE",
+  "wycheproof/ed25519_test.json",
+  "wycheproof/hmac_sha256_test.json",
+  "wycheproof/hmac_sha384_test.json",
+  "wycheproof/hmac_sha512_test.json",
+  "wycheproof/json_web_key_test.json",
+  "wycheproof/json_web_signature_test.json",
+  "wycheproof/rsa_pss_2048_sha256_mgf1_32_test.json",
+  "wycheproof/rsa_pss_2048_sha384_mgf1_48_test.json",
+  "wycheproof/rsa_pss_4096_sha512_mgf1_64_test.json",
+  "wycheproof/rsa_signature_2048_sha256_test.json",
+  "wycheproof/rsa_signature_3072_sha384_test.json",
+  "wycheproof/rsa_signature_4096_sha512_test.json",
+  "wycheproof/ecdsa_secp521r1_sha512_p1363_test.json",
+  "wycheproof/mldsa_44_verify_test.json",
+  "wycheproof/mldsa_65_verify_test.json",
+  "wycheproof/mldsa_87_verify_test.json",
+]
+
+[source."rfc4226"]
+url = "https://www.rfc-editor.org/rfc/rfc4226.txt"
+revision = "RFC 4226 appendix D"
+licence = "LicenseRef-BCP78-2005"
+files = [
+  "rfc4226/hotp.json",
+]
+
+[source."rfc6238"]
+url = "https://www.rfc-editor.org/rfc/rfc6238.txt"
+revision = "RFC 6238 appendix B, seeds from appendix A"
+licence = "LicenseRef-IETF-Trust"
+files = [
+  "rfc6238/totp.json",
+]
+
+[source."rfc7515"]
+url = "https://www.rfc-editor.org/rfc/rfc7515.txt"
+revision = "RFC 7515 appendix A.1-A.3, A.5"
+licence = "LicenseRef-IETF-Trust"
+files = [
+  "rfc7515/jws.json",
+]
+
+[source."rfc7636"]
+url = "https://www.rfc-editor.org/rfc/rfc7636.txt"
+revision = "RFC 7636 appendix B, section 4.1"
+licence = "LicenseRef-IETF-Trust"
+files = [
+  "rfc7636/pkce.json",
+]
+
+[source."rfc7638"]
+url = "https://www.rfc-editor.org/rfc/rfc7638.txt"
+revision = "RFC 7638 section 3.1"
+licence = "LicenseRef-IETF-Trust"
+files = [
+  "rfc7638/thumbprint.json",
+]
+
+[source."rfc9106"]
+url = "https://www.rfc-editor.org/rfc/rfc9106.txt"
+revision = "RFC 9106 section 5.3"
+licence = "LicenseRef-IETF-Trust"
+files = [
+  "rfc9106/argon2id.json",
+]
+
+[source."phc-winner-argon2"]
+url = "https://github.com/P-H-C/phc-winner-argon2"
+revision = "f57e61e19229e23c4445b85494dbf7c07de721cb, src/test.c (sha256 ec518844e823fb6a1bd38f79f2b5d1bbddf23f490c0a343c450aa8e3f5af5988)"
+licence = "CC0-1.0 OR Apache-2.0"
+changes = "the Argon2id version 19 test values of src/test.c, taken out of the C source and written as JSON (2026-11-28)"
+files = [
+  "phc-winner-argon2/argon2id.json",
+  "phc-winner-argon2/LICENSE",
+]
+
+[source."rfc8725-derived"]
+url = "https://www.rfc-editor.org/rfc/rfc8725.txt"
+revision = "RFC 8725 section 3.1 with RFC 7515 section 4.1.1"
+licence = "MIT OR Apache-2.0"
+files = [
+  "rfc8725-derived/jws-alg.json",
+]
+
+[source."w3c-webauthn-3-exam-spike"]
+url = "https://www.w3.org/TR/webauthn-3/"
+revision = "W3C WebAuthn L3 section 16.2"
+licence = "LicenseRef-W3C-2023"
+changes = "the values of section 16.2 written as JSON, and copies with one value altered that must be refused"
+files = [
+  "w3c-webauthn-3/exam-spike/assertion-none-es256.json",
+]
+
+[source."w3c-webauthn-3"]
+url = "https://www.w3.org/TR/webauthn-3/"
+revision = "https://www.w3.org/TR/2026/REC-webauthn-3-20260825/ (spec html sha256 157030c980d44a3ce4b1ec5bcfaa16790c7dfefac20709af6ed2b11c7120970b)"
+licence = "LicenseRef-W3C-2023"
+changes = "the examples of section 16 written as JSON"
+files = [
+  "w3c-webauthn-3/android-key.json",
+  "w3c-webauthn-3/apple.json",
+  "w3c-webauthn-3/attestation-root.json",
+  "w3c-webauthn-3/fido-u2f.json",
+  "w3c-webauthn-3/none.json",
+  "w3c-webauthn-3/packed.json",
+  "w3c-webauthn-3/tpm.json",
+]
+
+[source."android-key-attestation"]
+url = "https://github.com/google/android-key-attestation"
+revision = "f9846cd019289f1788cec65b062d9f81c0c4884c"
+licence = "Apache-2.0"
+changes = "none; two of the four chains of src/test/resources/der"
+files = [
+  "android-key-attestation/LICENSE",
+  "android-key-attestation/der/algorithm_EC_SecurityLevel_StrongBox/cert0.der",
+  "android-key-attestation/der/algorithm_EC_SecurityLevel_StrongBox/cert1.der",
+  "android-key-attestation/der/algorithm_EC_SecurityLevel_StrongBox/cert2.der",
+  "android-key-attestation/der/algorithm_EC_SecurityLevel_StrongBox/cert3.der",
+  "android-key-attestation/der/algorithm_EC_SecurityLevel_TEE/cert0.der",
+  "android-key-attestation/der/algorithm_EC_SecurityLevel_TEE/cert1.der",
+  "android-key-attestation/der/algorithm_EC_SecurityLevel_TEE/cert2.der",
+  "android-key-attestation/der/algorithm_EC_SecurityLevel_TEE/cert3.der",
+]
+
+[source."webauthn-rp-derived-ext"]
+url = "https://www.w3.org/TR/webauthn-3/"
+revision = "https://www.w3.org/TR/2026/REC-webauthn-3-20260825/ (spec html sha256 157030c980d44a3ce4b1ec5bcfaa16790c7dfefac20709af6ed2b11c7120970b) sections 5.1, 5.1.8-5.1.10, 5.11, 6.1, 7.1, 7.2, 8.2-8.4, 8.6, 8.8, 10.1, 13.1; RFC 5280 4.1, 4.2.1; RFC 9052/9053 COSE; RFC 8032; RFC 6979 (deterministic ECDSA); TPM 2.0 Part 2 (TPMT_PUBLIC, TPMS_ATTEST)"
+licence = "(MIT OR Apache-2.0) AND LicenseRef-W3C-2023"
+changes = "own cases; a case quotes the step it tests, unmodified"
+files = [
+  "webauthn-rp-derived/attestation-object.json",
+  "webauthn-rp-derived/attestation.json",
+  "webauthn-rp-derived/attestation-android-key.json",
+  "webauthn-rp-derived/attestation-apple.json",
+  "webauthn-rp-derived/attestation-fido-u2f.json",
+  "webauthn-rp-derived/attestation-tpm.json",
+  "webauthn-rp-derived/authentication.json",
+  "webauthn-rp-derived/browser-binding.json",
+  "webauthn-rp-derived/chains.json",
+  "webauthn-rp-derived/cose.json",
+  "webauthn-rp-derived/limits.json",
+  "webauthn-rp-derived/options-json.json",
+  "webauthn-rp-derived/origins.json",
+  "webauthn-rp-derived/registration-ids.json",
+  "webauthn-rp-derived/response-json.json",
+]
+
+[source."rfc7520-jwk"]
+url = "https://www.rfc-editor.org/rfc/rfc7520.txt"
+revision = "RFC 7520 section 3"
+licence = "LicenseRef-IETF-Trust"
+files = [
+  "rfc7520/jwk.json",
+]
+
+[source."rfc7520-jws"]
+url = "https://www.rfc-editor.org/rfc/rfc7520.txt"
+revision = "RFC 7520 section 4"
+licence = "LicenseRef-IETF-Trust"
+files = [
+  "rfc7520/jws.json",
+]
+
+[source."rfc7520-jwe"]
+url = "https://www.rfc-editor.org/rfc/rfc7520.txt"
+revision = "RFC 7520 section 5"
+licence = "LicenseRef-IETF-Trust"
+files = [
+  "rfc7520/jwe.json",
+]
+
+[source."rfc7518"]
+url = "https://www.rfc-editor.org/rfc/rfc7518.txt"
+revision = "RFC 7518 appendix C"
+licence = "LicenseRef-IETF-Trust"
+files = [
+  "rfc7518/appendix-c.json",
+]
+
+[source."rfc7515-a4-a7"]
+url = "https://www.rfc-editor.org/rfc/rfc7515.txt"
+revision = "RFC 7515 appendix A.4-A.7"
+licence = "LicenseRef-IETF-Trust"
+files = [
+  "rfc7515/appendix-a4-a7.json",
+]
+
+[source."rfc8037"]
+url = "https://www.rfc-editor.org/rfc/rfc8037.txt"
+revision = "RFC 8037 appendix A"
+licence = "LicenseRef-IETF-Trust"
+files = [
+  "rfc8037/appendix-a.json",
+]
+
+[source."rfc9964"]
+url = "https://www.rfc-editor.org/rfc/rfc9964.txt"
+revision = "RFC 9964 appendix A.1"
+licence = "LicenseRef-IETF-Trust"
+files = [
+  "rfc9964/appendix-a.json",
+]
+
+[source."rfc9964-cose"]
+url = "https://www.rfc-editor.org/rfc/rfc9964.txt"
+revision = "RFC 9964 appendix A.2"
+licence = "LicenseRef-IETF-Trust"
+changes = "of each example `key`, `raw_to_be_signed` and `raw_signature` only, their folded lines joined"
+files = [
+  "rfc9964/cose.json",
+]
+
+[source."acvp"]
+url = "https://github.com/usnistgov/ACVP-Server"
+revision = "c719d09ba78c58c8a2083f0967c23fafb2e088bc"
+licence = "LicenseRef-NIST-software"
+changes = "keyGen: the ML-DSA-65 cases only, as one flat list, without `deferred` and `sk` (2026-12-21); sigVer: the ML-DSA-65 cases of the external interface without prehash only, as one flat list, without `deferred`, `sk` and `hashAlg`, and those of ML-DSA-44 and ML-DSA-87 likewise in a file of their own, with `parameterSet` in each case (2026-12-27)"
+files = [
+  "acvp/ML-DSA-44-87-sigVer-FIPS204.json",
+  "acvp/ML-DSA-keyGen-FIPS204.json",
+  "acvp/ML-DSA-sigVer-FIPS204.json",
+  "acvp/LICENSE",
+]
+
+[source."jose-derived"]
+url = "https://www.rfc-editor.org/rfc/rfc7515.txt"
+revision = "RFC 7515, 7517, 7518, 7519, 7638, 7797, 8037, 8725, 9068, 9964, 10070 sections named per case; keys from sources rfc7515, rfc7515-a4-a7, rfc7520-jwk, rfc7520-jwe, rfc8037, rfc9964, wycheproof"
+licence = "(MIT OR Apache-2.0) AND LicenseRef-IETF-Trust AND Apache-2.0"
+changes = "own cases; only keys are copied"
+files = [
+  "jose-derived/akp.json",
+  "jose-derived/claims.json",
+  "jose-derived/header.json",
+  "jose-derived/jwks.json",
+  "jose-derived/jwks-multi-alg.json",
+  "jose-derived/keys.json",
+  "jose-derived/limits.json",
+  "jose-derived/thumbprint.json",
+  "jose-derived/typ.json",
+]
+
+[source."node-interop"]
+url = "https://www.rfc-editor.org/rfc/rfc7520.txt"
+revision = "keys from RFC 7520 (the RSA key and the P-384 key), RFC 7518 appendix C (P-256), RFC 8037 appendix A (Ed25519) and the HMAC key of RFC 7515 A.1; the same values as sources rfc7520-jwk, rfc7518, rfc8037 and rfc7515"
+licence = "(MIT OR Apache-2.0) AND LicenseRef-IETF-Trust"
+files = [
+  "node-interop/keys.json",
+  "node-interop/node.mjs",
+]
+
+[source."jwx"]
+url = "https://github.com/lestrrat-go/jwx"
+revision = "v4.8.0, built with Go 1.27.5, whose standard library does the arithmetic, ML-DSA-65 included; its output only, no code or data of it"
+licence = "MIT OR Apache-2.0"
+changes = "made once (2026-12-27): for each algorithm a fresh key of crypto/rand (RSA 2048 bits, HMAC as long as its hash, EC keys drawn until `x` begins with a zero octet), read with jwk.Import, given `alg`, `use` and, by jwk.AssignKeyID, its RFC 7638 thumbprint as `kid`; the claims of one jwt.Builder signed with jwt.Sign, for ES* again until `R` begins with a zero octet; `general` is jws.Sign with jws.WithJSON under the ES256 and the EdDSA key. `jwk` is what jwx writes for the public key, or for the HMAC key. The private keys are not kept"
+files = [
+  "jwx/tokens.json",
+]
+
+[source."factor-derived"]
+url = "https://www.rfc-editor.org/rfc/rfc6238.txt"
+revision = "RFC 6238 4.2, 5.2 and appendix B; RFC 4226 5.3; seeds from source rfc6238; Crockford, Base 32 (https://www.crockford.com/base32.html, dated 2019-03-04), the symbol table, no text copied"
+licence = "(MIT OR Apache-2.0) AND LicenseRef-IETF-Trust"
+files = [
+  "factor-derived/recovery.json",
+  "factor-derived/totp.json",
+]
+
+[source."webauthn-rp-derived"]
+url = "https://www.w3.org/TR/webauthn-3/"
+revision = "https://www.w3.org/TR/2026/REC-webauthn-3-20260825/ (spec html sha256 157030c980d44a3ce4b1ec5bcfaa16790c7dfefac20709af6ed2b11c7120970b) sections 6.1, 6.5, 7.1, 7.2, 8.7; RFC 8949 3, 4.2.1, 5.6; CTAP2 canonical CBOR; RFC 6979 A.2.5 key"
+licence = "(MIT OR Apache-2.0) AND LicenseRef-W3C-2023 AND LicenseRef-IETF-Trust"
+changes = "own cases; a case quotes the step it tests, unmodified"
+files = [
+  "webauthn-rp-derived/authenticator-data.json",
+  "webauthn-rp-derived/cbor.json",
+  "webauthn-rp-derived/exam-spike-refusals.json",
+  "webauthn-rp-derived/client-data.json",
+  "webauthn-rp-derived/registration.json",
+]
+
+[source."oidc-core"]
+url = "https://openid.net/specs/openid-connect-core-1_0.html"
+revision = "OpenID Connect Core 1.0 incorporating errata set 2, December 15, 2023, appendix A (text file as published in gitlab.com/openid/conformance-suite library/specs/openid at 7808858bb274ebcb440fd7ef5a07c8e0220d34b0)"
+licence = "LicenseRef-OIDF"
+files = [
+  "oidc-core/key.json",
+  "oidc-core/id-tokens.json",
+]
+
+[source."java-webauthn-server"]
+url = "https://github.com/Yubico/java-webauthn-server"
+revision = "3a7edfb2609696808e8daad2508115bd43d88d3f"
+licence = "BSD-2-Clause"
+changes = "made once (2026-12-27): the responses written as cases of this crate, their octets unchanged as hexadecimal; `source` names the file each is in; with the roots of Apple, Microsoft and Yubico, certificates that sources simplewebauthn, java-webauthn-server and webauthn-framework hold"
+files = [
+  "webauthn-recorded/java-webauthn-server.json",
+  "webauthn-recorded/yubikey-ml-dsa.json",
+  "webauthn-recorded/LICENSE.java-webauthn-server",
+]
+
+[source."webauthn-framework"]
+url = "https://github.com/web-auth/webauthn-framework"
+revision = "929fbac820d303634a66503cfe5fa3995bf98167"
+licence = "MIT"
+changes = "made once (2026-12-27): the responses written as cases of this crate, their octets unchanged as hexadecimal; `source` names the file each is in; the registration of `windows-hello-rs256`, whose source holds the key and the sign-in alone, is made here around that key"
+files = [
+  "webauthn-recorded/webauthn-framework.json",
+  "webauthn-recorded/LICENSE.webauthn-framework",
+]
+
+[source."py_webauthn"]
+url = "https://github.com/duo-labs/py_webauthn"
+revision = "79ff4533e6b1d54271a9da45ac5d91d51f198104"
+licence = "BSD-3-Clause"
+changes = "made once (2026-12-27): the responses written as cases of this crate, their octets unchanged as hexadecimal; `source` names the file each is in; the registration of `es384-key`, whose source holds the key and the sign-in alone, is made here around that key"
+files = [
+  "webauthn-recorded/py_webauthn.json",
+  "webauthn-recorded/LICENSE.py_webauthn",
+]
+
+[source."simplewebauthn"]
+url = "https://github.com/MasterKale/SimpleWebAuthn"
+revision = "f01eb2cc226ca148cdfd1df6dbcee10cea5ec37a"
+licence = "MIT"
+changes = "made once (2026-12-27): the responses written as cases of this crate, their octets unchanged as hexadecimal; `source` names the file each is in"
+files = [
+  "webauthn-recorded/simplewebauthn.json",
+  "webauthn-recorded/LICENSE.simplewebauthn",
+]
+
+[source."cctv-age"]
+url = "https://github.com/C2SP/CCTV"
+revision = "b88c4b206254ac543df240097e0f1fcc6a664821"
+licence = "0BSD OR CC0-1.0 OR Unlicense"
+changes = "made once (2026-12-27): six files of age/testdata written as JSON; of the streams the lengths and SHA-256 digests alone; `recipient` is what age-keygen 1.4.0 prints for the identity, and `plain` of `hybrid` is the text of the published digest"
+files = [
+  "cctv-age/hybrid.json",
+  "cctv-age/stream.json",
+]

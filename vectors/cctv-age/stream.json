@@ -1,0 +1,45 @@
+{
+ "source": "C2SP CCTV age/testdata, the files whose ciphertext is zeros but for the tags: `length` bytes in clear with the SHA-256 `plain`; `payload` is the SHA-256 of what follows the header",
+ "cases": [
+  {
+   "id": "stream_empty_payload",
+   "file_key": "59454c4c4f57205355424d4152494e45",
+   "nonce": "eecf62c7ce91b433274e68d4f2f9134c",
+   "length": 0,
+   "plain": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+   "payload": "dd06c096182040d72fad9449239ec8ffcd09662aaf41136bc795b2dec239c69a"
+  },
+  {
+   "id": "stream_last_chunk_full",
+   "file_key": "59454c4c4f57205355424d4152494e45",
+   "nonce": "eecf62c7ce91b433274e68d4f2f9134c",
+   "length": 65536,
+   "plain": "ef179a156754d0f05daeef54ee027d6ac1cd29bb319b438f795c66dc28703603",
+   "payload": "99c6c373166c3cc7169338ec3ad122f0f9cd4beaeaf4ab85d67706abfb04fa64"
+  },
+  {
+   "id": "stream_two_chunks",
+   "file_key": "59454c4c4f57205355424d4152494e45",
+   "nonce": "eecf62c7ce91b433274e68d4f2f9134c",
+   "length": 131072,
+   "plain": "8dac04a865d04089ed7af2e0012c0e2395be14932cb2c8bf7b070da18768fad9",
+   "payload": "56cc73dafc08a0aeec3065e3a544c1cf620f8c4babb8556831f7d4aa80b77834"
+  },
+  {
+   "id": "stream_three_chunks",
+   "file_key": "59454c4c4f57205355424d4152494e45",
+   "nonce": "eecf62c7ce91b433274e68d4f2f9134c",
+   "length": 196608,
+   "plain": "82a4963a84d8982b7a70871897b4b3d00c17fbd9db9484afd767e94c50ee1e0f",
+   "payload": "51afe0c0f2945fb3d914bb20f1744cab39956942284c63e832db7c81b9705e7c"
+  },
+  {
+   "id": "stream_257_chunks",
+   "file_key": "59454c4c4f57205355424d4152494e45",
+   "nonce": "eecf62c7ce91b433274e68d4f2f9134c",
+   "length": 16777217,
+   "plain": "698cc451a23bb9a78ac87feb1232e70242be0fbd53d66fdda3353d5908a2b787",
+   "payload": "d540593f4461ef52cc3574d4dff4743fd976b21dca0612fb03783ae8a46f06b2"
+  }
+ ]
+}

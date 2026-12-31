@@ -1,0 +1,6 @@
+load("//.bazel:defs.bzl", "ident_crate")
+
+ident_crate(
+    name = "ident-wipe",
+    dev_deps = ["//crates/ident-base"],
+)

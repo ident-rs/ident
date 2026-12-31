@@ -1,0 +1,34 @@
+[package]
+name = "ident-base"
+description = "Shared vocabulary for the identity primitives: time, entropy, secrets, digests, strict base64url and the store effect"
+authors.workspace = true
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+readme.workspace = true
+include.workspace = true
+
+[features]
+std = []
+rand_core = ["dep:rand_core"]
+serde = ["dep:serde"]
+
+[dependencies]
+ident-expose.workspace = true
+base64ct.workspace = true
+sha2.workspace = true
+subtle.workspace = true
+zeroize.workspace = true
+rand_core = { workspace = true, optional = true }
+serde = { workspace = true, optional = true }
+
+[dev-dependencies]
+serde = { workspace = true, features = ["derive"] }
+ident-testkit.workspace = true
+proptest.workspace = true
+serde_json = { workspace = true, features = ["std"] }
+
+[lints]
+workspace = true

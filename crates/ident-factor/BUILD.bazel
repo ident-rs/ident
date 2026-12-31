@@ -1,0 +1,10 @@
+load("//.bazel:defs.bzl", "ident_crate")
+
+ident_crate(
+    name = "ident-factor",
+    dev_deps = ["//crates/ident-testkit"],
+    deps = [
+        "//crates/ident-base",
+        "//crates/ident-expose",
+    ],
+)

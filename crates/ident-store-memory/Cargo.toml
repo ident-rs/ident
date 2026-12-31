@@ -1,0 +1,35 @@
+[package]
+name = "ident-store-memory"
+description = "The in-memory reference store, which every store-conformance case is run against"
+authors.workspace = true
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+readme.workspace = true
+include.workspace = true
+
+[dependencies]
+ident-base.workspace = true
+
+[dev-dependencies]
+ident-testkit.workspace = true
+
+# the workspace lints, but disallowed_methods at deny so its receipt mint can expect it
+[lints.rust]
+unsafe_code = "forbid"
+unreachable_pub = "forbid"
+renamed_and_removed_lints = "forbid"
+
+[lints.clippy]
+unwrap_used = "forbid"
+expect_used = "forbid"
+panic = "forbid"
+indexing_slicing = "forbid"
+as_conversions = "forbid"
+print_stdout = "forbid"
+dbg_macro = "forbid"
+disallowed_methods = "deny"
+disallowed_types = "forbid"
+disallowed_macros = "forbid"

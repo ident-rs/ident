@@ -1,0 +1,25 @@
+[package]
+name = "ident-password-inprocess"
+description = "The password and one-time-code login of ident-factor with the hash computed by the caller, for a host of one process"
+authors.workspace = true
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+readme.workspace = true
+include.workspace = true
+
+[dependencies]
+ident-base.workspace = true
+ident-factor.workspace = true
+
+[dev-dependencies]
+ident-testkit.workspace = true
+# the text argon2 itself writes for a hash
+argon2 = { version = "0.6", default-features = false, features = ["alloc", "password-hash"] }
+# the secret types are shown not to serialize
+serde.workspace = true
+
+[lints]
+workspace = true

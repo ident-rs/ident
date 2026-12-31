@@ -1,0 +1,13 @@
+exports_files([
+    "Cargo.lock",
+    "Cargo.toml",
+    "clippy.toml",
+    "mise.lock",
+    "rust-toolchain.toml",
+])
+
+filegroup(
+    name = "vectors",
+    srcs = glob(["vectors/**"]),
+    visibility = ["//visibility:public"],
+)

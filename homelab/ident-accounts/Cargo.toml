@@ -1,0 +1,27 @@
+[package]
+name = "ident-accounts"
+description = "Accounts, sessions, enrolment, the two login methods, recovery, admin operations and the audit log, as sans-IO steps over the ident-base store effect"
+authors.workspace = true
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+include.workspace = true
+
+[dependencies]
+ident-base = { workspace = true, features = ["std"] }
+ident-expose.workspace = true
+ident-factor = { workspace = true, features = ["std"] }
+ident-webauthn-rp = { workspace = true, features = ["std"] }
+ident-oidc-provider.workspace = true
+aes-gcm = { version = "0.11", default-features = false, features = ["aes", "alloc", "zeroize"] }
+sha1 = { workspace = true, features = ["zeroize"] }
+sha2.workspace = true
+zeroize.workspace = true
+
+[dev-dependencies]
+ident-testkit = { workspace = true, features = ["authenticator"] }
+
+[lints]
+workspace = true

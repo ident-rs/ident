@@ -1,0 +1,28 @@
+<title>Set up this service</title>
+<form id="names" data-part="names" novalidate method="post">
+<p>You become the first administrator. The username cannot be changed later. The email address counts as confirmed, so give your own.</p>
+<label for="username">Username</label>
+<input id="username" type="text" autocomplete="username" autocapitalize="none" spellcheck="false" required aria-describedby="username-rule">
+<p id="username-rule" class="rule">A small letter first, then small letters, digits, - or _, or a dot between two of them, at most 32.</p>
+<label for="email">Email address</label>
+<input id="email" type="email" autocomplete="email" required aria-describedby="email-rule">
+<p id="email-rule" class="rule">A whole address, such as ada@example.com.</p>
+<label for="name">Full name</label>
+<input id="name" type="text" autocomplete="name" required aria-describedby="name-rule">
+<p id="name-rule" class="rule">1 to 64 characters.</p>
+<button id="found" type="submit">Create my account</button>
+</form>
+{{enrolment}}
+<template id="say-inside"><p>Passkeys may not work inside another app. Open the setup link in your usual browser.</p></template>
+<template id="say-password-only"><p>This browser cannot make passkeys. Open the setup link in another browser, or use a password in the next step.</p></template>
+<template id="say-unsupported"><p>This browser cannot make passkeys. Open the setup link in another browser.</p></template>
+<template id="say-cookieless"><p>This page needs cookies, and this browser did not keep them. Allow cookies here, or use another browser. Then open the whole setup link again. If you created your account already, the link is used up: ask the person who runs this service for a new one.</p></template>
+<template id="say-unlinked"><p>Open the whole setup link again, or <a href="/login">sign in</a>.</p></template>
+<template id="say-sending">Creating your account.</template>
+<template id="say-malformed"><p>The service did not take these names. Check each field.</p></template>
+<template id="say-gone"><p>This setup link was used or is not right. Sign in, or ask the person who runs this service for a new one.</p></template>
+<template id="say-cancelled"><p>No passkey was made. Check that this device has a screen lock and try again, or choose your phone when asked.</p></template>
+<template id="say-ended"><p>This took too long, or was finished elsewhere. Sign in, or ask the person who runs this service for a new link.</p></template>
+<template id="say-unkept"><p>This took too long, or was finished elsewhere. Delete the new passkey on your device, then sign in, or ask the person who runs this service for a new link.</p></template>
+<template id="say-unseen"><p>Try to sign in, then make new recovery codes under Your account. If you cannot, ask the person who runs this service for a new link.</p></template>
+<template id="say-replaced"><p>Another account was opened in this browser meanwhile, so nothing was set here. Ask the person who runs this service for a new link.</p></template>

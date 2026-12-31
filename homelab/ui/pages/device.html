@@ -1,0 +1,39 @@
+<title>Sign in a device</title>
+<link rel="preload" as="fetch" href="/api/v1/account" crossorigin>
+<form id="typing" data-view="code" hidden novalidate method="post">
+<p>A device or a program shows you a code. Type it here.</p>
+<label for="code">Code</label>
+<input id="code" type="text" autocomplete="off" autocapitalize="characters" spellcheck="false" required aria-describedby="code-rule">
+<p id="code-rule" class="rule">Eight letters, none of them a vowel.</p>
+<p><strong>Nobody here will ever send you one.</strong> Whoever does wants to get in as you.</p>
+<button type="submit">Go on</button>
+</form>
+<section id="question" data-view="question" hidden>
+<p>Sign in a device as <strong data-field="username"></strong>? If that is not you, <a href="/login?new">sign in as yourself</a>, then come back to <a href="/device">this page</a>.</p>
+<p><bdi><strong data-field="client"></strong></bdi> <span class="beside" data-field="beside"></span> on that device will be signed in as you. The device asked <span data-ago="now">less than a minute</span><span data-ago="one">1 minute</span><span data-ago="more"><span data-field="minutes"></span> minutes</span> ago, to:</p>
+<ul id="scopes"></ul>
+<p id="resource">For use at <strong data-field="resource"></strong>.</p>
+<p>Go on only if you started this yourself, on a device in front of you. <strong>If somebody sent you this code, say no.</strong></p>
+<div class="choice"><button id="deny" class="plain" type="button">No</button><button id="allow" class="plain" type="button">Yes, sign it in</button></div>
+</section>
+{{proof}}
+<p id="not-you" hidden>You did not start this? Open <a href="/account">your account</a> and press <strong>End all, here too</strong>.</p>
+{{scopes}}
+<template id="say-loading">Reading.</template>
+<template id="say-unread"><p>Your account could not be read. Check your connection, then load this page again.</p></template>
+<template id="say-sending">Sending.</template>
+<template id="say-allowed">Done. Go back to your device.</template>
+<template id="say-denied">The device was not signed in.</template>
+<template id="say-mistyped"><p>That is not such a code.</p></template>
+<template id="say-missing"><p>This code does not work. Check it, or have the device show a new one.</p></template>
+<template id="say-forbidden"><p>This application is not open to <strong data-field="username"></strong>. If that is not you, <a href="/login?new">sign in as yourself</a>, then come back to <a href="/device">this page</a>. If it is, ask the person who runs this service.</p></template>
+<template id="say-over"><p>This question is over. Look at your device. If it did not go on, type its code again.</p></template>
+<template id="say-lost"><p>No answer came. Look at your device. If it did not go on, answer again.</p></template>
+<template id="say-stranger"><p>This browser is not known here any more. <a href="/login?new">Sign in again</a>, then come back to <a href="/device">this page</a>.</p></template>
+<template id="say-signed-out"><p>You are not signed in here any more. <a href="/login?device">Sign in</a>, then type the code again.</p></template>
+<template id="say-unproven"><p>Not confirmed, so nothing was sent.</p></template>
+<template id="say-check"><p>Fill in the marked field.</p></template>
+<template id="say-busy"><p>The service is busy. Try again in a moment.</p></template>
+<template id="say-limited"><p>Too many tries. Wait <span data-field="seconds"></span> seconds.</p></template>
+<template id="say-unreachable"><p>No answer came. Check your connection, then try again.</p></template>
+<template id="say-failed"><p>Something went wrong here. Try again later, or tell the person who runs this service.</p></template>

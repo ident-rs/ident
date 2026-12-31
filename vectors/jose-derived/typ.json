@@ -1,0 +1,821 @@
+{
+ "source": "the typ of access tokens (RFC 9068), client assertions (RFC 10070) and kinds that predate explicit typing, issued and read (iss, aud, leeway 60, now 1700000000); derived by tools/derive_jose.py from keys pinned under vectors/ (RFC 7515 A.1-A.4, RFC 7520 3 and 5.4, RFC 8037 A); one spec section per case in `spec`",
+ "cases": [
+  {
+   "id": "issue-access",
+   "op": "jwt_issue",
+   "token_kind": "access_token",
+   "alg": "HS256",
+   "jwk": {
+    "kty": "oct",
+    "k": "AyM1SysPpbyDfgZld3umj1qzKObwVMkoqQ-EstJQLr_T-1qS0gZH75aKtMN3Yj0iPS4hcgUuTwjAzZr1Z9CAow"
+   },
+   "claims": {
+    "iss": "https://issuer.example",
+    "aud": "client-1",
+    "exp": 1700000300,
+    "iat": 1699999990
+   },
+   "policy": {
+    "iss": "https://issuer.example",
+    "aud": "client-1",
+    "leeway": 60
+   },
+   "now": 1700000000,
+   "spec": "RFC 9068 2.1 (the typ value used SHOULD be at+jwt)",
+   "expect": {
+    "ok": true,
+    "typ": "at+jwt"
+   }
+  },
+  {
+   "id": "issue-assertion",
+   "op": "jwt_issue",
+   "token_kind": "client_assertion",
+   "alg": "HS256",
+   "jwk": {
+    "kty": "oct",
+    "k": "AyM1SysPpbyDfgZld3umj1qzKObwVMkoqQ-EstJQLr_T-1qS0gZH75aKtMN3Yj0iPS4hcgUuTwjAzZr1Z9CAow"
+   },
+   "claims": {
+    "iss": "https://issuer.example",
+    "aud": "client-1",
+    "exp": 1700000300,
+    "iat": 1699999990
+   },
+   "policy": {
+    "iss": "https://issuer.example",
+    "aud": "client-1",
+    "leeway": 60
+   },
+   "now": 1700000000,
+   "spec": "RFC 10070 4 (client authentication JWTs SHOULD be explicitly typed)",
+   "expect": {
+    "ok": true,
+    "typ": "client-authentication+jwt"
+   }
+  },
+  {
+   "id": "issue-generic",
+   "op": "jwt_issue",
+   "token_kind": "generic",
+   "alg": "HS256",
+   "jwk": {
+    "kty": "oct",
+    "k": "AyM1SysPpbyDfgZld3umj1qzKObwVMkoqQ-EstJQLr_T-1qS0gZH75aKtMN3Yj0iPS4hcgUuTwjAzZr1Z9CAow"
+   },
+   "claims": {
+    "iss": "https://issuer.example",
+    "aud": "client-1",
+    "exp": 1700000300,
+    "iat": 1699999990
+   },
+   "policy": {
+    "iss": "https://issuer.example",
+    "aud": "client-1",
+    "leeway": 60
+   },
+   "now": 1700000000,
+   "spec": "RFC 7519 5.1 (it is RECOMMENDED that JWT be used)",
+   "expect": {
+    "ok": true,
+    "typ": "JWT"
+   }
+  },
+  {
+   "id": "access-at-jwt",
+   "op": "jwt_claims",
+   "token_kind": "access_token",
+   "alg": "HS256",
+   "jwk": {
+    "kty": "oct",
+    "k": "AyM1SysPpbyDfgZld3umj1qzKObwVMkoqQ-EstJQLr_T-1qS0gZH75aKtMN3Yj0iPS4hcgUuTwjAzZr1Z9CAow"
+   },
+   "jwt": "eyJhbGciOiJIUzI1NiIsInR5cCI6ImF0K2p3dCJ9.eyJpc3MiOiJodHRwczovL2lzc3Vlci5leGFtcGxlIiwiYXVkIjoiY2xpZW50LTEiLCJleHAiOjE3MDAwMDAzMDAsImlhdCI6MTY5OTk5OTk5MH0.hV_uiVbeht5fhZodRqP7sFqfHmO-FeBwiYx2F9zVHfU",
+   "policy": {
+    "iss": "https://issuer.example",
+    "aud": "client-1",
+    "leeway": 60
+   },
+   "now": 1700000000,
+   "spec": "RFC 9068 4",
+   "expect": {
+    "ok": true
+   }
+  },
+  {
+   "id": "access-application-prefix",
+   "op": "jwt_claims",
+   "token_kind": "access_token",
+   "alg": "HS256",
+   "jwk": {
+    "kty": "oct",
+    "k": "AyM1SysPpbyDfgZld3umj1qzKObwVMkoqQ-EstJQLr_T-1qS0gZH75aKtMN3Yj0iPS4hcgUuTwjAzZr1Z9CAow"
+   },
+   "jwt": "eyJhbGciOiJIUzI1NiIsInR5cCI6ImFwcGxpY2F0aW9uL2F0K2p3dCJ9.eyJpc3MiOiJodHRwczovL2lzc3Vlci5leGFtcGxlIiwiYXVkIjoiY2xpZW50LTEiLCJleHAiOjE3MDAwMDAzMDAsImlhdCI6MTY5OTk5OTk5MH0.PmyO4FoGfjlmHb0Bgl_N1d7vWip_ZnLEeDwLY2_lQ_0",
+   "policy": {
+    "iss": "https://issuer.example",
+    "aud": "client-1",
+    "leeway": 60
+   },
+   "now": 1700000000,
+   "spec": "RFC 9068 4 (or application/at+jwt)",
+   "expect": {
+    "ok": true
+   }
+  },
+  {
+   "id": "access-upper-case",
+   "op": "jwt_claims",
+   "token_kind": "access_token",
+   "alg": "HS256",
+   "jwk": {
+    "kty": "oct",
+    "k": "AyM1SysPpbyDfgZld3umj1qzKObwVMkoqQ-EstJQLr_T-1qS0gZH75aKtMN3Yj0iPS4hcgUuTwjAzZr1Z9CAow"
+   },
+   "jwt": "eyJhbGciOiJIUzI1NiIsInR5cCI6ImF0K0pXVCJ9.eyJpc3MiOiJodHRwczovL2lzc3Vlci5leGFtcGxlIiwiYXVkIjoiY2xpZW50LTEiLCJleHAiOjE3MDAwMDAzMDAsImlhdCI6MTY5OTk5OTk5MH0.0feM6GEs31neGW3xZ0xPPzzMTZfhX3D3Cqx8uWmG5Eo",
+   "policy": {
+    "iss": "https://issuer.example",
+    "aud": "client-1",
+    "leeway": 60
+   },
+   "now": 1700000000,
+   "spec": "RFC 9068 3 (the header of its example says at+JWT) with RFC 7515 4.1.9 with RFC 2045 5.1 (a media type is compared without case)",
+   "expect": {
+    "ok": true
+   }
+  },
+  {
+   "id": "access-application-upper-case",
+   "op": "jwt_claims",
+   "token_kind": "access_token",
+   "alg": "HS256",
+   "jwk": {
+    "kty": "oct",
+    "k": "AyM1SysPpbyDfgZld3umj1qzKObwVMkoqQ-EstJQLr_T-1qS0gZH75aKtMN3Yj0iPS4hcgUuTwjAzZr1Z9CAow"
+   },
+   "jwt": "eyJhbGciOiJIUzI1NiIsInR5cCI6IkFwcGxpY2F0aW9uL0FUK0pXVCJ9.eyJpc3MiOiJodHRwczovL2lzc3Vlci5leGFtcGxlIiwiYXVkIjoiY2xpZW50LTEiLCJleHAiOjE3MDAwMDAzMDAsImlhdCI6MTY5OTk5OTk5MH0.xzzPuz2Aa2ADRvUBXkjY4IYNFUlcInaLg0DcfujgthI",
+   "policy": {
+    "iss": "https://issuer.example",
+    "aud": "client-1",
+    "leeway": 60
+   },
+   "now": 1700000000,
+   "spec": "RFC 7515 4.1.9 with RFC 2045 5.1 (a media type is compared without case)",
+   "expect": {
+    "ok": true
+   }
+  },
+  {
+   "id": "access-absent",
+   "op": "jwt_claims",
+   "token_kind": "access_token",
+   "alg": "HS256",
+   "jwk": {
+    "kty": "oct",
+    "k": "AyM1SysPpbyDfgZld3umj1qzKObwVMkoqQ-EstJQLr_T-1qS0gZH75aKtMN3Yj0iPS4hcgUuTwjAzZr1Z9CAow"
+   },
+   "jwt": "eyJhbGciOiJIUzI1NiJ9.eyJpc3MiOiJodHRwczovL2lzc3Vlci5leGFtcGxlIiwiYXVkIjoiY2xpZW50LTEiLCJleHAiOjE3MDAwMDAzMDAsImlhdCI6MTY5OTk5OTk5MH0.HOkPG1oXV7ECy4tVZpCiy3YgEpSOtp0L27DwkoMdUr4",
+   "policy": {
+    "iss": "https://issuer.example",
+    "aud": "client-1",
+    "leeway": 60
+   },
+   "now": 1700000000,
+   "spec": "RFC 9068 4 (reject tokens carrying any other value)",
+   "expect": {
+    "ok": false,
+    "kind": "Type"
+   }
+  },
+  {
+   "id": "access-empty",
+   "op": "jwt_claims",
+   "token_kind": "access_token",
+   "alg": "HS256",
+   "jwk": {
+    "kty": "oct",
+    "k": "AyM1SysPpbyDfgZld3umj1qzKObwVMkoqQ-EstJQLr_T-1qS0gZH75aKtMN3Yj0iPS4hcgUuTwjAzZr1Z9CAow"
+   },
+   "jwt": "eyJhbGciOiJIUzI1NiIsInR5cCI6IiJ9.eyJpc3MiOiJodHRwczovL2lzc3Vlci5leGFtcGxlIiwiYXVkIjoiY2xpZW50LTEiLCJleHAiOjE3MDAwMDAzMDAsImlhdCI6MTY5OTk5OTk5MH0.i25H1U9fbTHUibVLHAACwXn8AwcpxLqlE9OcDjX_0iI",
+   "policy": {
+    "iss": "https://issuer.example",
+    "aud": "client-1",
+    "leeway": 60
+   },
+   "now": 1700000000,
+   "spec": "RFC 9068 4 (reject tokens carrying any other value)",
+   "expect": {
+    "ok": false,
+    "kind": "Type"
+   }
+  },
+  {
+   "id": "access-jwt",
+   "op": "jwt_claims",
+   "token_kind": "access_token",
+   "alg": "HS256",
+   "jwk": {
+    "kty": "oct",
+    "k": "AyM1SysPpbyDfgZld3umj1qzKObwVMkoqQ-EstJQLr_T-1qS0gZH75aKtMN3Yj0iPS4hcgUuTwjAzZr1Z9CAow"
+   },
+   "jwt": "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJodHRwczovL2lzc3Vlci5leGFtcGxlIiwiYXVkIjoiY2xpZW50LTEiLCJleHAiOjE3MDAwMDAzMDAsImlhdCI6MTY5OTk5OTk5MH0.FM2fQ6TRqD6pnkrbK649RnT8FVxoovCq05MUDzePzGI",
+   "policy": {
+    "iss": "https://issuer.example",
+    "aud": "client-1",
+    "leeway": 60
+   },
+   "now": 1700000000,
+   "spec": "RFC 9068 4 (reject tokens carrying any other value): an ID token offered as an access token",
+   "expect": {
+    "ok": false,
+    "kind": "Type"
+   }
+  },
+  {
+   "id": "access-client-authentication",
+   "op": "jwt_claims",
+   "token_kind": "access_token",
+   "alg": "HS256",
+   "jwk": {
+    "kty": "oct",
+    "k": "AyM1SysPpbyDfgZld3umj1qzKObwVMkoqQ-EstJQLr_T-1qS0gZH75aKtMN3Yj0iPS4hcgUuTwjAzZr1Z9CAow"
+   },
+   "jwt": "eyJhbGciOiJIUzI1NiIsInR5cCI6ImNsaWVudC1hdXRoZW50aWNhdGlvbitqd3QifQ.eyJpc3MiOiJodHRwczovL2lzc3Vlci5leGFtcGxlIiwiYXVkIjoiY2xpZW50LTEiLCJleHAiOjE3MDAwMDAzMDAsImlhdCI6MTY5OTk5OTk5MH0.ZmyFr2d4dYhHbktwTSxIUIBQjNwSqL7PDvjCchMvnI4",
+   "policy": {
+    "iss": "https://issuer.example",
+    "aud": "client-1",
+    "leeway": 60
+   },
+   "now": 1700000000,
+   "spec": "RFC 9068 4 (reject tokens carrying any other value): a client assertion offered as an access token",
+   "expect": {
+    "ok": false,
+    "kind": "Type"
+   }
+  },
+  {
+   "id": "access-longer",
+   "op": "jwt_claims",
+   "token_kind": "access_token",
+   "alg": "HS256",
+   "jwk": {
+    "kty": "oct",
+    "k": "AyM1SysPpbyDfgZld3umj1qzKObwVMkoqQ-EstJQLr_T-1qS0gZH75aKtMN3Yj0iPS4hcgUuTwjAzZr1Z9CAow"
+   },
+   "jwt": "eyJhbGciOiJIUzI1NiIsInR5cCI6ImF0K2p3dHgifQ.eyJpc3MiOiJodHRwczovL2lzc3Vlci5leGFtcGxlIiwiYXVkIjoiY2xpZW50LTEiLCJleHAiOjE3MDAwMDAzMDAsImlhdCI6MTY5OTk5OTk5MH0.GssVra1ZGzP6mzho0OzL8e4t-KWZKtZbMwmY9c8M2P4",
+   "policy": {
+    "iss": "https://issuer.example",
+    "aud": "client-1",
+    "leeway": 60
+   },
+   "now": 1700000000,
+   "spec": "RFC 9068 4 (reject tokens carrying any other value)",
+   "expect": {
+    "ok": false,
+    "kind": "Type"
+   }
+  },
+  {
+   "id": "access-shorter",
+   "op": "jwt_claims",
+   "token_kind": "access_token",
+   "alg": "HS256",
+   "jwk": {
+    "kty": "oct",
+    "k": "AyM1SysPpbyDfgZld3umj1qzKObwVMkoqQ-EstJQLr_T-1qS0gZH75aKtMN3Yj0iPS4hcgUuTwjAzZr1Z9CAow"
+   },
+   "jwt": "eyJhbGciOiJIUzI1NiIsInR5cCI6ImF0K2p3In0.eyJpc3MiOiJodHRwczovL2lzc3Vlci5leGFtcGxlIiwiYXVkIjoiY2xpZW50LTEiLCJleHAiOjE3MDAwMDAzMDAsImlhdCI6MTY5OTk5OTk5MH0.EGGG7quqlrHsg5D_mZurmEG4eKG8mQXbvba9G0CChfc",
+   "policy": {
+    "iss": "https://issuer.example",
+    "aud": "client-1",
+    "leeway": 60
+   },
+   "now": 1700000000,
+   "spec": "RFC 9068 4 (reject tokens carrying any other value)",
+   "expect": {
+    "ok": false,
+    "kind": "Type"
+   }
+  },
+  {
+   "id": "access-prefix-twice",
+   "op": "jwt_claims",
+   "token_kind": "access_token",
+   "alg": "HS256",
+   "jwk": {
+    "kty": "oct",
+    "k": "AyM1SysPpbyDfgZld3umj1qzKObwVMkoqQ-EstJQLr_T-1qS0gZH75aKtMN3Yj0iPS4hcgUuTwjAzZr1Z9CAow"
+   },
+   "jwt": "eyJhbGciOiJIUzI1NiIsInR5cCI6ImFwcGxpY2F0aW9uL2FwcGxpY2F0aW9uL2F0K2p3dCJ9.eyJpc3MiOiJodHRwczovL2lzc3Vlci5leGFtcGxlIiwiYXVkIjoiY2xpZW50LTEiLCJleHAiOjE3MDAwMDAzMDAsImlhdCI6MTY5OTk5OTk5MH0.WhQPDIe4JZGpQuIvqen6E7B5FCGfLdv3SbFayt48Ypc",
+   "policy": {
+    "iss": "https://issuer.example",
+    "aud": "client-1",
+    "leeway": 60
+   },
+   "now": 1700000000,
+   "spec": "RFC 9068 4 (reject tokens carrying any other value)",
+   "expect": {
+    "ok": false,
+    "kind": "Type"
+   }
+  },
+  {
+   "id": "access-other-tree",
+   "op": "jwt_claims",
+   "token_kind": "access_token",
+   "alg": "HS256",
+   "jwk": {
+    "kty": "oct",
+    "k": "AyM1SysPpbyDfgZld3umj1qzKObwVMkoqQ-EstJQLr_T-1qS0gZH75aKtMN3Yj0iPS4hcgUuTwjAzZr1Z9CAow"
+   },
+   "jwt": "eyJhbGciOiJIUzI1NiIsInR5cCI6InRleHQvYXQrand0In0.eyJpc3MiOiJodHRwczovL2lzc3Vlci5leGFtcGxlIiwiYXVkIjoiY2xpZW50LTEiLCJleHAiOjE3MDAwMDAzMDAsImlhdCI6MTY5OTk5OTk5MH0.V48M2HvYcK41kS8L9HMohdHe5k9LyvF7ijXep_JhmRQ",
+   "policy": {
+    "iss": "https://issuer.example",
+    "aud": "client-1",
+    "leeway": 60
+   },
+   "now": 1700000000,
+   "spec": "RFC 9068 4 (reject tokens carrying any other value)",
+   "expect": {
+    "ok": false,
+    "kind": "Type"
+   }
+  },
+  {
+   "id": "access-prefix-alone",
+   "op": "jwt_claims",
+   "token_kind": "access_token",
+   "alg": "HS256",
+   "jwk": {
+    "kty": "oct",
+    "k": "AyM1SysPpbyDfgZld3umj1qzKObwVMkoqQ-EstJQLr_T-1qS0gZH75aKtMN3Yj0iPS4hcgUuTwjAzZr1Z9CAow"
+   },
+   "jwt": "eyJhbGciOiJIUzI1NiIsInR5cCI6ImFwcGxpY2F0aW9uLyJ9.eyJpc3MiOiJodHRwczovL2lzc3Vlci5leGFtcGxlIiwiYXVkIjoiY2xpZW50LTEiLCJleHAiOjE3MDAwMDAzMDAsImlhdCI6MTY5OTk5OTk5MH0.bgTjxVdHo3Y7ohyd2D9LcG7-_7x0NJwmHRDhIgOm-mA",
+   "policy": {
+    "iss": "https://issuer.example",
+    "aud": "client-1",
+    "leeway": 60
+   },
+   "now": 1700000000,
+   "spec": "RFC 9068 4 (reject tokens carrying any other value)",
+   "expect": {
+    "ok": false,
+    "kind": "Type"
+   }
+  },
+  {
+   "id": "access-prefix-other",
+   "op": "jwt_claims",
+   "token_kind": "access_token",
+   "alg": "HS256",
+   "jwk": {
+    "kty": "oct",
+    "k": "AyM1SysPpbyDfgZld3umj1qzKObwVMkoqQ-EstJQLr_T-1qS0gZH75aKtMN3Yj0iPS4hcgUuTwjAzZr1Z9CAow"
+   },
+   "jwt": "eyJhbGciOiJIUzI1NiIsInR5cCI6ImFwcGxpY2F0aW9uLmF0K2p3dCJ9.eyJpc3MiOiJodHRwczovL2lzc3Vlci5leGFtcGxlIiwiYXVkIjoiY2xpZW50LTEiLCJleHAiOjE3MDAwMDAzMDAsImlhdCI6MTY5OTk5OTk5MH0.RaJdF9a0iPh-7ZgMY7_4bx4IcyYYrC2DdedN18tPs20",
+   "policy": {
+    "iss": "https://issuer.example",
+    "aud": "client-1",
+    "leeway": 60
+   },
+   "now": 1700000000,
+   "spec": "RFC 9068 4 (reject tokens carrying any other value)",
+   "expect": {
+    "ok": false,
+    "kind": "Type"
+   }
+  },
+  {
+   "id": "access-alg-none",
+   "op": "jwt_claims",
+   "token_kind": "access_token",
+   "alg": "HS256",
+   "jwk": {
+    "kty": "oct",
+    "k": "AyM1SysPpbyDfgZld3umj1qzKObwVMkoqQ-EstJQLr_T-1qS0gZH75aKtMN3Yj0iPS4hcgUuTwjAzZr1Z9CAow"
+   },
+   "jwt": "eyJhbGciOiJub25lIiwidHlwIjoiYXQrand0In0.eyJpc3MiOiJodHRwczovL2lzc3Vlci5leGFtcGxlIiwiYXVkIjoiY2xpZW50LTEiLCJleHAiOjE3MDAwMDAzMDAsImlhdCI6MTY5OTk5OTk5MH0.",
+   "policy": {
+    "iss": "https://issuer.example",
+    "aud": "client-1",
+    "leeway": 60
+   },
+   "now": 1700000000,
+   "spec": "RFC 9068 2.1 and 4 (the value none is refused) with RFC 8725 3.1",
+   "expect": {
+    "ok": false,
+    "kind": "AlgMismatch"
+   }
+  },
+  {
+   "id": "access-not-signed",
+   "op": "jwt_claims",
+   "token_kind": "access_token",
+   "alg": "HS256",
+   "jwk": {
+    "kty": "oct",
+    "k": "AyM1SysPpbyDfgZld3umj1qzKObwVMkoqQ-EstJQLr_T-1qS0gZH75aKtMN3Yj0iPS4hcgUuTwjAzZr1Z9CAow"
+   },
+   "jwt": "eyJhbGciOiJIUzI1NiIsInR5cCI6ImF0K2p3dCJ9.eyJpc3MiOiJodHRwczovL2lzc3Vlci5leGFtcGxlIiwiYXVkIjoiY2xpZW50LTEiLCJleHAiOjE3MDAwMDAzMDAsImlhdCI6MTY5OTk5OTk5MH0.",
+   "policy": {
+    "iss": "https://issuer.example",
+    "aud": "client-1",
+    "leeway": 60
+   },
+   "now": 1700000000,
+   "spec": "RFC 9068 2.1 (JWT access tokens MUST be signed)",
+   "expect": {
+    "ok": false,
+    "kind": "BadSignature"
+   }
+  },
+  {
+   "id": "access-signature-changed",
+   "op": "jwt_claims",
+   "token_kind": "access_token",
+   "alg": "HS256",
+   "jwk": {
+    "kty": "oct",
+    "k": "AyM1SysPpbyDfgZld3umj1qzKObwVMkoqQ-EstJQLr_T-1qS0gZH75aKtMN3Yj0iPS4hcgUuTwjAzZr1Z9CAow"
+   },
+   "jwt": "eyJhbGciOiJIUzI1NiIsInR5cCI6ImF0K2p3dCJ9.eyJpc3MiOiJodHRwczovL2lzc3Vlci5leGFtcGxlIiwiYXVkIjoiY2xpZW50LTEiLCJleHAiOjE3MDAwMDAzMDAsImlhdCI6MTY5OTk5OTk5MH0.AV_uiVbeht5fhZodRqP7sFqfHmO-FeBwiYx2F9zVHfU",
+   "policy": {
+    "iss": "https://issuer.example",
+    "aud": "client-1",
+    "leeway": 60
+   },
+   "now": 1700000000,
+   "spec": "RFC 9068 4 (the resource server MUST validate the signature)",
+   "expect": {
+    "ok": false,
+    "kind": "BadSignature"
+   }
+  },
+  {
+   "id": "assertion-typed",
+   "op": "jwt_claims",
+   "token_kind": "client_assertion",
+   "alg": "HS256",
+   "jwk": {
+    "kty": "oct",
+    "k": "AyM1SysPpbyDfgZld3umj1qzKObwVMkoqQ-EstJQLr_T-1qS0gZH75aKtMN3Yj0iPS4hcgUuTwjAzZr1Z9CAow"
+   },
+   "jwt": "eyJhbGciOiJIUzI1NiIsInR5cCI6ImNsaWVudC1hdXRoZW50aWNhdGlvbitqd3QifQ.eyJpc3MiOiJodHRwczovL2lzc3Vlci5leGFtcGxlIiwiYXVkIjoiY2xpZW50LTEiLCJleHAiOjE3MDAwMDAzMDAsImlhdCI6MTY5OTk5OTk5MH0.ZmyFr2d4dYhHbktwTSxIUIBQjNwSqL7PDvjCchMvnI4",
+   "policy": {
+    "iss": "https://issuer.example",
+    "aud": "client-1",
+    "leeway": 60
+   },
+   "now": 1700000000,
+   "spec": "RFC 10070 4",
+   "expect": {
+    "ok": true
+   }
+  },
+  {
+   "id": "assertion-application-prefix",
+   "op": "jwt_claims",
+   "token_kind": "client_assertion",
+   "alg": "HS256",
+   "jwk": {
+    "kty": "oct",
+    "k": "AyM1SysPpbyDfgZld3umj1qzKObwVMkoqQ-EstJQLr_T-1qS0gZH75aKtMN3Yj0iPS4hcgUuTwjAzZr1Z9CAow"
+   },
+   "jwt": "eyJhbGciOiJIUzI1NiIsInR5cCI6ImFwcGxpY2F0aW9uL2NsaWVudC1hdXRoZW50aWNhdGlvbitqd3QifQ.eyJpc3MiOiJodHRwczovL2lzc3Vlci5leGFtcGxlIiwiYXVkIjoiY2xpZW50LTEiLCJleHAiOjE3MDAwMDAzMDAsImlhdCI6MTY5OTk5OTk5MH0.VvfupvSl4SFOKrY686_uyvHIlnKcNHDh_fYCcOTqrc8",
+   "policy": {
+    "iss": "https://issuer.example",
+    "aud": "client-1",
+    "leeway": 60
+   },
+   "now": 1700000000,
+   "spec": "RFC 10070 4 with RFC 7515 4.1.9",
+   "expect": {
+    "ok": true
+   }
+  },
+  {
+   "id": "assertion-upper-case",
+   "op": "jwt_claims",
+   "token_kind": "client_assertion",
+   "alg": "HS256",
+   "jwk": {
+    "kty": "oct",
+    "k": "AyM1SysPpbyDfgZld3umj1qzKObwVMkoqQ-EstJQLr_T-1qS0gZH75aKtMN3Yj0iPS4hcgUuTwjAzZr1Z9CAow"
+   },
+   "jwt": "eyJhbGciOiJIUzI1NiIsInR5cCI6IkNsaWVudC1BdXRoZW50aWNhdGlvbitKV1QifQ.eyJpc3MiOiJodHRwczovL2lzc3Vlci5leGFtcGxlIiwiYXVkIjoiY2xpZW50LTEiLCJleHAiOjE3MDAwMDAzMDAsImlhdCI6MTY5OTk5OTk5MH0.8wAHAMjpIlnDvX56iXDYo9v3vm9DtHKI445fihQ9Rto",
+   "policy": {
+    "iss": "https://issuer.example",
+    "aud": "client-1",
+    "leeway": 60
+   },
+   "now": 1700000000,
+   "spec": "RFC 7515 4.1.9 with RFC 2045 5.1 (a media type is compared without case)",
+   "expect": {
+    "ok": true
+   }
+  },
+  {
+   "id": "assertion-absent",
+   "op": "jwt_claims",
+   "token_kind": "client_assertion",
+   "alg": "HS256",
+   "jwk": {
+    "kty": "oct",
+    "k": "AyM1SysPpbyDfgZld3umj1qzKObwVMkoqQ-EstJQLr_T-1qS0gZH75aKtMN3Yj0iPS4hcgUuTwjAzZr1Z9CAow"
+   },
+   "jwt": "eyJhbGciOiJIUzI1NiJ9.eyJpc3MiOiJodHRwczovL2lzc3Vlci5leGFtcGxlIiwiYXVkIjoiY2xpZW50LTEiLCJleHAiOjE3MDAwMDAzMDAsImlhdCI6MTY5OTk5OTk5MH0.HOkPG1oXV7ECy4tVZpCiy3YgEpSOtp0L27DwkoMdUr4",
+   "policy": {
+    "iss": "https://issuer.example",
+    "aud": "client-1",
+    "leeway": 60
+   },
+   "now": 1700000000,
+   "spec": "RFC 10070 4 (NOT RECOMMENDED for servers to reject JWTs that do not have explicit types)",
+   "expect": {
+    "ok": true
+   }
+  },
+  {
+   "id": "assertion-jwt",
+   "op": "jwt_claims",
+   "token_kind": "client_assertion",
+   "alg": "HS256",
+   "jwk": {
+    "kty": "oct",
+    "k": "AyM1SysPpbyDfgZld3umj1qzKObwVMkoqQ-EstJQLr_T-1qS0gZH75aKtMN3Yj0iPS4hcgUuTwjAzZr1Z9CAow"
+   },
+   "jwt": "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJodHRwczovL2lzc3Vlci5leGFtcGxlIiwiYXVkIjoiY2xpZW50LTEiLCJleHAiOjE3MDAwMDAzMDAsImlhdCI6MTY5OTk5OTk5MH0.FM2fQ6TRqD6pnkrbK649RnT8FVxoovCq05MUDzePzGI",
+   "policy": {
+    "iss": "https://issuer.example",
+    "aud": "client-1",
+    "leeway": 60
+   },
+   "now": 1700000000,
+   "spec": "RFC 10070 4 (NOT RECOMMENDED for servers to reject JWTs that do not have explicit types): JWT is what RFC 7519 5.1 recommends",
+   "expect": {
+    "ok": true
+   }
+  },
+  {
+   "id": "assertion-application-jwt",
+   "op": "jwt_claims",
+   "token_kind": "client_assertion",
+   "alg": "HS256",
+   "jwk": {
+    "kty": "oct",
+    "k": "AyM1SysPpbyDfgZld3umj1qzKObwVMkoqQ-EstJQLr_T-1qS0gZH75aKtMN3Yj0iPS4hcgUuTwjAzZr1Z9CAow"
+   },
+   "jwt": "eyJhbGciOiJIUzI1NiIsInR5cCI6ImFwcGxpY2F0aW9uL2p3dCJ9.eyJpc3MiOiJodHRwczovL2lzc3Vlci5leGFtcGxlIiwiYXVkIjoiY2xpZW50LTEiLCJleHAiOjE3MDAwMDAzMDAsImlhdCI6MTY5OTk5OTk5MH0.W95IkzTNmDPFvylJogUyMCYxKNtvh_rk8_7-PWGUVjs",
+   "policy": {
+    "iss": "https://issuer.example",
+    "aud": "client-1",
+    "leeway": 60
+   },
+   "now": 1700000000,
+   "spec": "RFC 10070 4 (NOT RECOMMENDED for servers to reject JWTs that do not have explicit types), with RFC 7515 4.1.9",
+   "expect": {
+    "ok": true
+   }
+  },
+  {
+   "id": "assertion-access-token",
+   "op": "jwt_claims",
+   "token_kind": "client_assertion",
+   "alg": "HS256",
+   "jwk": {
+    "kty": "oct",
+    "k": "AyM1SysPpbyDfgZld3umj1qzKObwVMkoqQ-EstJQLr_T-1qS0gZH75aKtMN3Yj0iPS4hcgUuTwjAzZr1Z9CAow"
+   },
+   "jwt": "eyJhbGciOiJIUzI1NiIsInR5cCI6ImF0K2p3dCJ9.eyJpc3MiOiJodHRwczovL2lzc3Vlci5leGFtcGxlIiwiYXVkIjoiY2xpZW50LTEiLCJleHAiOjE3MDAwMDAzMDAsImlhdCI6MTY5OTk5OTk5MH0.hV_uiVbeht5fhZodRqP7sFqfHmO-FeBwiYx2F9zVHfU",
+   "policy": {
+    "iss": "https://issuer.example",
+    "aud": "client-1",
+    "leeway": 60
+   },
+   "now": 1700000000,
+   "spec": "RFC 8725 3.11 and 3.12 (a type names one kind of JWT): an access token offered as a client assertion",
+   "expect": {
+    "ok": false,
+    "kind": "Type"
+   }
+  },
+  {
+   "id": "assertion-application-access-token",
+   "op": "jwt_claims",
+   "token_kind": "client_assertion",
+   "alg": "HS256",
+   "jwk": {
+    "kty": "oct",
+    "k": "AyM1SysPpbyDfgZld3umj1qzKObwVMkoqQ-EstJQLr_T-1qS0gZH75aKtMN3Yj0iPS4hcgUuTwjAzZr1Z9CAow"
+   },
+   "jwt": "eyJhbGciOiJIUzI1NiIsInR5cCI6ImFwcGxpY2F0aW9uL2F0K2p3dCJ9.eyJpc3MiOiJodHRwczovL2lzc3Vlci5leGFtcGxlIiwiYXVkIjoiY2xpZW50LTEiLCJleHAiOjE3MDAwMDAzMDAsImlhdCI6MTY5OTk5OTk5MH0.PmyO4FoGfjlmHb0Bgl_N1d7vWip_ZnLEeDwLY2_lQ_0",
+   "policy": {
+    "iss": "https://issuer.example",
+    "aud": "client-1",
+    "leeway": 60
+   },
+   "now": 1700000000,
+   "spec": "RFC 8725 3.11 and 3.12 (a type names one kind of JWT): an access token offered as a client assertion",
+   "expect": {
+    "ok": false,
+    "kind": "Type"
+   }
+  },
+  {
+   "id": "assertion-other",
+   "op": "jwt_claims",
+   "token_kind": "client_assertion",
+   "alg": "HS256",
+   "jwk": {
+    "kty": "oct",
+    "k": "AyM1SysPpbyDfgZld3umj1qzKObwVMkoqQ-EstJQLr_T-1qS0gZH75aKtMN3Yj0iPS4hcgUuTwjAzZr1Z9CAow"
+   },
+   "jwt": "eyJhbGciOiJIUzI1NiIsInR5cCI6ImxvZ291dCtqd3QifQ.eyJpc3MiOiJodHRwczovL2lzc3Vlci5leGFtcGxlIiwiYXVkIjoiY2xpZW50LTEiLCJleHAiOjE3MDAwMDAzMDAsImlhdCI6MTY5OTk5OTk5MH0.0rfQ8Ysdf09K6xz9xVDDs1csL7fiiMcSf4nQ_xcHFlc",
+   "policy": {
+    "iss": "https://issuer.example",
+    "aud": "client-1",
+    "leeway": 60
+   },
+   "now": 1700000000,
+   "spec": "RFC 8725 3.11 and 3.12 (a type names one kind of JWT)",
+   "expect": {
+    "ok": false,
+    "kind": "Type"
+   }
+  },
+  {
+   "id": "assertion-empty",
+   "op": "jwt_claims",
+   "token_kind": "client_assertion",
+   "alg": "HS256",
+   "jwk": {
+    "kty": "oct",
+    "k": "AyM1SysPpbyDfgZld3umj1qzKObwVMkoqQ-EstJQLr_T-1qS0gZH75aKtMN3Yj0iPS4hcgUuTwjAzZr1Z9CAow"
+   },
+   "jwt": "eyJhbGciOiJIUzI1NiIsInR5cCI6IiJ9.eyJpc3MiOiJodHRwczovL2lzc3Vlci5leGFtcGxlIiwiYXVkIjoiY2xpZW50LTEiLCJleHAiOjE3MDAwMDAzMDAsImlhdCI6MTY5OTk5OTk5MH0.i25H1U9fbTHUibVLHAACwXn8AwcpxLqlE9OcDjX_0iI",
+   "policy": {
+    "iss": "https://issuer.example",
+    "aud": "client-1",
+    "leeway": 60
+   },
+   "now": 1700000000,
+   "spec": "RFC 8725 3.11 and 3.12 (a type names one kind of JWT): an empty string is not an absent member",
+   "expect": {
+    "ok": false,
+    "kind": "Type"
+   }
+  },
+  {
+   "id": "assertion-null",
+   "op": "jwt_claims",
+   "token_kind": "client_assertion",
+   "alg": "HS256",
+   "jwk": {
+    "kty": "oct",
+    "k": "AyM1SysPpbyDfgZld3umj1qzKObwVMkoqQ-EstJQLr_T-1qS0gZH75aKtMN3Yj0iPS4hcgUuTwjAzZr1Z9CAow"
+   },
+   "jwt": "eyJhbGciOiJIUzI1NiIsInR5cCI6bnVsbH0.eyJpc3MiOiJodHRwczovL2lzc3Vlci5leGFtcGxlIiwiYXVkIjoiY2xpZW50LTEiLCJleHAiOjE3MDAwMDAzMDAsImlhdCI6MTY5OTk5OTk5MH0.BfVkeZTfwvf7NhQrJEmYDQ_u2UfXMLvs7bI4Xe9kksA",
+   "policy": {
+    "iss": "https://issuer.example",
+    "aud": "client-1",
+    "leeway": 60
+   },
+   "now": 1700000000,
+   "spec": "RFC 7515 4.1.9 (typ is a string; null is not an absent member)",
+   "expect": {
+    "ok": false,
+    "kind": "Malformed"
+   }
+  },
+  {
+   "id": "assertion-alg-none",
+   "op": "jwt_claims",
+   "token_kind": "client_assertion",
+   "alg": "HS256",
+   "jwk": {
+    "kty": "oct",
+    "k": "AyM1SysPpbyDfgZld3umj1qzKObwVMkoqQ-EstJQLr_T-1qS0gZH75aKtMN3Yj0iPS4hcgUuTwjAzZr1Z9CAow"
+   },
+   "jwt": "eyJhbGciOiJub25lIiwidHlwIjoiY2xpZW50LWF1dGhlbnRpY2F0aW9uK2p3dCJ9.eyJpc3MiOiJodHRwczovL2lzc3Vlci5leGFtcGxlIiwiYXVkIjoiY2xpZW50LTEiLCJleHAiOjE3MDAwMDAzMDAsImlhdCI6MTY5OTk5OTk5MH0.",
+   "policy": {
+    "iss": "https://issuer.example",
+    "aud": "client-1",
+    "leeway": 60
+   },
+   "now": 1700000000,
+   "spec": "RFC 8725 3.1 and 3.2",
+   "expect": {
+    "ok": false,
+    "kind": "AlgMismatch"
+   }
+  },
+  {
+   "id": "generic-absent",
+   "op": "jwt_claims",
+   "token_kind": "generic",
+   "alg": "HS256",
+   "jwk": {
+    "kty": "oct",
+    "k": "AyM1SysPpbyDfgZld3umj1qzKObwVMkoqQ-EstJQLr_T-1qS0gZH75aKtMN3Yj0iPS4hcgUuTwjAzZr1Z9CAow"
+   },
+   "jwt": "eyJhbGciOiJIUzI1NiJ9.eyJpc3MiOiJodHRwczovL2lzc3Vlci5leGFtcGxlIiwiYXVkIjoiY2xpZW50LTEiLCJleHAiOjE3MDAwMDAzMDAsImlhdCI6MTY5OTk5OTk5MH0.HOkPG1oXV7ECy4tVZpCiy3YgEpSOtp0L27DwkoMdUr4",
+   "policy": {
+    "iss": "https://issuer.example",
+    "aud": "client-1",
+    "leeway": 60
+   },
+   "now": 1700000000,
+   "spec": "RFC 7519 5.1 (use of this Header Parameter is OPTIONAL)",
+   "expect": {
+    "ok": true
+   }
+  },
+  {
+   "id": "generic-jwt",
+   "op": "jwt_claims",
+   "token_kind": "generic",
+   "alg": "HS256",
+   "jwk": {
+    "kty": "oct",
+    "k": "AyM1SysPpbyDfgZld3umj1qzKObwVMkoqQ-EstJQLr_T-1qS0gZH75aKtMN3Yj0iPS4hcgUuTwjAzZr1Z9CAow"
+   },
+   "jwt": "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJodHRwczovL2lzc3Vlci5leGFtcGxlIiwiYXVkIjoiY2xpZW50LTEiLCJleHAiOjE3MDAwMDAzMDAsImlhdCI6MTY5OTk5OTk5MH0.FM2fQ6TRqD6pnkrbK649RnT8FVxoovCq05MUDzePzGI",
+   "policy": {
+    "iss": "https://issuer.example",
+    "aud": "client-1",
+    "leeway": 60
+   },
+   "now": 1700000000,
+   "spec": "RFC 7519 5.1",
+   "expect": {
+    "ok": true
+   }
+  },
+  {
+   "id": "generic-application-jwt",
+   "op": "jwt_claims",
+   "token_kind": "generic",
+   "alg": "HS256",
+   "jwk": {
+    "kty": "oct",
+    "k": "AyM1SysPpbyDfgZld3umj1qzKObwVMkoqQ-EstJQLr_T-1qS0gZH75aKtMN3Yj0iPS4hcgUuTwjAzZr1Z9CAow"
+   },
+   "jwt": "eyJhbGciOiJIUzI1NiIsInR5cCI6ImFwcGxpY2F0aW9uL0pXVCJ9.eyJpc3MiOiJodHRwczovL2lzc3Vlci5leGFtcGxlIiwiYXVkIjoiY2xpZW50LTEiLCJleHAiOjE3MDAwMDAzMDAsImlhdCI6MTY5OTk5OTk5MH0.TtwFUXQERcuoEBwrzgPiaX2RbT6cOaysdIj2TGKCH7w",
+   "policy": {
+    "iss": "https://issuer.example",
+    "aud": "client-1",
+    "leeway": 60
+   },
+   "now": 1700000000,
+   "spec": "RFC 7519 5.1 with RFC 7515 4.1.9",
+   "expect": {
+    "ok": true
+   }
+  },
+  {
+   "id": "generic-access-token",
+   "op": "jwt_claims",
+   "token_kind": "generic",
+   "alg": "HS256",
+   "jwk": {
+    "kty": "oct",
+    "k": "AyM1SysPpbyDfgZld3umj1qzKObwVMkoqQ-EstJQLr_T-1qS0gZH75aKtMN3Yj0iPS4hcgUuTwjAzZr1Z9CAow"
+   },
+   "jwt": "eyJhbGciOiJIUzI1NiIsInR5cCI6ImF0K2p3dCJ9.eyJpc3MiOiJodHRwczovL2lzc3Vlci5leGFtcGxlIiwiYXVkIjoiY2xpZW50LTEiLCJleHAiOjE3MDAwMDAzMDAsImlhdCI6MTY5OTk5OTk5MH0.hV_uiVbeht5fhZodRqP7sFqfHmO-FeBwiYx2F9zVHfU",
+   "policy": {
+    "iss": "https://issuer.example",
+    "aud": "client-1",
+    "leeway": 60
+   },
+   "now": 1700000000,
+   "spec": "RFC 8725 3.12 (an access token offered as an ID token hint)",
+   "expect": {
+    "ok": false,
+    "kind": "Type"
+   }
+  },
+  {
+   "id": "generic-client-authentication",
+   "op": "jwt_claims",
+   "token_kind": "generic",
+   "alg": "HS256",
+   "jwk": {
+    "kty": "oct",
+    "k": "AyM1SysPpbyDfgZld3umj1qzKObwVMkoqQ-EstJQLr_T-1qS0gZH75aKtMN3Yj0iPS4hcgUuTwjAzZr1Z9CAow"
+   },
+   "jwt": "eyJhbGciOiJIUzI1NiIsInR5cCI6ImNsaWVudC1hdXRoZW50aWNhdGlvbitqd3QifQ.eyJpc3MiOiJodHRwczovL2lzc3Vlci5leGFtcGxlIiwiYXVkIjoiY2xpZW50LTEiLCJleHAiOjE3MDAwMDAzMDAsImlhdCI6MTY5OTk5OTk5MH0.ZmyFr2d4dYhHbktwTSxIUIBQjNwSqL7PDvjCchMvnI4",
+   "policy": {
+    "iss": "https://issuer.example",
+    "aud": "client-1",
+    "leeway": 60
+   },
+   "now": 1700000000,
+   "spec": "RFC 8725 3.12 (a client assertion offered as an ID token hint)",
+   "expect": {
+    "ok": false,
+    "kind": "Type"
+   }
+  }
+ ]
+}

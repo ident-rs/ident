@@ -1,0 +1,11 @@
+load("//.bazel:defs.bzl", "ident_crate")
+
+ident_crate(
+    name = "ident-webauthn-rp",
+    dev_deps = [
+        "//crates/ident-store-memory",
+        "//crates/ident-testkit",
+    ],
+    deps = ["//crates/ident-base"],
+    without = ["serde"],
+)

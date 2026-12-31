@@ -1,0 +1,194 @@
+<title>Applications</title>
+{{bar}}
+<link rel="preload" as="fetch" href="/api/v1/admin/applications" crossorigin>
+<div id="admin">
+<div class="head" data-view="applications" hidden>
+<p id="count"><span data-count="all"><span data-field="count"></span> applications</span><span data-count="one">1 application</span></p>
+<a id="add" class="button" href="#new">New application</a>
+</div>
+<section class="all" data-view="applications" hidden aria-label="List of applications">
+<p id="nothing" class="note">There are no applications yet. An application is a program of yours that people sign in to from here, such as a photo library or a wiki.</p>
+<table id="clients">
+<thead><tr><th scope="col">Name</th><th scope="col">Who can enter</th></tr></thead>
+</table>
+</section>
+<section id="half" aria-labelledby="heading-of" hidden>
+<div class="tools"><button id="wide" class="quiet" type="button"><span data-wide="half">Full page</span><span data-wide="full" hidden>Show the list</span></button><a class="quiet" href="#applications">Close</a></div>
+<div id="leaving" class="box"><div class="asks"><div><h3 id="leave" tabindex="-1"><span data-left="secret">Leave without the secret?</span><span data-left="form">Leave without saving?</span></h3><small data-left="secret">It is not shown again.</small></div><div class="choice"><button id="stay" class="plain" type="button">Stay</button><button id="go" class="away" type="button"><span data-left="secret">Leave</span><span data-left="form">Leave without saving</span></button></div></div></div>
+<header id="title"><span id="mark" class="mark logo" aria-hidden="true" data-place="application"></span><div><h2 id="heading-of" tabindex="-1"><span data-place="application" data-field="name"></span><span data-place="new">New application</span></h2><p data-place="application"><span class="mono" data-field="client_id"></span></p></div></header>
+<section id="sheet-of" data-made="yes" aria-labelledby="enter">
+<h3 id="enter" tabindex="-1">Enter this in <span data-field="name"></span></h3>
+<p class="note" data-secret="yes">The client secret is shown only now, so enter it before you go on.<span data-again="yes"> The one before does not work any more.</span></p>
+<ul class="box">
+<li><div><small>Client ID</small><span class="mono" data-field="client_id"></span></div><button class="plain" type="button" data-copy="client_id">Copy<span class="unseen"> the client ID</span></button></li>
+<li data-secret="yes"><div><small>Client secret</small><span class="mono" data-field="secret"></span></div><button class="plain" type="button" data-copy="secret">Copy<span class="unseen"> the client secret</span></button></li>
+<li><div><small>Issuer, the address of this service</small><span class="mono" data-field="issuer"></span></div><button class="plain" type="button" data-copy="issuer">Copy<span class="unseen"> the issuer</span></button></li>
+<li><div><small>Discovery address, if it asks for one</small><span class="mono" data-field="discovery"></span></div><button class="plain" type="button" data-copy="discovery">Copy<span class="unseen"> the discovery address</span></button></li>
+</ul>
+<div data-steps="yes">
+<h3>What to do in <span data-field="name"></span></h3>
+<ul id="steps"></ul>
+<p class="note" data-tried="no">This is from its manual. Nobody has reported yet that it works.</p>
+</div>
+<p class="missing" data-closed="yes">Nobody can enter yet. Pick groups in the next step.</p>
+<p><button id="kept" type="button"><span data-secret="yes">I have entered the secret</span><span data-secret="no">Go on</span></button></p>
+<p class="note" data-again="no">For a tile on the home page, add it under <a href="/services#new">Edit services</a> as well.</p>
+</section>
+<div data-made="no">
+<p id="fault" class="missing"><strong>Nobody can sign in to it.</strong> <span data-field="fault"></span></p>
+<p id="closed" class="missing">Nobody can enter. <span data-of="page">Pick at least one group.</span><span data-of="file">The file names no groups for it.</span></p>
+<div id="untold" class="box"><div><div>Not told that <span data-field="who"></span> signed out<small><span data-field="at"></span>. <span data-why="refused">It answered that it does not take this.</span><span data-why="unreached">It could not be reached.</span> They may still be signed in there.</small></div></div></div>
+<div id="declared">
+<p class="note">This one is from the file that was given with <span class="mono">just deploy --clients</span>. Change it in that file and deploy again.</p>
+<dl>
+<div><dt>Who can enter</dt><dd data-field="groups"></dd></div>
+<div><dt>Secret</dt><dd><span data-kind="yes">It has one</span><span data-kind="no">None</span></dd></div>
+<div><dt>Redirect addresses</dt><dd class="mono lines" data-field="redirects"></dd></div>
+<div data-has="after"><dt>Addresses after a sign-out</dt><dd class="mono lines" data-field="after"></dd></div>
+<div data-has="logout"><dt>Address that is told of a sign-out</dt><dd class="mono" data-field="logout"></dd></div>
+<div><dt>Signature</dt><dd data-field="alg"></dd></div>
+</dl>
+</div>
+<div id="editing">
+<section id="theirs" class="box" aria-labelledby="theirs-heading"><div class="asks">
+<div><h3 id="theirs-heading">Somebody else changed this</h3><small>Saving replaces what they saved.</small></div>
+<dl>
+<div data-their="name"><dt>Name</dt><dd data-field="name"></dd></div>
+<div data-their="redirects"><dt>Redirect addresses</dt><dd class="mono lines" data-field="redirects"></dd></div>
+<div data-their="groups"><dt>Who can enter</dt><dd data-field="groups"></dd></div>
+<div data-their="more"><dt>More settings</dt><dd>Changed too</dd></div>
+</dl>
+<div class="choice"><button id="take" class="plain" type="button">Use theirs</button></div>
+</div></section>
+<form id="form" novalidate method="post">
+<div data-place="new">
+<label for="ready">Application</label>
+<select id="ready"><option value="-" disabled>Choose one</option><option value="">Another application</option></select>
+<p id="reading" class="note" data-known="reading">Reading the applications we have settings for.</p>
+<div data-known="unread"><p class="note">The applications we have settings for could not be read.</p><button id="known" class="plain" type="button">Read again</button></div>
+</div>
+<div id="picked">
+<div id="from-ready">
+<label for="address">Its address</label>
+<input id="address" class="mono" type="text" inputmode="url" autocomplete="off" autocapitalize="none" spellcheck="false" placeholder="https://" data-checked aria-describedby="address-rule">
+<p id="address-rule" class="rule">A whole address with https://, such as https://photos.example. One with http:// does not work here.</p>
+</div>
+<div id="basics-place"><div id="basics">
+<label for="name">Name</label>
+<input id="name" type="text" autocomplete="off" required data-checked aria-describedby="name-rule">
+<p id="name-rule" class="rule">1 to 64 characters.</p>
+<label for="redirects">Redirect addresses</label>
+<textarea id="redirects" class="mono" rows="3" autocapitalize="none" spellcheck="false" required data-checked aria-describedby="redirects-rule redirects-note"></textarea>
+<p id="redirects-rule" class="rule">1 to 8 whole addresses with https://, one on each line.</p>
+<p id="redirects-note" class="note">Where people come back to after the sign-in, one on each line. Its manual names them, also as callback URL.</p>
+<fieldset><legend>Where it runs</legend><div class="box" role="radiogroup" aria-label="Where it runs"><label><input id="with-secret" type="radio" name="kind"><span>On a server<small>It gets a client secret. Manuals call it confidential.</small></span></label><label><input id="without-secret" type="radio" name="kind"><span>Only on people's devices<small>An app or a page that can keep no secret. Manuals call it public.</small></span></label></div>
+<p id="anew" class="missing">Once you save this, it begins anew, as if it were removed and added again: what it was allowed ends, and people have to allow it again.</p></fieldset>
+</div></div>
+<fieldset><legend>Who can enter</legend>
+<div id="groups" class="box"></div>
+<details id="new-group"><summary>Another group</summary>
+<label for="group" class="unseen">Name of the group</label>
+<div class="with"><input id="group" class="mono" type="text" autocomplete="off" autocapitalize="none" spellcheck="false" data-checked aria-describedby="group-rule"><button id="group-add" class="plain" type="button">Add</button></div>
+<p id="group-rule" class="rule">Small letters, digits and -, a letter first, at most 32. At most 32 groups.</p>
+<p class="note">Who is in it is chosen under <a href="/admin">People</a>.</p>
+</details>
+<p id="none-yet" class="note">Without a group nobody can enter, not even you.</p>
+</fieldset>
+<details id="more" class="box"><summary><span data-from="ready">Settings<small><span>Filled in for <span data-field="ready"></span></span></small></span><span data-from="none">More settings</span></summary><div>
+<div id="ready-place"></div>
+<label for="client-id">Client ID</label>
+<input id="client-id" class="mono" type="text" autocomplete="off" autocapitalize="none" spellcheck="false" required data-checked aria-describedby="client-id-rule client-id-note">
+<p id="client-id-rule" class="rule">1 to 255 letters, digits and signs, without a blank, and not in use.</p>
+<p id="client-id-note" class="note">It cannot be changed later.</p>
+<label for="after">Addresses after a sign-out</label>
+<textarea id="after" class="mono" rows="2" autocapitalize="none" spellcheck="false" data-checked aria-describedby="after-rule after-note"></textarea>
+<p id="after-rule" class="rule">At most 8 whole addresses with https://, one on each line.</p>
+<p id="after-note" class="note">Where it may send people once they have signed out. Manuals say post-logout redirect.</p>
+<label for="logout">Address that is told of a sign-out</label>
+<input id="logout" class="mono" type="text" inputmode="url" autocomplete="off" autocapitalize="none" spellcheck="false" placeholder="https://" data-checked aria-describedby="logout-rule logout-note">
+<p id="logout-rule" class="rule">A whole address with https://, or nothing.</p>
+<p id="logout-note" class="note">Then a sign-out here ends the session there too. Manuals say back-channel logout.</p>
+<p class="check"><input id="logout-session" type="checkbox"><label for="logout-session">It needs the number of the session<small>Manuals say sid or session required.</small></label></p>
+<div class="pair">
+<div><label for="alg">Signature</label><select id="alg" data-checked aria-describedby="alg-rule"></select><p id="alg-rule" class="rule">Choose another one.</p></div>
+<div id="how"><label for="method">How it sends the secret</label><select id="method"><option value="client_secret_basic">In the header (client_secret_basic)</option><option value="client_secret_post">In the form (client_secret_post)</option></select></div>
+</div>
+<p class="check"><input id="refresh" type="checkbox"><label for="refresh">It stays signed in by itself<small>It gets refresh tokens, for the scope offline_access.</small></label></p>
+<p class="check"><input id="device" type="checkbox"><label for="device">People can sign in with a code<small>For a television or a command line without a browser.</small></label></p>
+<div id="with">
+<p class="check"><input id="no-pkce" type="checkbox"><label for="no-pkce">It cannot do PKCE<small>Tick this only if its manual says so: PKCE protects the sign-in.</small></label></p>
+<p class="check"><input id="unasked" type="checkbox"><label for="unasked">Do not ask people first<small>Else everybody is asked whether it may know their name, address and groups, and stay signed in if it can.</small></label></p>
+</div>
+<fieldset><legend>Roles in the application</legend>
+<p class="note">Who is in the group gets the role. If somebody is in several, the first line counts.<span id="keeps"> Give everybody a role: who gets none keeps the one from before.</span></p>
+<ul id="roles"></ul>
+<p id="roles-rule" class="rule">A group in each line and each group once, with the role as the application calls it.</p>
+<p><button id="role-add" class="plain" type="button">Add a role</button></p>
+<div id="claim-of"><label for="claim">Claim that tells it the role</label>
+<input id="claim" class="mono" type="text" autocomplete="off" autocapitalize="none" spellcheck="false" data-checked aria-describedby="claim-rule">
+<p id="claim-rule" class="rule">1 to 128 letters, digits and signs, and no name that a standard uses.</p></div>
+</fieldset>
+</div></details>
+</div>
+<div id="save"><p><span data-typed="yes">Not saved</span><span data-typed="no">Save it again to repair it</span></p><button type="submit"><span data-place="application">Save</span><span data-place="new">Add</span></button></div>
+</form>
+</div>
+<div id="removing" class="box">
+<div id="renewing" data-sure="no remove"><div>Client secret<small>It is not kept here. Make a new one if it is lost or was seen.</small></div><button id="renew" class="away" type="button">New secret</button></div>
+<div class="asks" data-sure="renew"><div><h3 id="sure-renew" tabindex="-1">Make a new secret for <span data-field="name"></span>?</h3><small>The one before stops at once: nobody can sign in to <span data-field="name"></span> until you have entered the new one there.</small></div><div class="choice"><button class="plain" type="button" data-keep>Cancel</button><button id="renew-now" class="away" type="button">Make a new secret</button></div></div>
+<div data-sure="no renew"><div>Remove the application</div><button id="remove" class="away" type="button">Remove</button></div>
+<div class="asks" data-sure="remove"><div><h3 id="sure-remove" tabindex="-1">Remove <span data-field="name"></span>?</h3><small><span data-who="nobody">Nobody can enter it today.</span><span data-who="some"><span data-field="n"></span> in <span data-field="groups"></span> cannot sign in to it any more.</span><span data-who="one">1 person in <span data-field="groups"></span> cannot sign in to it any more.</span><span data-who="all">Everybody in <span data-field="groups"></span> cannot sign in to it any more.</span> Who is signed in there now stays so until <span data-field="name"></span> ends it. If you add it again, it gets another secret.</small></div><div class="choice"><button class="plain" type="button" data-keep>Keep</button><button id="remove-now" class="away" type="button"><span>Remove <span data-field="name"></span></span></button></div></div>
+</div>
+</div>
+</section>
+{{proof}}
+<section class="only" data-view="again" hidden aria-labelledby="again-heading">
+<h2 id="again-heading" tabindex="-1">The applications could not be read</h2>
+<button id="load" type="button">Read again</button>
+</section>
+</div>
+<datalist id="known-groups"></datalist>
+<template id="row"><tr><th scope="row"><a data-field="name"></a><small class="mono" data-field="client_id"></small></th><td><span data-enters="groups everybody" data-field="groups"></span><span class="missing" data-enters="nobody">Nobody</span><small class="missing" data-fault="yes">Nobody can sign in to it</small><small data-untold="yes">Not told of a sign-out</small></td></tr></template>
+<template id="part"><tr data-heading><th colspan="2" scope="rowgroup"><span data-part="added">Added here</span><span data-part="declared">From the file of the deployment</span></th></tr></template>
+<template id="pick"><label><input type="checkbox"><small><span data-field="n"></span> <span data-people="one">person</span><span data-people="more">people</span></small></label></template>
+<template id="role"><li class="with"><input class="mono" type="text" autocomplete="off" autocapitalize="none" spellcheck="false" placeholder="Group" list="known-groups" data-checked aria-describedby="roles-rule"><input class="mono" type="text" autocomplete="off" autocapitalize="none" spellcheck="false" placeholder="Role" data-checked aria-describedby="roles-rule"><button class="quiet" type="button">Remove<span class="unseen"> the role</span></button></li></template>
+<template id="everybody">Everybody</template>
+<template id="nobody">Nobody</template>
+<template id="unnamed">An application that cannot be read</template>
+<template id="this">This application</template>
+<template id="unreadable">This release cannot read how it is stored. Remove it, and add it again.</template>
+<template id="somebody">somebody</template>
+<template id="several"><span data-field="n"></span> people</template>
+<template id="say-loading">Reading.</template>
+<template id="say-unread"><p>This could not be read. Try again in a moment.</p></template>
+<template id="say-unreadable"><p>The list of the added applications is damaged. It is made again within the hour, so nothing can be changed until then.</p></template>
+<template id="say-signed-out"><p>You are signed out. <a href="/login">Sign in</a></p></template>
+<template id="say-over"><p>You are signed out. What this page holds is still here, a new secret too, so do not close it. <a href="/login" target="_blank" rel="noopener">Sign in on another tab</a>, then go on here.</p></template>
+<template id="say-forbidden"><p>Only an administrator can see this page. <a href="/">Your services</a></p></template>
+<template id="say-unproven"><p>Not confirmed, so nothing is changed.</p></template>
+<template id="say-check"><p>Look at the marked fields.</p></template>
+<template id="say-refused"><p>Nothing is changed. <span data-field="detail"></span></p></template>
+<template id="say-working">Working.</template>
+<template id="say-added"><span data-field="name"></span> is added.</template>
+<template id="say-saved"><span data-field="name"></span> is saved.</template>
+<template id="say-renewed"><span data-field="name"></span> has a new secret.</template>
+<template id="say-unchanged">There is nothing to save.</template>
+<template id="say-removed"><span data-field="name"></span> is removed.</template>
+<template id="say-gone"><p><span data-field="name"></span> is not there any more.</p></template>
+<template id="say-orphaned"><p>Somebody removed this application meanwhile. Add it as a new one, or close it.</p></template>
+<template id="say-changed"><p>Somebody changed the applications meanwhile, so this is not done. Look again before you repeat it.</p></template>
+<template id="say-changed-unread"><p>Somebody changed the applications meanwhile, so this is not done.</p><button type="button">Read again</button></template>
+<template id="say-unmade"><p>Somebody changed the applications meanwhile, perhaps this secret, so no new one is made. Ask them before you repeat it.</p></template>
+<template id="say-stale"><p>It is done, but the applications could not be read again.</p><button type="button">Read again</button></template>
+<template id="say-full"><p>There can be no more than 64 added applications. Remove one first.</p></template>
+<template id="say-too-large"><p>This is too much for one application, and nothing is changed. Shorten the addresses.</p></template>
+<template id="say-malformed"><p>This was not accepted, and nothing is changed. Look at the addresses first.</p></template>
+<template id="say-busy"><p>The server is busy, and nothing is changed. Try again in a moment.</p></template>
+<template id="say-limited"><p>Too many requests, and nothing is changed. Try again in <span data-field="seconds"></span> seconds.</p></template>
+<template id="say-unsure"><p>There was no clear answer. The page shows what is saved now.</p></template>
+<template id="say-unsure-new"><p>There was no clear answer. If the application is not in the list, add it again.</p></template>
+<template id="say-unseen"><p>There was no clear answer, so the secret of this application was not shown. Make a new one below.</p></template>
+<template id="say-copied">Copied.</template>
+<template id="say-uncopied"><p>This browser did not copy it. Select the text and copy it yourself.</p></template>
+<template id="say-unreachable"><p>There was no answer, so this may or may not be done.</p><button type="button">Read again</button></template>
+<template id="say-failed"><p>Something went wrong here. Look at what the page shows before you try again.</p></template>

@@ -1,0 +1,18 @@
+[
+  {
+    "test-name": "oidcc-ensure-registered-redirect-uri",
+    "comment": "the suite passes every condition and asks a person to look at the page that refuses a redirect_uri the client did not register: the run holds it to the text `Sign-in cannot go on`"
+  },
+  {
+    "test-name": "oidcc-ensure-request-object-with-redirect-uri",
+    "comment": "the suite passes every condition and asks a person to look at the page that refuses a redirect_uri the client did not register: the run holds it to the text `Sign-in cannot go on`"
+  },
+  {
+    "test-name": "oidcc-max-age-1",
+    "comment": "the suite passes every condition and asks a person to look at the login page of the second request, which comes after max_age has passed: the run holds it to the driver's login page"
+  },
+  {
+    "test-name": "oidcc-prompt-login",
+    "comment": "the suite passes every condition and asks a person to look at the login page of the second request, which asks with prompt=login: the run holds it to the driver's login page"
+  }
+]

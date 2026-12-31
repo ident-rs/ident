@@ -1,0 +1,42 @@
+[package]
+name = "ident-testkit"
+description = "Test harnesses: the vector runner, seeded entropy, snapshot races, store conformance and its run through frames, a virtual passkey authenticator"
+authors.workspace = true
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+readme.workspace = true
+include.workspace = true
+
+[features]
+# the virtual passkey authenticator, which signs; off by default, so that a crate whose tests need no passkey builds no curve
+authenticator = ["dep:p256", "dep:sha2"]
+
+[dependencies]
+ident-base = { workspace = true, features = ["std", "rand_core"] }
+ident-store-memory.workspace = true
+rand_chacha.workspace = true
+serde = { workspace = true, features = ["derive"] }
+serde_json = { workspace = true, features = ["raw_value", "std"] }
+p256 = { workspace = true, features = ["ecdsa"], optional = true }
+sha2 = { workspace = true, optional = true }
+
+# a harness reports a failed claim by panicking and reads its fixtures from disk, so those five are deny for its expects
+[lints.rust]
+unsafe_code = "forbid"
+unreachable_pub = "forbid"
+renamed_and_removed_lints = "forbid"
+
+[lints.clippy]
+unwrap_used = "deny"
+expect_used = "deny"
+panic = "deny"
+indexing_slicing = "forbid"
+as_conversions = "forbid"
+print_stdout = "forbid"
+dbg_macro = "forbid"
+disallowed_methods = "deny"
+disallowed_types = "deny"
+disallowed_macros = "deny"

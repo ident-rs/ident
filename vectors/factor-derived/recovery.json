@@ -1,0 +1,1110 @@
+{
+ "source": "Recovery codes; derived by tools/derive_factor.py from the symbol table of Crockford's Base 32 and the text form of ident-factor's `RecoveryCode`; `text` on success is the code as shown, `sha256` the digest of its 15 bytes",
+ "cases": [
+  {
+   "id": "display-zero",
+   "op": "recovery_display",
+   "bytes": "000000000000000000000000000000",
+   "spec": "Crockford Base 32, Encode Symbol; four groups of six",
+   "expect": {
+    "ok": true,
+    "text": "000000-000000-000000-000000",
+    "sha256": "5322fecfc92a5e3248a297a3df3eddfb9bd9049504272e4f572b87fa36d4b3bd"
+   }
+  },
+  {
+   "id": "display-ones",
+   "op": "recovery_display",
+   "bytes": "ffffffffffffffffffffffffffffff",
+   "spec": "Crockford Base 32, Encode Symbol; four groups of six",
+   "expect": {
+    "ok": true,
+    "text": "ZZZZZZ-ZZZZZZ-ZZZZZZ-ZZZZZZ",
+    "sha256": "b31089763d9003ea03c8955b45acbf4d41d7316c1c0cfdd6847e05b5901cad73"
+   }
+  },
+  {
+   "id": "display-ramp",
+   "op": "recovery_display",
+   "bytes": "0102030405060708090a0b0c0d0e0f",
+   "spec": "Crockford Base 32, Encode Symbol; four groups of six",
+   "expect": {
+    "ok": true,
+    "text": "041061-050R3G-G28A1C-60T3GF",
+    "sha256": "36030fcc7e566294905b49a720eb45bf962209d2ee1c9b73e2b7bc7ae8830376"
+   }
+  },
+  {
+   "id": "display-first-bit",
+   "op": "recovery_display",
+   "bytes": "800000000000000000000000000000",
+   "spec": "Crockford Base 32, Encode Symbol; four groups of six",
+   "expect": {
+    "ok": true,
+    "text": "G00000-000000-000000-000000",
+    "sha256": "4d2347e1f114c6eca8118d2039055ffb661739eb30e5c7c950def14418fd9827"
+   }
+  },
+  {
+   "id": "display-last-bit",
+   "op": "recovery_display",
+   "bytes": "000000000000000000000000000001",
+   "spec": "Crockford Base 32, Encode Symbol; four groups of six",
+   "expect": {
+    "ok": true,
+    "text": "000000-000000-000000-000001",
+    "sha256": "d77aa1d3979b6964aee2aac0ad482e5eb6285fbd869f915daf43a43b0a4bc3d3"
+   }
+  },
+  {
+   "id": "display-symbol-00",
+   "op": "recovery_display",
+   "bytes": "000000000000000000000000000000",
+   "spec": "Crockford Base 32, Encode Symbol; four groups of six",
+   "expect": {
+    "ok": true,
+    "text": "000000-000000-000000-000000",
+    "sha256": "5322fecfc92a5e3248a297a3df3eddfb9bd9049504272e4f572b87fa36d4b3bd"
+   }
+  },
+  {
+   "id": "display-symbol-01",
+   "op": "recovery_display",
+   "bytes": "084210842108421084210842108421",
+   "spec": "Crockford Base 32, Encode Symbol; four groups of six",
+   "expect": {
+    "ok": true,
+    "text": "111111-111111-111111-111111",
+    "sha256": "d179c73788d8d6195b7a5c98e53fa39cf41ad6d730157d1718104eb99125f839"
+   }
+  },
+  {
+   "id": "display-symbol-02",
+   "op": "recovery_display",
+   "bytes": "108421084210842108421084210842",
+   "spec": "Crockford Base 32, Encode Symbol; four groups of six",
+   "expect": {
+    "ok": true,
+    "text": "222222-222222-222222-222222",
+    "sha256": "0148cad642bc6de47f48b3657bb174911855990096ce7dfff8e224b16cf21484"
+   }
+  },
+  {
+   "id": "display-symbol-03",
+   "op": "recovery_display",
+   "bytes": "18c6318c6318c6318c6318c6318c63",
+   "spec": "Crockford Base 32, Encode Symbol; four groups of six",
+   "expect": {
+    "ok": true,
+    "text": "333333-333333-333333-333333",
+    "sha256": "fd71d5de168cc1675b80defa43b7f597e825c9272104e5f6f967fc31fbd8693f"
+   }
+  },
+  {
+   "id": "display-symbol-04",
+   "op": "recovery_display",
+   "bytes": "210842108421084210842108421084",
+   "spec": "Crockford Base 32, Encode Symbol; four groups of six",
+   "expect": {
+    "ok": true,
+    "text": "444444-444444-444444-444444",
+    "sha256": "46f790c3db576c189ad3fb0f4876b5cb691306b0ea520553c9ae4d72a7901853"
+   }
+  },
+  {
+   "id": "display-symbol-05",
+   "op": "recovery_display",
+   "bytes": "294a5294a5294a5294a5294a5294a5",
+   "spec": "Crockford Base 32, Encode Symbol; four groups of six",
+   "expect": {
+    "ok": true,
+    "text": "555555-555555-555555-555555",
+    "sha256": "f8e757b698c5efe29e8e91dd1366a47a97e7e38eb230fae10591edaabdfd17cb"
+   }
+  },
+  {
+   "id": "display-symbol-06",
+   "op": "recovery_display",
+   "bytes": "318c6318c6318c6318c6318c6318c6",
+   "spec": "Crockford Base 32, Encode Symbol; four groups of six",
+   "expect": {
+    "ok": true,
+    "text": "666666-666666-666666-666666",
+    "sha256": "b1d3be9e0be2d16cf6d0ed551e57154d4291bb91d026b700e2e78e4fee90270b"
+   }
+  },
+  {
+   "id": "display-symbol-07",
+   "op": "recovery_display",
+   "bytes": "39ce739ce739ce739ce739ce739ce7",
+   "spec": "Crockford Base 32, Encode Symbol; four groups of six",
+   "expect": {
+    "ok": true,
+    "text": "777777-777777-777777-777777",
+    "sha256": "46412ea5bf3a521ea41615253168872d31830843b7701c71dce7b8051ea9f259"
+   }
+  },
+  {
+   "id": "display-symbol-08",
+   "op": "recovery_display",
+   "bytes": "421084210842108421084210842108",
+   "spec": "Crockford Base 32, Encode Symbol; four groups of six",
+   "expect": {
+    "ok": true,
+    "text": "888888-888888-888888-888888",
+    "sha256": "3ab3af1322febe0bca4c8332e09abba982670c229c2c3decba84e79ae5281c6b"
+   }
+  },
+  {
+   "id": "display-symbol-09",
+   "op": "recovery_display",
+   "bytes": "4a5294a5294a5294a5294a5294a529",
+   "spec": "Crockford Base 32, Encode Symbol; four groups of six",
+   "expect": {
+    "ok": true,
+    "text": "999999-999999-999999-999999",
+    "sha256": "c65258a80d92c2903363b9074e9e33ad147aa9f038b53faff0f04fa863ae25cf"
+   }
+  },
+  {
+   "id": "display-symbol-10",
+   "op": "recovery_display",
+   "bytes": "5294a5294a5294a5294a5294a5294a",
+   "spec": "Crockford Base 32, Encode Symbol; four groups of six",
+   "expect": {
+    "ok": true,
+    "text": "AAAAAA-AAAAAA-AAAAAA-AAAAAA",
+    "sha256": "b5c77ec171474ac7bb6714b5ce358c5a8a35b5c52fbbde54c7f89d7e8e0c057b"
+   }
+  },
+  {
+   "id": "display-symbol-11",
+   "op": "recovery_display",
+   "bytes": "5ad6b5ad6b5ad6b5ad6b5ad6b5ad6b",
+   "spec": "Crockford Base 32, Encode Symbol; four groups of six",
+   "expect": {
+    "ok": true,
+    "text": "BBBBBB-BBBBBB-BBBBBB-BBBBBB",
+    "sha256": "2d2f9001962ed48599ed377fa7fe602c14b8642101e868b2641ba777981964a9"
+   }
+  },
+  {
+   "id": "display-symbol-12",
+   "op": "recovery_display",
+   "bytes": "6318c6318c6318c6318c6318c6318c",
+   "spec": "Crockford Base 32, Encode Symbol; four groups of six",
+   "expect": {
+    "ok": true,
+    "text": "CCCCCC-CCCCCC-CCCCCC-CCCCCC",
+    "sha256": "e77dd57b1b1bcde9d86889f3509d092e0f48b8b2388570ff026b7b5c6f1f4469"
+   }
+  },
+  {
+   "id": "display-symbol-13",
+   "op": "recovery_display",
+   "bytes": "6b5ad6b5ad6b5ad6b5ad6b5ad6b5ad",
+   "spec": "Crockford Base 32, Encode Symbol; four groups of six",
+   "expect": {
+    "ok": true,
+    "text": "DDDDDD-DDDDDD-DDDDDD-DDDDDD",
+    "sha256": "256b2b058be788d9815d57b5b6f2dc765d34827302ced50cc3ad1a13b3767a4b"
+   }
+  },
+  {
+   "id": "display-symbol-14",
+   "op": "recovery_display",
+   "bytes": "739ce739ce739ce739ce739ce739ce",
+   "spec": "Crockford Base 32, Encode Symbol; four groups of six",
+   "expect": {
+    "ok": true,
+    "text": "EEEEEE-EEEEEE-EEEEEE-EEEEEE",
+    "sha256": "df41402dd17aca19888c51c932b6c996b2c8a975af818f3ba8de1630629e6012"
+   }
+  },
+  {
+   "id": "display-symbol-15",
+   "op": "recovery_display",
+   "bytes": "7bdef7bdef7bdef7bdef7bdef7bdef",
+   "spec": "Crockford Base 32, Encode Symbol; four groups of six",
+   "expect": {
+    "ok": true,
+    "text": "FFFFFF-FFFFFF-FFFFFF-FFFFFF",
+    "sha256": "65cb57172a217ef9c013750babaa389a6055e7e6874f667a0ddee09abbc9f1ae"
+   }
+  },
+  {
+   "id": "display-symbol-16",
+   "op": "recovery_display",
+   "bytes": "842108421084210842108421084210",
+   "spec": "Crockford Base 32, Encode Symbol; four groups of six",
+   "expect": {
+    "ok": true,
+    "text": "GGGGGG-GGGGGG-GGGGGG-GGGGGG",
+    "sha256": "f68b1c38dc8504f3f99ea575e47b6c1ee87ca0cf0699dddccbe6a6468a634138"
+   }
+  },
+  {
+   "id": "display-symbol-17",
+   "op": "recovery_display",
+   "bytes": "8c6318c6318c6318c6318c6318c631",
+   "spec": "Crockford Base 32, Encode Symbol; four groups of six",
+   "expect": {
+    "ok": true,
+    "text": "HHHHHH-HHHHHH-HHHHHH-HHHHHH",
+    "sha256": "a6f80d28d74d72ea7f6fd9f7a6501ff40a3b7b228bcf01906b2373d349d5d32c"
+   }
+  },
+  {
+   "id": "display-symbol-18",
+   "op": "recovery_display",
+   "bytes": "94a5294a5294a5294a5294a5294a52",
+   "spec": "Crockford Base 32, Encode Symbol; four groups of six",
+   "expect": {
+    "ok": true,
+    "text": "JJJJJJ-JJJJJJ-JJJJJJ-JJJJJJ",
+    "sha256": "33b7309e8980144b8fd4b0108ec9be328b12ebb3b4f5a96459d30cf7dba09611"
+   }
+  },
+  {
+   "id": "display-symbol-19",
+   "op": "recovery_display",
+   "bytes": "9ce739ce739ce739ce739ce739ce73",
+   "spec": "Crockford Base 32, Encode Symbol; four groups of six",
+   "expect": {
+    "ok": true,
+    "text": "KKKKKK-KKKKKK-KKKKKK-KKKKKK",
+    "sha256": "70c0ff0d117ec365e4a37f14d51639495425eb116b5a77561f8ff971afba30d3"
+   }
+  },
+  {
+   "id": "display-symbol-20",
+   "op": "recovery_display",
+   "bytes": "a5294a5294a5294a5294a5294a5294",
+   "spec": "Crockford Base 32, Encode Symbol; four groups of six",
+   "expect": {
+    "ok": true,
+    "text": "MMMMMM-MMMMMM-MMMMMM-MMMMMM",
+    "sha256": "e37343b4d37b1501bf8eb4aba155743361d9f892f26b25affe20e2f7c7075a1d"
+   }
+  },
+  {
+   "id": "display-symbol-21",
+   "op": "recovery_display",
+   "bytes": "ad6b5ad6b5ad6b5ad6b5ad6b5ad6b5",
+   "spec": "Crockford Base 32, Encode Symbol; four groups of six",
+   "expect": {
+    "ok": true,
+    "text": "NNNNNN-NNNNNN-NNNNNN-NNNNNN",
+    "sha256": "dca98bec7d1de046ee8ef2e9daa4ed4687511237e734a03de762e3da8bcb8f39"
+   }
+  },
+  {
+   "id": "display-symbol-22",
+   "op": "recovery_display",
+   "bytes": "b5ad6b5ad6b5ad6b5ad6b5ad6b5ad6",
+   "spec": "Crockford Base 32, Encode Symbol; four groups of six",
+   "expect": {
+    "ok": true,
+    "text": "PPPPPP-PPPPPP-PPPPPP-PPPPPP",
+    "sha256": "ba3ea21ab0077453547382f0eb0d5bba99a0607a1eddb29af6ffbd0c150bc6cc"
+   }
+  },
+  {
+   "id": "display-symbol-23",
+   "op": "recovery_display",
+   "bytes": "bdef7bdef7bdef7bdef7bdef7bdef7",
+   "spec": "Crockford Base 32, Encode Symbol; four groups of six",
+   "expect": {
+    "ok": true,
+    "text": "QQQQQQ-QQQQQQ-QQQQQQ-QQQQQQ",
+    "sha256": "4968fb288a4a0ab59263aefe30078bf8aa6451845be6f328b4c45187144947c3"
+   }
+  },
+  {
+   "id": "display-symbol-24",
+   "op": "recovery_display",
+   "bytes": "c6318c6318c6318c6318c6318c6318",
+   "spec": "Crockford Base 32, Encode Symbol; four groups of six",
+   "expect": {
+    "ok": true,
+    "text": "RRRRRR-RRRRRR-RRRRRR-RRRRRR",
+    "sha256": "efe55fb0aeed6a98dc053d553451c73952ca28e4f0c1f32b18376d794dc45ccc"
+   }
+  },
+  {
+   "id": "display-symbol-25",
+   "op": "recovery_display",
+   "bytes": "ce739ce739ce739ce739ce739ce739",
+   "spec": "Crockford Base 32, Encode Symbol; four groups of six",
+   "expect": {
+    "ok": true,
+    "text": "SSSSSS-SSSSSS-SSSSSS-SSSSSS",
+    "sha256": "6abf04c0fa96403edde86b1290f7082975393b32097aa12f6226b7ad2e555a24"
+   }
+  },
+  {
+   "id": "display-symbol-26",
+   "op": "recovery_display",
+   "bytes": "d6b5ad6b5ad6b5ad6b5ad6b5ad6b5a",
+   "spec": "Crockford Base 32, Encode Symbol; four groups of six",
+   "expect": {
+    "ok": true,
+    "text": "TTTTTT-TTTTTT-TTTTTT-TTTTTT",
+    "sha256": "70ce84858158389d1a9b479ba5160eaa642d458390270c64c6eb000cf88600b7"
+   }
+  },
+  {
+   "id": "display-symbol-27",
+   "op": "recovery_display",
+   "bytes": "def7bdef7bdef7bdef7bdef7bdef7b",
+   "spec": "Crockford Base 32, Encode Symbol; four groups of six",
+   "expect": {
+    "ok": true,
+    "text": "VVVVVV-VVVVVV-VVVVVV-VVVVVV",
+    "sha256": "44c6e78aa56ca7156ccc1a0bbd9dc8ff8e197ceafe7c8c180abab5734405ebb7"
+   }
+  },
+  {
+   "id": "display-symbol-28",
+   "op": "recovery_display",
+   "bytes": "e739ce739ce739ce739ce739ce739c",
+   "spec": "Crockford Base 32, Encode Symbol; four groups of six",
+   "expect": {
+    "ok": true,
+    "text": "WWWWWW-WWWWWW-WWWWWW-WWWWWW",
+    "sha256": "1c89e4ede1c1174ffc4d74c59b1328aaabd86ed22960111e3b7967f345a024c7"
+   }
+  },
+  {
+   "id": "display-symbol-29",
+   "op": "recovery_display",
+   "bytes": "ef7bdef7bdef7bdef7bdef7bdef7bd",
+   "spec": "Crockford Base 32, Encode Symbol; four groups of six",
+   "expect": {
+    "ok": true,
+    "text": "XXXXXX-XXXXXX-XXXXXX-XXXXXX",
+    "sha256": "3b5e2196b70b2c007588d3132c54963bfcc7345f662c8c65af6fa97bc7fa1a0e"
+   }
+  },
+  {
+   "id": "display-symbol-30",
+   "op": "recovery_display",
+   "bytes": "f7bdef7bdef7bdef7bdef7bdef7bde",
+   "spec": "Crockford Base 32, Encode Symbol; four groups of six",
+   "expect": {
+    "ok": true,
+    "text": "YYYYYY-YYYYYY-YYYYYY-YYYYYY",
+    "sha256": "90b02c6a9d4ddaf8b6170ebad5654c89e09e99a3f34de034221f126a35aa3ed2"
+   }
+  },
+  {
+   "id": "display-symbol-31",
+   "op": "recovery_display",
+   "bytes": "ffffffffffffffffffffffffffffff",
+   "spec": "Crockford Base 32, Encode Symbol; four groups of six",
+   "expect": {
+    "ok": true,
+    "text": "ZZZZZZ-ZZZZZZ-ZZZZZZ-ZZZZZZ",
+    "sha256": "b31089763d9003ea03c8955b45acbf4d41d7316c1c0cfdd6847e05b5901cad73"
+   }
+  },
+  {
+   "id": "display-sample-0",
+   "op": "recovery_display",
+   "bytes": "f007f4d7d62d8f736d8b995b5eb89a",
+   "spec": "Crockford Base 32, Encode Symbol; four groups of six",
+   "expect": {
+    "ok": true,
+    "text": "Y03Z9N-YP5P7Q-6VCBK5-DNXE4T",
+    "sha256": "46909337ed6bc9e9e367286e022555800211b61d4c907b943b00f3814b088ae6"
+   }
+  },
+  {
+   "id": "display-sample-1",
+   "op": "recovery_display",
+   "bytes": "60f8a08e2d4bae01e02496b89cdf7d",
+   "spec": "Crockford Base 32, Encode Symbol; four groups of six",
+   "expect": {
+    "ok": true,
+    "text": "C3WA13-HD9EQ0-3R14JT-W9SQVX",
+    "sha256": "9b0df323c78bc9a0d7696e4292139df15c0b8c59a39d70ac2a36ee625964a57d"
+   }
+  },
+  {
+   "id": "display-sample-2",
+   "op": "recovery_display",
+   "bytes": "99fe0e7c5ef1bd880838bde0abda1c",
+   "spec": "Crockford Base 32, Encode Symbol; four groups of six",
+   "expect": {
+    "ok": true,
+    "text": "K7Z0WZ-2YY6YR-G21RQQ-GAQPGW",
+    "sha256": "14d4b87cacc932da172c538121cff79e5bf3d96197c552b50b238dbaf114df01"
+   }
+  },
+  {
+   "id": "display-sample-3",
+   "op": "recovery_display",
+   "bytes": "5b468749ba627bdffd4678a4e8bfdf",
+   "spec": "Crockford Base 32, Encode Symbol; four groups of six",
+   "expect": {
+    "ok": true,
+    "text": "BD38EJ-DTC9XX-ZZA6F2-JEHFYZ",
+    "sha256": "5151857b88a7cb9e9c907e25e7debd15c196e5328e93cef29a3aa40d1ac84128"
+   }
+  },
+  {
+   "id": "display-sample-4",
+   "op": "recovery_display",
+   "bytes": "61223cef88e08fd0925b4096bb4567",
+   "spec": "Crockford Base 32, Encode Symbol; four groups of six",
+   "expect": {
+    "ok": true,
+    "text": "C4H3SV-W8W27X-14JV82-BBPHB7",
+    "sha256": "61da646393d68edc388d053c5524958c8ccfd69e8503ab2445542507c56c067d"
+   }
+  },
+  {
+   "id": "display-sample-5",
+   "op": "recovery_display",
+   "bytes": "69bf1d1ca9170a79a641252d0b6dcd",
+   "spec": "Crockford Base 32, Encode Symbol; four groups of six",
+   "expect": {
+    "ok": true,
+    "text": "D6ZHT7-592W57-K9J14M-PGPVED",
+    "sha256": "312249cd39288d87289acdf78021ff213c52e1e2060a314ff4e9018ccaa35a07"
+   }
+  },
+  {
+   "id": "display-sample-6",
+   "op": "recovery_display",
+   "bytes": "ea3c9ca7fbdcc4d65870178e72c5da",
+   "spec": "Crockford Base 32, Encode Symbol; four groups of six",
+   "expect": {
+    "ok": true,
+    "text": "X8Y9S9-ZVVK2D-CP3G2Y-775HET",
+    "sha256": "cac7b2cb7ae556e294b9886d55f767e9558175708f30b142500ace91ac308110"
+   }
+  },
+  {
+   "id": "display-sample-7",
+   "op": "recovery_display",
+   "bytes": "a4873aba200e523d23f79a03e735c6",
+   "spec": "Crockford Base 32, Encode Symbol; four groups of six",
+   "expect": {
+    "ok": true,
+    "text": "MJ3KNE-H01S93-T8ZQK8-1YEDE6",
+    "sha256": "7ec0971392bee6b8949ff42a4387079f7afb03f61fe84da77862c0a264191698"
+   }
+  },
+  {
+   "id": "parse-shown",
+   "op": "recovery_parse",
+   "text": "041061-050R3G-G28A1C-60T3GF",
+   "spec": "reads the shown text back",
+   "expect": {
+    "ok": true,
+    "text": "041061-050R3G-G28A1C-60T3GF",
+    "sha256": "36030fcc7e566294905b49a720eb45bf962209d2ee1c9b73e2b7bc7ae8830376"
+   }
+  },
+  {
+   "id": "parse-lower-case",
+   "op": "recovery_parse",
+   "text": "041061-050r3g-g28a1c-60t3gf",
+   "spec": "ignores case",
+   "expect": {
+    "ok": true,
+    "text": "041061-050R3G-G28A1C-60T3GF",
+    "sha256": "36030fcc7e566294905b49a720eb45bf962209d2ee1c9b73e2b7bc7ae8830376"
+   }
+  },
+  {
+   "id": "parse-mixed-case",
+   "op": "recovery_parse",
+   "text": "041061-050R3G-G28a1c-60t3gF",
+   "spec": "ignores case",
+   "expect": {
+    "ok": true,
+    "text": "041061-050R3G-G28A1C-60T3GF",
+    "sha256": "36030fcc7e566294905b49a720eb45bf962209d2ee1c9b73e2b7bc7ae8830376"
+   }
+  },
+  {
+   "id": "parse-no-separator",
+   "op": "recovery_parse",
+   "text": "041061050R3GG28A1C60T3GF",
+   "spec": "ignores - and spaces",
+   "expect": {
+    "ok": true,
+    "text": "041061-050R3G-G28A1C-60T3GF",
+    "sha256": "36030fcc7e566294905b49a720eb45bf962209d2ee1c9b73e2b7bc7ae8830376"
+   }
+  },
+  {
+   "id": "parse-spaces",
+   "op": "recovery_parse",
+   "text": "041061 050R3G G28A1C 60T3GF",
+   "spec": "ignores - and spaces",
+   "expect": {
+    "ok": true,
+    "text": "041061-050R3G-G28A1C-60T3GF",
+    "sha256": "36030fcc7e566294905b49a720eb45bf962209d2ee1c9b73e2b7bc7ae8830376"
+   }
+  },
+  {
+   "id": "parse-separator-at-both-ends",
+   "op": "recovery_parse",
+   "text": "- 041061050R3GG28A1C60T3GF -",
+   "spec": "ignores - and spaces",
+   "expect": {
+    "ok": true,
+    "text": "041061-050R3G-G28A1C-60T3GF",
+    "sha256": "36030fcc7e566294905b49a720eb45bf962209d2ee1c9b73e2b7bc7ae8830376"
+   }
+  },
+  {
+   "id": "parse-separator-after-each-symbol",
+   "op": "recovery_parse",
+   "text": "0-4-1-0-6-1-0-5-0-R-3-G-G-2-8-A-1-C-6-0-T-3-G-F",
+   "spec": "ignores - and spaces",
+   "expect": {
+    "ok": true,
+    "text": "041061-050R3G-G28A1C-60T3GF",
+    "sha256": "36030fcc7e566294905b49a720eb45bf962209d2ee1c9b73e2b7bc7ae8830376"
+   }
+  },
+  {
+   "id": "parse-upper-i-everywhere",
+   "op": "recovery_parse",
+   "text": "IIIIIIIIIIIIIIIIIIIIIIII",
+   "spec": "Crockford Base 32, Decode Symbol",
+   "expect": {
+    "ok": true,
+    "text": "111111-111111-111111-111111",
+    "sha256": "d179c73788d8d6195b7a5c98e53fa39cf41ad6d730157d1718104eb99125f839"
+   }
+  },
+  {
+   "id": "parse-upper-i-for-1",
+   "op": "recovery_parse",
+   "text": "04I06I-050R3G-G28AIC-60T3GF",
+   "spec": "Crockford Base 32, Decode Symbol",
+   "expect": {
+    "ok": true,
+    "text": "041061-050R3G-G28A1C-60T3GF",
+    "sha256": "36030fcc7e566294905b49a720eb45bf962209d2ee1c9b73e2b7bc7ae8830376"
+   }
+  },
+  {
+   "id": "parse-lower-i-everywhere",
+   "op": "recovery_parse",
+   "text": "iiiiiiiiiiiiiiiiiiiiiiii",
+   "spec": "Crockford Base 32, Decode Symbol",
+   "expect": {
+    "ok": true,
+    "text": "111111-111111-111111-111111",
+    "sha256": "d179c73788d8d6195b7a5c98e53fa39cf41ad6d730157d1718104eb99125f839"
+   }
+  },
+  {
+   "id": "parse-lower-i-for-1",
+   "op": "recovery_parse",
+   "text": "04i06i-050R3G-G28AiC-60T3GF",
+   "spec": "Crockford Base 32, Decode Symbol",
+   "expect": {
+    "ok": true,
+    "text": "041061-050R3G-G28A1C-60T3GF",
+    "sha256": "36030fcc7e566294905b49a720eb45bf962209d2ee1c9b73e2b7bc7ae8830376"
+   }
+  },
+  {
+   "id": "parse-upper-l-everywhere",
+   "op": "recovery_parse",
+   "text": "LLLLLLLLLLLLLLLLLLLLLLLL",
+   "spec": "Crockford Base 32, Decode Symbol",
+   "expect": {
+    "ok": true,
+    "text": "111111-111111-111111-111111",
+    "sha256": "d179c73788d8d6195b7a5c98e53fa39cf41ad6d730157d1718104eb99125f839"
+   }
+  },
+  {
+   "id": "parse-upper-l-for-1",
+   "op": "recovery_parse",
+   "text": "04L06L-050R3G-G28ALC-60T3GF",
+   "spec": "Crockford Base 32, Decode Symbol",
+   "expect": {
+    "ok": true,
+    "text": "041061-050R3G-G28A1C-60T3GF",
+    "sha256": "36030fcc7e566294905b49a720eb45bf962209d2ee1c9b73e2b7bc7ae8830376"
+   }
+  },
+  {
+   "id": "parse-lower-l-everywhere",
+   "op": "recovery_parse",
+   "text": "llllllllllllllllllllllll",
+   "spec": "Crockford Base 32, Decode Symbol",
+   "expect": {
+    "ok": true,
+    "text": "111111-111111-111111-111111",
+    "sha256": "d179c73788d8d6195b7a5c98e53fa39cf41ad6d730157d1718104eb99125f839"
+   }
+  },
+  {
+   "id": "parse-lower-l-for-1",
+   "op": "recovery_parse",
+   "text": "04l06l-050R3G-G28AlC-60T3GF",
+   "spec": "Crockford Base 32, Decode Symbol",
+   "expect": {
+    "ok": true,
+    "text": "041061-050R3G-G28A1C-60T3GF",
+    "sha256": "36030fcc7e566294905b49a720eb45bf962209d2ee1c9b73e2b7bc7ae8830376"
+   }
+  },
+  {
+   "id": "parse-upper-o-everywhere",
+   "op": "recovery_parse",
+   "text": "OOOOOOOOOOOOOOOOOOOOOOOO",
+   "spec": "Crockford Base 32, Decode Symbol",
+   "expect": {
+    "ok": true,
+    "text": "000000-000000-000000-000000",
+    "sha256": "5322fecfc92a5e3248a297a3df3eddfb9bd9049504272e4f572b87fa36d4b3bd"
+   }
+  },
+  {
+   "id": "parse-upper-o-for-0",
+   "op": "recovery_parse",
+   "text": "O41O61-O5OR3G-G28A1C-6OT3GF",
+   "spec": "Crockford Base 32, Decode Symbol",
+   "expect": {
+    "ok": true,
+    "text": "041061-050R3G-G28A1C-60T3GF",
+    "sha256": "36030fcc7e566294905b49a720eb45bf962209d2ee1c9b73e2b7bc7ae8830376"
+   }
+  },
+  {
+   "id": "parse-lower-o-everywhere",
+   "op": "recovery_parse",
+   "text": "oooooooooooooooooooooooo",
+   "spec": "Crockford Base 32, Decode Symbol",
+   "expect": {
+    "ok": true,
+    "text": "000000-000000-000000-000000",
+    "sha256": "5322fecfc92a5e3248a297a3df3eddfb9bd9049504272e4f572b87fa36d4b3bd"
+   }
+  },
+  {
+   "id": "parse-lower-o-for-0",
+   "op": "recovery_parse",
+   "text": "o41o61-o5oR3G-G28A1C-6oT3GF",
+   "spec": "Crockford Base 32, Decode Symbol",
+   "expect": {
+    "ok": true,
+    "text": "041061-050R3G-G28A1C-60T3GF",
+    "sha256": "36030fcc7e566294905b49a720eb45bf962209d2ee1c9b73e2b7bc7ae8830376"
+   }
+  },
+  {
+   "id": "parse-64-bytes",
+   "op": "recovery_parse",
+   "text": "041061050R3GG28A1C60T3GF----------------------------------------",
+   "spec": "TooLarge over 64 bytes",
+   "expect": {
+    "ok": true,
+    "text": "041061-050R3G-G28A1C-60T3GF",
+    "sha256": "36030fcc7e566294905b49a720eb45bf962209d2ee1c9b73e2b7bc7ae8830376"
+   }
+  },
+  {
+   "id": "parse-65-bytes",
+   "op": "recovery_parse",
+   "text": "041061050R3GG28A1C60T3GF-----------------------------------------",
+   "spec": "TooLarge over 64 bytes",
+   "expect": {
+    "ok": false,
+    "kind": "TooLarge"
+   }
+  },
+  {
+   "id": "parse-65-symbols",
+   "op": "recovery_parse",
+   "text": "00000000000000000000000000000000000000000000000000000000000000000",
+   "spec": "TooLarge over 64 bytes",
+   "expect": {
+    "ok": false,
+    "kind": "TooLarge"
+   }
+  },
+  {
+   "id": "parse-66-bytes-in-33-characters",
+   "op": "recovery_parse",
+   "text": "\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9",
+   "spec": "TooLarge over 64 bytes",
+   "expect": {
+    "ok": false,
+    "kind": "TooLarge"
+   }
+  },
+  {
+   "id": "parse-64-bytes-in-32-characters",
+   "op": "recovery_parse",
+   "text": "\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9",
+   "spec": "Crockford Base 32, Decode Symbol (not in the table)",
+   "expect": {
+    "ok": false,
+    "kind": "Malformed"
+   }
+  },
+  {
+   "id": "parse-64-symbols",
+   "op": "recovery_parse",
+   "text": "0000000000000000000000000000000000000000000000000000000000000000",
+   "spec": "Malformed unless 24 symbols remain",
+   "expect": {
+    "ok": false,
+    "kind": "Malformed"
+   }
+  },
+  {
+   "id": "parse-empty",
+   "op": "recovery_parse",
+   "text": "",
+   "spec": "Malformed unless 24 symbols remain",
+   "expect": {
+    "ok": false,
+    "kind": "Malformed"
+   }
+  },
+  {
+   "id": "parse-separators-only",
+   "op": "recovery_parse",
+   "text": "- - -",
+   "spec": "Malformed unless 24 symbols remain",
+   "expect": {
+    "ok": false,
+    "kind": "Malformed"
+   }
+  },
+  {
+   "id": "parse-23-symbols",
+   "op": "recovery_parse",
+   "text": "041061-050R3G-G28A1C-60T3G",
+   "spec": "Malformed unless 24 symbols remain",
+   "expect": {
+    "ok": false,
+    "kind": "Malformed"
+   }
+  },
+  {
+   "id": "parse-25-symbols",
+   "op": "recovery_parse",
+   "text": "041061-050R3G-G28A1C-60T3GF0",
+   "spec": "Malformed unless 24 symbols remain",
+   "expect": {
+    "ok": false,
+    "kind": "Malformed"
+   }
+  },
+  {
+   "id": "parse-upper-u-as-symbol",
+   "op": "recovery_parse",
+   "text": "041061-050R3G-G28A1C-60T3GU",
+   "spec": "Crockford Base 32, Decode Symbol (not in the table)",
+   "expect": {
+    "ok": false,
+    "kind": "Malformed"
+   }
+  },
+  {
+   "id": "parse-upper-u-added",
+   "op": "recovery_parse",
+   "text": "041061-050R3G-G28A1C-60T3GFU",
+   "spec": "Crockford Base 32, Decode Symbol (not in the table)",
+   "expect": {
+    "ok": false,
+    "kind": "Malformed"
+   }
+  },
+  {
+   "id": "parse-lower-u-as-symbol",
+   "op": "recovery_parse",
+   "text": "041061-050R3G-G28A1C-60T3Gu",
+   "spec": "Crockford Base 32, Decode Symbol (not in the table)",
+   "expect": {
+    "ok": false,
+    "kind": "Malformed"
+   }
+  },
+  {
+   "id": "parse-lower-u-added",
+   "op": "recovery_parse",
+   "text": "041061-050R3G-G28A1C-60T3GFu",
+   "spec": "Crockford Base 32, Decode Symbol (not in the table)",
+   "expect": {
+    "ok": false,
+    "kind": "Malformed"
+   }
+  },
+  {
+   "id": "parse-star-as-symbol",
+   "op": "recovery_parse",
+   "text": "041061-050R3G-G28A1C-60T3G*",
+   "spec": "Crockford Base 32, Decode Symbol (not in the table)",
+   "expect": {
+    "ok": false,
+    "kind": "Malformed"
+   }
+  },
+  {
+   "id": "parse-star-added",
+   "op": "recovery_parse",
+   "text": "041061-050R3G-G28A1C-60T3GF*",
+   "spec": "Crockford Base 32, Decode Symbol (not in the table)",
+   "expect": {
+    "ok": false,
+    "kind": "Malformed"
+   }
+  },
+  {
+   "id": "parse-tilde-as-symbol",
+   "op": "recovery_parse",
+   "text": "041061-050R3G-G28A1C-60T3G~",
+   "spec": "Crockford Base 32, Decode Symbol (not in the table)",
+   "expect": {
+    "ok": false,
+    "kind": "Malformed"
+   }
+  },
+  {
+   "id": "parse-tilde-added",
+   "op": "recovery_parse",
+   "text": "041061-050R3G-G28A1C-60T3GF~",
+   "spec": "Crockford Base 32, Decode Symbol (not in the table)",
+   "expect": {
+    "ok": false,
+    "kind": "Malformed"
+   }
+  },
+  {
+   "id": "parse-dollar-as-symbol",
+   "op": "recovery_parse",
+   "text": "041061-050R3G-G28A1C-60T3G$",
+   "spec": "Crockford Base 32, Decode Symbol (not in the table)",
+   "expect": {
+    "ok": false,
+    "kind": "Malformed"
+   }
+  },
+  {
+   "id": "parse-dollar-added",
+   "op": "recovery_parse",
+   "text": "041061-050R3G-G28A1C-60T3GF$",
+   "spec": "Crockford Base 32, Decode Symbol (not in the table)",
+   "expect": {
+    "ok": false,
+    "kind": "Malformed"
+   }
+  },
+  {
+   "id": "parse-equals-as-symbol",
+   "op": "recovery_parse",
+   "text": "041061-050R3G-G28A1C-60T3G=",
+   "spec": "Crockford Base 32, Decode Symbol (not in the table)",
+   "expect": {
+    "ok": false,
+    "kind": "Malformed"
+   }
+  },
+  {
+   "id": "parse-equals-added",
+   "op": "recovery_parse",
+   "text": "041061-050R3G-G28A1C-60T3GF=",
+   "spec": "Crockford Base 32, Decode Symbol (not in the table)",
+   "expect": {
+    "ok": false,
+    "kind": "Malformed"
+   }
+  },
+  {
+   "id": "parse-underscore-as-symbol",
+   "op": "recovery_parse",
+   "text": "041061-050R3G-G28A1C-60T3G_",
+   "spec": "Crockford Base 32, Decode Symbol (not in the table)",
+   "expect": {
+    "ok": false,
+    "kind": "Malformed"
+   }
+  },
+  {
+   "id": "parse-underscore-added",
+   "op": "recovery_parse",
+   "text": "041061-050R3G-G28A1C-60T3GF_",
+   "spec": "Crockford Base 32, Decode Symbol (not in the table)",
+   "expect": {
+    "ok": false,
+    "kind": "Malformed"
+   }
+  },
+  {
+   "id": "parse-tab-as-symbol",
+   "op": "recovery_parse",
+   "text": "041061-050R3G-G28A1C-60T3G\t",
+   "spec": "Crockford Base 32, Decode Symbol (not in the table)",
+   "expect": {
+    "ok": false,
+    "kind": "Malformed"
+   }
+  },
+  {
+   "id": "parse-tab-added",
+   "op": "recovery_parse",
+   "text": "041061-050R3G-G28A1C-60T3GF\t",
+   "spec": "Crockford Base 32, Decode Symbol (not in the table)",
+   "expect": {
+    "ok": false,
+    "kind": "Malformed"
+   }
+  },
+  {
+   "id": "parse-line-feed-as-symbol",
+   "op": "recovery_parse",
+   "text": "041061-050R3G-G28A1C-60T3G\n",
+   "spec": "Crockford Base 32, Decode Symbol (not in the table)",
+   "expect": {
+    "ok": false,
+    "kind": "Malformed"
+   }
+  },
+  {
+   "id": "parse-line-feed-added",
+   "op": "recovery_parse",
+   "text": "041061-050R3G-G28A1C-60T3GF\n",
+   "spec": "Crockford Base 32, Decode Symbol (not in the table)",
+   "expect": {
+    "ok": false,
+    "kind": "Malformed"
+   }
+  },
+  {
+   "id": "parse-nul-as-symbol",
+   "op": "recovery_parse",
+   "text": "041061-050R3G-G28A1C-60T3G\u0000",
+   "spec": "Crockford Base 32, Decode Symbol (not in the table)",
+   "expect": {
+    "ok": false,
+    "kind": "Malformed"
+   }
+  },
+  {
+   "id": "parse-nul-added",
+   "op": "recovery_parse",
+   "text": "041061-050R3G-G28A1C-60T3GF\u0000",
+   "spec": "Crockford Base 32, Decode Symbol (not in the table)",
+   "expect": {
+    "ok": false,
+    "kind": "Malformed"
+   }
+  },
+  {
+   "id": "parse-no-break-space-as-symbol",
+   "op": "recovery_parse",
+   "text": "041061-050R3G-G28A1C-60T3G\u00a0",
+   "spec": "Crockford Base 32, Decode Symbol (not in the table)",
+   "expect": {
+    "ok": false,
+    "kind": "Malformed"
+   }
+  },
+  {
+   "id": "parse-no-break-space-added",
+   "op": "recovery_parse",
+   "text": "041061-050R3G-G28A1C-60T3GF\u00a0",
+   "spec": "Crockford Base 32, Decode Symbol (not in the table)",
+   "expect": {
+    "ok": false,
+    "kind": "Malformed"
+   }
+  },
+  {
+   "id": "parse-en-dash-as-symbol",
+   "op": "recovery_parse",
+   "text": "041061-050R3G-G28A1C-60T3G\u2013",
+   "spec": "Crockford Base 32, Decode Symbol (not in the table)",
+   "expect": {
+    "ok": false,
+    "kind": "Malformed"
+   }
+  },
+  {
+   "id": "parse-en-dash-added",
+   "op": "recovery_parse",
+   "text": "041061-050R3G-G28A1C-60T3GF\u2013",
+   "spec": "Crockford Base 32, Decode Symbol (not in the table)",
+   "expect": {
+    "ok": false,
+    "kind": "Malformed"
+   }
+  },
+  {
+   "id": "parse-kelvin-sign-as-symbol",
+   "op": "recovery_parse",
+   "text": "041061-050R3G-G28A1C-60T3G\u212a",
+   "spec": "Crockford Base 32, Decode Symbol (not in the table)",
+   "expect": {
+    "ok": false,
+    "kind": "Malformed"
+   }
+  },
+  {
+   "id": "parse-kelvin-sign-added",
+   "op": "recovery_parse",
+   "text": "041061-050R3G-G28A1C-60T3GF\u212a",
+   "spec": "Crockford Base 32, Decode Symbol (not in the table)",
+   "expect": {
+    "ok": false,
+    "kind": "Malformed"
+   }
+  },
+  {
+   "id": "parse-dotless-i-as-symbol",
+   "op": "recovery_parse",
+   "text": "041061-050R3G-G28A1C-60T3G\u0131",
+   "spec": "Crockford Base 32, Decode Symbol (not in the table)",
+   "expect": {
+    "ok": false,
+    "kind": "Malformed"
+   }
+  },
+  {
+   "id": "parse-dotless-i-added",
+   "op": "recovery_parse",
+   "text": "041061-050R3G-G28A1C-60T3GF\u0131",
+   "spec": "Crockford Base 32, Decode Symbol (not in the table)",
+   "expect": {
+    "ok": false,
+    "kind": "Malformed"
+   }
+  },
+  {
+   "id": "parse-fullwidth-zero-as-symbol",
+   "op": "recovery_parse",
+   "text": "041061-050R3G-G28A1C-60T3G\uff10",
+   "spec": "Crockford Base 32, Decode Symbol (not in the table)",
+   "expect": {
+    "ok": false,
+    "kind": "Malformed"
+   }
+  },
+  {
+   "id": "parse-fullwidth-zero-added",
+   "op": "recovery_parse",
+   "text": "041061-050R3G-G28A1C-60T3GF\uff10",
+   "spec": "Crockford Base 32, Decode Symbol (not in the table)",
+   "expect": {
+    "ok": false,
+    "kind": "Malformed"
+   }
+  }
+ ]
+}

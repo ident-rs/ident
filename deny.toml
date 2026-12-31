@@ -1,0 +1,29 @@
+[graph]
+targets = ["x86_64-unknown-linux-musl", "wasm32-unknown-unknown"]
+
+[advisories]
+version = 2
+unmaintained = "all"
+unsound = "all"
+yanked = "deny"
+
+[licenses]
+version = 2
+allow = ["MIT", "Apache-2.0", "Unicode-3.0"]
+exceptions = [
+    { name = "subtle", allow = ["BSD-3-Clause"] },
+    { name = "curve25519-dalek", allow = ["BSD-3-Clause"] },
+    { name = "ed25519-dalek", allow = ["BSD-3-Clause"] },
+    { name = "x25519-dalek", allow = ["BSD-3-Clause"] },
+]
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"
+
+[bans]
+multiple-versions = "deny"
+wildcards = "deny"
+allow-wildcard-paths = true # `ident-testkit` in tests; not a dependency of a published crate
+# curve25519-dalek-derive still builds on syn 2; serde_derive is on syn 3
+skip = [{ crate = "syn@2", reason = "proc-macro only, until curve25519-dalek-derive moves to syn 3" }]

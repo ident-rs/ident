@@ -1,0 +1,146 @@
+load("@rules_rust//rust:defs.bzl", "rust_shared_library")
+load("@rules_shell//shell:sh_test.bzl", "sh_test")
+load("//.bazel:defs.bzl", "NODE", "PRESERVE", "ident_crate", "with_external")
+
+DEPS = [
+    "//crates/ident-base",
+    "//crates/ident-expose",
+    "//crates/ident-factor",
+    "//crates/ident-jose",
+    "//crates/ident-oidc-provider",
+    "//crates/ident-webauthn-rp",
+    "//homelab/ident-accounts",
+    "//homelab/ident-host",
+]
+
+ident_crate(
+    name = "ident-worker",
+    bin_features = ["cli"],
+    bins = {
+        "ident": "src/bin/ident.rs",
+    },
+    test_data = ["//homelab/ui:pages/account.html"],
+    deps = DEPS,
+)
+
+[(
+    rust_shared_library(
+        name = site + "_wasm",
+        srcs = glob(
+            ["src/**/*.rs"],
+            exclude = ["src/bin/**"],
+        ),
+        crate_features = features,
+        crate_name = "ident_worker",
+        edition = "2024",
+        lib_name = site,
+        lint_config = ":ident-worker_lints",
+        platform = "//.bazel:wasm32",
+        tags = ["manual"],
+        deps = with_external("ident-worker", DEPS, features),
+    ),
+    genrule(
+        name = site + "_bound",
+        srcs = [
+            ":%s_wasm" % site,
+            "workerd/guard.mjs",
+            entry,
+        ],
+        outs = [site + "/" + file for file in [
+            "entry.mjs",
+            "guard.mjs",
+            "index.js",
+            "index_bg.wasm",
+        ]],
+        cmd = """
+$(execpath @wasm_bindgen//:wasm-bindgen) --target web --no-typescript --experimental-reset-state-function --out-name index --out-dir $(RULEDIR)/{site} $(execpath :{site}_wasm)
+cp $(execpath workerd/guard.mjs) $(RULEDIR)/{site}/guard.mjs
+cp $(execpath {entry}) $(RULEDIR)/{site}/entry.mjs
+""".format(
+            entry = entry,
+            site = site,
+        ),
+        tools = ["@wasm_bindgen//:wasm-bindgen"],
+    ),
+) for site, entry, features in [
+    ("worker", "workerd/entry.mjs", []),
+    ("worker-hasher", "workerd/hasher-entry.mjs", ["hasher"]),
+    ("test", "workerd/entry.mjs", ["workerd-gate"]),
+]]
+
+[genrule(
+    name = site + "_config",
+    srcs = [
+        "src/cron.rs",
+        "src/followups.rs",
+        "src/logouts.rs",
+        "src/operator.rs",
+        "workerd/deploy.mjs",
+        "//homelab/ui:built",
+    ],
+    outs = [
+        site + "/pages.mjs",
+        site + "/wrangler.json",
+        hasher + "/wrangler.json",
+    ],
+    cmd = "NODE_OPTIONS='%s' $(execpath %s) $(execpath workerd/deploy.mjs) $(execpath //homelab/ui:built) $(RULEDIR)/%s $(RULEDIR)/%s" % (PRESERVE, NODE, site, hasher),
+    tools = [NODE],
+) for site, hasher in [
+    ("worker", "worker-hasher"),
+    ("test", "test/hasher"),
+]]
+
+filegroup(
+    name = "shipped",
+    srcs = [
+        ":worker-hasher_bound",
+        ":worker_bound",
+        ":worker_config",
+    ],
+)
+
+[sh_test(
+    name = "workerd_" + name,
+    size = "medium",
+    srcs = ["//.bazel:workerd.sh"],
+    args = [
+        "$(rootpath %s)" % NODE,
+        "$(rootpath @workerd//:workerd)",
+        name,
+        "127.0.0.%d" % at,
+    ],
+    data = [
+        NODE,
+        ":test_bound",
+        ":test_config",
+        "workerd/deployed.mjs",
+        "//:vectors",
+        "//homelab/ident-host:tests/backup.mjs",
+        "@workerd//:workerd",
+    ] + glob([
+        "workerd/%s.mjs" % name,
+        "workerd/*-entry.mjs",
+        "workerd/*.capnp",
+    ]) + [
+        "workerd/clock.mjs",
+        "workerd/hash-watch.mjs",
+        "workerd/watch.mjs",
+    ],
+    env = {"NODE_OPTIONS": PRESERVE},
+) for at, name in enumerate(
+    [
+        "backups",
+        "cron",
+        "events",
+        "gate",
+        "hasher",
+        "limits",
+        "logouts",
+        "operator",
+        "prune",
+        "race",
+        "restore",
+        "ship",
+    ],
+    2,
+)]

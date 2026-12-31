@@ -1,0 +1,189 @@
+<title>Edit services</title>
+{{bar}}
+<link rel="preload" as="fetch" href="/api/v1/admin/services" crossorigin>
+<div id="admin">
+<div class="head" data-view="services" hidden>
+<p id="count"><span data-count="all"><span data-field="count"></span> services</span><span data-count="one">1 service</span></p>
+<div class="choice"><button id="new-section" class="plain" type="button" popovertarget="making">New section</button><a id="add" class="button" href="#new">New service</a></div>
+</div>
+<section class="all" data-view="services" hidden aria-label="List of services">
+<a id="page-text" href="#page">Text of the home page<small data-text="none">None</small></a>
+<p id="nothing" class="note">There are no services yet.</p>
+<table id="table">
+<thead><tr><th scope="col">Name</th><th scope="col">Seen by</th><th scope="col"><span class="unseen">Move</span></th></tr></thead>
+</table>
+<div id="moving" popover role="group" aria-label="Move">
+<button type="button" data-by="-1">Move up</button><button type="button" data-by="1">Move down</button>
+<p>Section</p>
+<div id="to"></div>
+<button id="to-new" type="button">New section</button>
+</div>
+<form id="naming" popover novalidate method="post" aria-label="Section">
+<label for="named">Section</label>
+<div class="with"><input id="named" type="text" autocomplete="off" aria-describedby="named-rule"><button type="submit" class="plain">Rename</button></div>
+<p id="named-rule" class="rule">1 to 64 characters, and not in use.</p>
+<button type="button" data-by="-1">Move up</button><button type="button" data-by="1">Move down</button>
+</form>
+<form id="making" popover novalidate method="post" aria-label="New section">
+<label for="made">New section</label>
+<input id="made" type="text" autocomplete="off" aria-describedby="made-rule">
+<p id="made-rule" class="rule">1 to 64 characters, and not in use.</p>
+<div id="members" class="box" role="group" aria-label="Services" aria-describedby="members-rule"></div>
+<p id="members-rule" class="rule">Pick a service.</p>
+<button type="submit">Add</button>
+</form>
+</section>
+<section id="half" aria-labelledby="heading-of" hidden>
+<div class="tools"><button id="wide" class="quiet" type="button"><span data-wide="half">Full page</span><span data-wide="full" hidden>Show the list</span></button><a class="quiet" href="#services">Close</a></div>
+<div id="leaving" class="box"><div class="asks"><div><h3 id="leave" tabindex="-1">Leave without saving?</h3></div><div class="choice"><button id="stay" class="plain" type="button">Stay</button><button id="go" class="away" type="button">Leave without saving</button></div></div></div>
+<header id="title"><span id="mark" class="mark logo" aria-hidden="true" data-place="service"></span><div><h2 id="heading-of" tabindex="-1"><span data-place="service" data-field="name"></span><span data-place="new">New service</span><span data-place="page">Text of the home page</span><span data-place="section">Text of <span data-heading="some" data-field="heading"></span><span data-heading="none">the services without a section</span></span></h2></div></header>
+<p class="note" data-held="reading">Reading.</p>
+<div data-held="unread"><p class="note">This could not be read.</p><button id="read" class="plain" type="button">Read again</button></div>
+<div data-held="done">
+<section id="theirs" class="box" aria-labelledby="theirs-heading"><div class="asks">
+<div><h3 id="theirs-heading">Somebody else changed this</h3><small>Saving replaces what they saved.</small></div>
+<dl>
+<div data-their="name"><dt>Name</dt><dd data-field="name"></dd></div>
+<div data-their="address"><dt>Address</dt><dd class="mono" data-field="address"></dd></div>
+<div data-their="description"><dt>Description</dt><dd><span data-field="description"></span><span data-empty="description">None</span></dd></div>
+<div data-their="heading"><dt>Section</dt><dd><span data-field="heading"></span><span data-empty="heading">None</span></dd></div>
+<div data-their="groups"><dt>Seen by</dt><dd><span data-field="groups"></span><span data-empty="groups">Everybody</span></dd></div>
+<div data-their="banner"><dt>Banner</dt><dd><div id="their-banner"></div><span data-empty="banner">None</span></dd></div>
+<div data-their="write_up"><dt>Text</dt><dd><span class="whole" tabindex="0" data-field="write_up"></span><span data-empty="write_up">None</span></dd></div>
+<div data-their="apps"><dt>Apps</dt><dd><ul id="their-apps"></ul><span data-empty="apps">None</span></dd></div>
+</dl>
+<div class="choice"><button id="take" class="plain" type="button">Use theirs</button></div>
+</div></section>
+<section id="logo" class="box" data-place="service new" aria-labelledby="logo-heading">
+<div><h3 id="logo-heading">Logo</h3><div class="grounds" aria-hidden="true"><span><span class="mark logo"></span></span><span><span class="mark logo"></span></span></div><div class="choice"><button class="away" type="button" id="logo-away" data-has="saved">Remove<span class="unseen"> the logo</span></button><button id="logo-drop" class="plain" type="button" data-has="changed">Cancel<span class="unseen"> the change of the logo</span></button><button id="logo-choose" class="plain" type="button">Choose<span class="unseen"> a logo</span></button></div></div>
+<input id="logo-file" type="file" accept="image/*" aria-label="Picture for the logo" hidden>
+</section>
+<form id="form" novalidate method="post">
+<div data-place="service new">
+<div class="pair">
+<div><label for="name">Name</label><input id="name" type="text" autocomplete="off" required data-checked aria-describedby="name-rule"><p id="name-rule" class="rule">1 to 64 characters.</p></div>
+<div><label for="section">Section</label><select id="section"><option value="">None</option><option>New section</option></select>
+<div id="other-section" hidden><label for="heading" class="unseen">Name of the new section</label><input id="heading" type="text" autocomplete="off" placeholder="Name" data-checked aria-describedby="heading-rule"><p id="heading-rule" class="rule">1 to 64 characters.</p></div></div>
+</div>
+<label for="address">Address</label>
+<input id="address" class="mono" type="text" inputmode="url" autocomplete="off" autocapitalize="none" spellcheck="false" placeholder="https://" required data-checked aria-describedby="address-rule">
+<p id="address-rule" class="rule">A whole address, such as https://photos.example.</p>
+<label for="description">Description</label>
+<input id="description" type="text" autocomplete="off" data-checked aria-describedby="description-rule">
+<p id="description-rule" class="rule">At most 300 characters.</p>
+<fieldset><legend>Who sees it</legend>
+<div id="either" class="either" role="radiogroup" aria-label="Who sees it" aria-describedby="picked-rule"><label><input id="seen-all" type="radio" name="seen" checked>Everybody</label><label><input id="seen-some" type="radio" name="seen">Picked groups</label></div>
+<p id="picked-rule" class="rule">Pick a group.</p>
+<div id="picked" hidden>
+<div id="groups" class="box"></div>
+<details id="new-group"><summary>New group</summary>
+<label for="group" class="unseen">Name of the new group</label>
+<div class="with"><input id="group" class="mono" type="text" autocomplete="off" autocapitalize="none" spellcheck="false" data-checked aria-describedby="group-rule"><button id="group-add" class="plain" type="button">Add</button></div>
+<p id="group-rule" class="rule">Small letters, digits and -, a letter first, at most 32. At most 32 groups.</p>
+</details>
+<p class="note">Others can still open its address.</p>
+</div>
+</fieldset>
+<details id="more" class="box"><summary>Guide<small><span data-guide="banner">Banner</span><span data-guide="text">Text</span><span data-guide="apps"><span data-field="apps"></span> <span data-apps="one">app</span><span data-apps="more">apps</span></span></small></summary><div>
+<section id="across" aria-labelledby="banner-heading">
+<div class="line"><div><h3 id="banner-heading">Banner</h3><small>Four times as wide as high suits it, 1,600 pixels across. A higher one is narrower.</small></div><div class="choice"><button id="banner-away" class="away" type="button">Remove<span class="unseen"> the banner</span></button><button id="banner" class="plain" type="button">Choose<span class="unseen"> a banner</span></button></div></div>
+<div id="banner-look"></div>
+<p id="banner-missing" class="missing">The banner is missing. Choose it again, or remove it.</p>
+<p id="banner-alone" class="note">Readers see it once the guide has a text or an app.</p>
+<input id="banner-file" type="file" accept="image/*" aria-label="Picture for the banner" hidden>
+</section>
+<div id="guide-place" class="place"><div id="writing">
+<div id="editor" data-open="write">
+<div class="tabs" role="tablist" aria-label="Text"><button id="tab-write" role="tab" type="button" aria-controls="write" aria-selected="true">Write</button><button id="tab-read-it" role="tab" type="button" aria-controls="read-it" aria-selected="false" tabindex="-1">Preview</button></div>
+<div id="write" role="tabpanel" aria-labelledby="tab-write">
+<div id="marks" role="toolbar" aria-label="Marks" aria-controls="write-up"><button type="button" data-mark="heading" aria-label="Heading" title="Heading"><b>H</b></button><button type="button" data-mark="list" aria-label="List" title="List" tabindex="-1">&bull;&ndash;</button><button type="button" data-mark="steps" aria-label="Steps" title="Steps" tabindex="-1">1.&ndash;</button><button type="button" data-mark="strong" aria-label="Strong" title="Strong" aria-keyshortcuts="Control+B Meta+B" tabindex="-1"><b>B</b></button><button type="button" data-mark="code" aria-label="Code" title="Code" tabindex="-1"><code>&lt;&gt;</code></button><button type="button" data-mark="link" aria-keyshortcuts="Control+K Meta+K" tabindex="-1">Link</button><button id="picture-choose" type="button" tabindex="-1">Picture</button></div>
+<label for="write-up" class="unseen">Text</label>
+<textarea id="write-up" rows="16" data-checked aria-describedby="write-up-rule"></textarea>
+<input id="picture-file" type="file" accept="image/*" multiple aria-label="Pictures for the text" hidden>
+</div>
+<div id="read-it" role="tabpanel" aria-labelledby="tab-read-it" tabindex="0"><p id="unwritten" class="note">Nothing written.</p><div id="look"></div></div>
+</div>
+<p id="write-up-rule" class="rule"><span id="limits">At most <span data-most="8000">8,000</span><span data-most="2000">2,000</span> characters<span id="limits-pictures"> and, with the banner and the logos of apps, 12 pictures</span>.</span><span id="too-long" hidden> <span data-field="more"></span> characters too many.</span><span id="strayed" hidden> [picture <span data-field="n"></span>] needs a line of its own.</span></p>
+<p id="unread-picture" role="status"></p>
+</div></div>
+<h3 id="apps-heading">Apps</h3>
+<ul id="apps" aria-labelledby="apps-heading"></ul>
+<p><button id="app-add" class="plain" type="button">Add an app</button></p>
+</div></details>
+</div>
+<div id="text-place" class="place" data-place="page section"></div>
+<div id="save"><p>Not saved</p><button type="submit"><span data-place="service page section">Save</span><span data-place="new">Add</span></button></div>
+</form>
+</div>
+<div id="removing" class="box">
+<div data-sure="no"><div>Remove from the home page</div><button id="remove" class="away" type="button">Remove</button></div>
+<div data-sure="yes"><div><h3 id="sure" tabindex="-1">Remove <span data-field="name"></span>?</h3><small>This cannot be undone.<span id="last"> The text of <span data-heading="some" data-field="section"></span><span data-heading="none">the services without a section</span> goes too.</span></small></div><div class="choice"><button id="keep" class="plain" type="button">Keep</button><button id="remove-now" class="away" type="button"><span>Remove <span data-field="name"></span></span></button></div></div>
+</div>
+</section>
+{{proof}}
+{{picture}}
+<dialog id="losing" class="box" aria-labelledby="losing-heading"><div class="asks"><div><h3 id="losing-heading">Remove the text of <span data-field="headings"></span> too?</h3><small>A section goes with its last service, and its text with it.</small></div><div class="choice"><button id="cancel" class="plain" type="button">Cancel</button><button id="anyway" class="away" type="button">Go on</button></div></div></dialog>
+<section class="only" data-view="again" hidden aria-labelledby="again-heading">
+<h2 id="again-heading" tabindex="-1">The services could not be read</h2>
+<button id="load" type="button">Read again</button>
+</section>
+</div>
+<template id="row"><tr draggable="true"><th scope="row"><div class="named"><span class="mark logo" aria-hidden="true"></span><a data-field="name" draggable="false"></a></div></th><td><span data-groups="some" data-field="groups"></span><span data-groups="none">Everybody</span></td><td><button class="quiet" type="button" popovertarget="moving"><span class="dots" aria-hidden="true"></span><span class="unseen">Move <span data-field="name"></span></span></button></td></tr></template>
+<template id="part"><tr draggable="true"><th scope="rowgroup"><span data-heading="some" data-field="heading"></span><span data-heading="none">No section</span><a class="texts" draggable="false"><span data-text="some">Text</span><span data-text="none">Add a text</span><span class="unseen"> of <span data-field="heading"></span><span data-heading="none">No section</span></span></a></th><td></td><td><button class="quiet" type="button" popovertarget="naming"><span class="dots" aria-hidden="true"></span><span class="unseen">Change section <span data-field="heading"></span><span data-heading="none">No section</span></span></button></td></tr></template>
+<template id="member"><label><input type="checkbox"><span data-field="name"></span></label></template>
+<template id="pick"><label><input type="checkbox"><small><span data-field="n"></span> <span data-people="one">person</span><span data-people="more">people</span></small></label></template>
+<template id="app"><li><fieldset aria-labelledby="app-heading">
+<div class="line" draggable="true"><span class="mark logo" aria-hidden="true"></span><h4 id="app-heading"></h4><div class="tools"><button class="quiet" type="button" data-move="-1">Up<span class="unseen">, <span data-field="name"></span></span></button><button class="quiet" type="button" data-move="1">Down<span class="unseen">, <span data-field="name"></span></span></button><button class="quiet away" type="button" data-does="remove">Remove<span class="unseen"> <span data-field="name"></span></span></button></div></div>
+<div class="pair">
+<div><label for="app-name">Name</label><input id="app-name" type="text" autocomplete="off" required data-checked aria-describedby="app-name-rule"><p id="app-name-rule" class="rule">1 to 64 characters.</p></div>
+<div><label for="app-link">Link</label><input id="app-link" class="mono" type="text" inputmode="url" autocomplete="off" autocapitalize="none" spellcheck="false" required data-checked aria-describedby="app-link-rule"><p id="app-link-rule" class="rule">A whole address, with https://.</p></div>
+</div>
+<div class="devices" role="group" aria-label="Devices"><label><input id="app-devices" type="checkbox" data-checked aria-describedby="app-devices-rule">iPhone and iPad</label><label><input type="checkbox">Android</label><label><input type="checkbox">Mac</label><label><input type="checkbox">Windows</label><label><input type="checkbox">Linux</label></div>
+<p id="app-devices-rule" class="rule">Pick a device.</p>
+<div class="last"><label class="recommended"><input type="checkbox">Recommended</label><div class="line"><small><span data-logo="none">No logo</span><span data-logo="service">Logo of the service</span><span data-logo="missing" class="missing">The logo is missing.</span></small><button class="away" type="button" data-does="unmark">Remove logo<span class="unseen"> of <span data-field="name"></span></span></button><button id="app-logo" class="plain" type="button" data-does="mark">Choose logo<span class="unseen"> of <span data-field="name"></span></span></button></div></div>
+<input type="file" accept="image/*" aria-label="Picture for the logo" hidden>
+</fieldset></li></template>
+<template id="shown"><div class="shown"><p class="note" data-is="coming">Reading the picture.</p><p class="note" data-is="missing">This picture is missing.</p>
+<label>What it shows</label><input type="text" autocomplete="off" maxlength="200" aria-invalid="false"><p class="rule">Say it for people who cannot see it.</p>
+<div class="tools"><button class="quiet" type="button" data-shift="-1">Up<span class="unseen">, picture <span data-field="n"></span></span></button><button class="quiet" type="button" data-shift="1">Down<span class="unseen">, picture <span data-field="n"></span></span></button><button class="quiet away" type="button">Remove<span class="unseen"> picture <span data-field="n"></span></span></button></div></div></template>
+<template id="no-picture"><span data-field="name"></span> is no picture this browser can read.</template>
+<template id="no-room">There can be no more than 12 pictures, with the banner and the logos of apps.</template>
+<template id="no-pictures">There are no pictures in this text.</template>
+<template id="new-app">New app</template>
+<template id="their-app"><li><span class="mark logo" aria-hidden="true"></span><span data-field="name"></span>, for <span data-field="devices"></span><span data-recommended="yes">, recommended</span><small class="mono" data-field="link"></small></li></template>
+<template id="say-loading">Reading.</template>
+<template id="say-reading">Reading.</template>
+<template id="say-unread"><p>This could not be read. Try again in a moment.</p></template>
+<template id="say-signed-out"><p>You are signed out. <a href="/login">Sign in</a></p></template>
+<template id="say-over"><p>You are signed out, and nothing is saved. <a href="/login" target="_blank" rel="noopener">Sign in on another tab</a>, then save here.</p></template>
+<template id="say-forbidden"><p>Only an administrator can see this page. <a href="/">Your services</a></p></template>
+<template id="say-unproven"><p>Not confirmed, so nothing is changed.</p></template>
+<template id="say-check"><p>Look at the marked fields.</p></template>
+<template id="say-working">Working.</template>
+<template id="say-saved"><span data-field="name"></span> is saved.<span data-sees="no"> You do not see it: you are in none of its groups.</span></template>
+<template id="say-written">The text of <span data-of="page">the home page</span><span data-of="section" data-field="heading"></span><span data-of="none">the services without a section</span> is saved.</template>
+<template id="say-added"><span data-field="name"></span> is added.<span data-sees="no"> You do not see it: you are in none of its groups.</span></template>
+<template id="say-unread-file"><p>That file is no picture this browser can read.</p></template>
+<template id="say-unpictured"><p>It is saved, but not every picture. Save again.</p></template>
+<template id="say-lost-picture"><p>A picture is missing. Add it again, or take it out.</p></template>
+<template id="say-crowded"><p>This is too much: a service has room for 12 pictures, with its banner and the logos of its apps. Take out <span data-field="more"></span>.</p></template>
+<template id="say-wordy"><p>The texts of the home page and its sections are too long together, so nothing is changed. Shorten one.</p></template>
+<template id="say-landed"><p>An earlier save has arrived. What the form says now is not saved.</p></template>
+<template id="say-unchanged">There is nothing to save.</template>
+<template id="say-moved"><span data-of="some" data-field="name"></span><span data-of="none">No section</span>: <span data-in="some"><span data-field="section"></span>, </span><span data-in="none">No section, </span><span data-field="place"></span> of <span data-field="count"></span>.</template>
+<template id="say-unmoved"><p>The services were changed meanwhile, so this move is not done.</p></template>
+<template id="say-removed"><span data-field="name"></span> is removed.</template>
+<template id="say-gone"><p>This is not there any more.</p></template>
+<template id="say-orphaned"><p>Somebody removed this service meanwhile. Add it as a new one, or close it.</p></template>
+<template id="say-adrift"><p>This section is not there any more, so its text is not saved. Copy it before you close this.</p></template>
+<template id="say-changed"><p>Somebody changed the services meanwhile, so this is not done. Look again before you repeat it.</p></template>
+<template id="say-changed-unread"><p>Somebody changed the services meanwhile, so this is not done.</p><button type="button">Read again</button></template>
+<template id="say-stale"><p>It is done, but the services could not be read again.</p><button type="button">Read again</button></template>
+<template id="say-full"><p>There can be no more than 64 services.</p></template>
+<template id="say-malformed"><p>This was not accepted, and nothing is changed. Look at the addresses first.</p></template>
+<template id="say-busy"><p>The server is busy, and nothing is changed. Try again in a moment.</p></template>
+<template id="say-limited"><p>Too many requests, and nothing is changed. Try again in <span data-field="seconds"></span> seconds.</p></template>
+<template id="say-unsure"><p>There was no answer. The page shows what is saved now.</p></template>
+<template id="say-unsure-new"><p>There was no answer. If the service is not in the list, add it again.</p></template>
+<template id="say-unreachable"><p>There was no answer, so this may or may not be done.</p><button type="button">Read again</button></template>
+<template id="say-failed"><p>Something went wrong here. Look at what the page shows before you try again.</p></template>

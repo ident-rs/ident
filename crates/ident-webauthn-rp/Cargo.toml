@@ -1,0 +1,52 @@
+[package]
+name = "ident-webauthn-rp"
+description = "WebAuthn Level 3 relying-party ceremonies and verifier: sans-IO, strict CBOR and COSE inside, effects as data"
+authors.workspace = true
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+readme.workspace = true
+include.workspace = true
+
+[features]
+default = ["none"]
+none = []
+packed = ["x509"]
+android-key = ["x509"]
+fido-u2f = ["x509"]
+tpm = ["x509", "dep:sha1"]
+apple = ["x509"]
+x509 = ["dep:x509-cert", "dep:der", "dep:spki", "dep:const-oid"]
+ml-dsa = ["dep:ml-dsa"]
+serde = ["dep:serde"]
+std = ["ident-base/std"]
+
+[dependencies]
+ident-base.workspace = true
+sha2.workspace = true
+p256 = { workspace = true, features = ["ecdsa"] }
+p384 = { workspace = true, features = ["ecdsa"] }
+ed25519-dalek.workspace = true
+rsa = { workspace = true, features = ["pkcs1v15"] }
+# `alloc` keeps its matrices off the stack
+ml-dsa = { workspace = true, features = ["alloc"], optional = true }
+x509-cert = { version = "0.3.1", default-features = false, optional = true }
+der = { version = "0.8.3", default-features = false, features = ["alloc", "oid"], optional = true }
+spki = { version = "0.8.1", default-features = false, features = ["alloc"], optional = true }
+const-oid = { version = "0.10.3", default-features = false, optional = true }
+sha1 = { workspace = true, features = ["oid"], optional = true }
+serde = { workspace = true, optional = true }
+
+[dev-dependencies]
+ml-dsa = { workspace = true, features = ["alloc"] }
+ident-testkit = { workspace = true, features = ["authenticator"] }
+serde = { workspace = true, features = ["derive", "std"] }
+sha2.workspace = true
+ident-store-memory.workspace = true
+proptest.workspace = true
+serde_json = { workspace = true, features = ["std"] }
+
+[lints]
+workspace = true

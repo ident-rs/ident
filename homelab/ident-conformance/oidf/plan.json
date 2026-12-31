@@ -1,0 +1,327 @@
+{
+  "alias": "ident",
+  "description": "the OpenID provider of ident, behind nginx",
+  "server": {
+    "discoveryUrl": "https://op.ident.test:9443/.well-known/openid-configuration"
+  },
+  "browser": [
+    {
+      "match": "https://op.ident.test:9443/authorize*",
+      "tasks": [
+        {
+          "task": "Login",
+          "optional": true,
+          "match": "https://op.ident.test:9443/login#*",
+          "commands": [
+            [
+              "text",
+              "name",
+              "username",
+              "ident-user"
+            ],
+            [
+              "click",
+              "id",
+              "login-submit"
+            ]
+          ]
+        },
+        {
+          "task": "Consent",
+          "optional": true,
+          "match": "https://op.ident.test:9443/consent#*",
+          "commands": [
+            [
+              "click",
+              "id",
+              "allow"
+            ]
+          ]
+        },
+        {
+          "task": "Verify Complete",
+          "match": "*/test/*/callback*",
+          "commands": [
+            [
+              "wait",
+              "id",
+              "submission_complete",
+              10
+            ]
+          ]
+        }
+      ]
+    },
+    {
+      "match": "https://op.ident.test:9443/end_session*",
+      "tasks": [
+        {
+          "task": "Say yes to the question",
+          "optional": true,
+          "match": "https://op.ident.test:9443/sign-out#*",
+          "commands": [
+            [
+              "wait",
+              "xpath",
+              "//*",
+              10,
+              "An application asks to sign you out"
+            ],
+            [
+              "click",
+              "id",
+              "leave"
+            ],
+            [
+              "wait",
+              "xpath",
+              "//*",
+              10,
+              "You are signed out here",
+              "update-image-placeholder"
+            ]
+          ]
+        },
+        {
+          "task": "Expect the sign-in page to say it",
+          "optional": true,
+          "match": "https://op.ident.test:9443/login?out",
+          "commands": [
+            [
+              "wait",
+              "xpath",
+              "//*",
+              10,
+              "You are signed out",
+              "update-image-placeholder"
+            ]
+          ]
+        },
+        {
+          "task": "Back at the application",
+          "optional": true,
+          "match": "https://localhost.emobix.co.uk:8443/test/*/post_logout_redirect*",
+          "commands": [
+            [
+              "wait",
+              "id",
+              "complete",
+              10
+            ]
+          ]
+        }
+      ]
+    }
+  ],
+  "override": {
+    "oidcc-ensure-registered-redirect-uri": {
+      "browser": [
+        {
+          "match": "https://op.ident.test:9443/authorize*",
+          "tasks": [
+            {
+              "task": "Expect the redirect URI error page",
+              "match": "https://op.ident.test:9443/authorize*",
+              "commands": [
+                [
+                  "wait",
+                  "xpath",
+                  "//*",
+                  10,
+                  "Sign-in cannot go on",
+                  "update-image-placeholder"
+                ]
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    "oidcc-ensure-redirect-uri-in-authorization-request": {
+      "browser": [
+        {
+          "match": "https://op.ident.test:9443/authorize*",
+          "tasks": [
+            {
+              "task": "Expect the redirect URI error page",
+              "match": "https://op.ident.test:9443/authorize*",
+              "commands": [
+                [
+                  "wait",
+                  "xpath",
+                  "//*",
+                  10,
+                  "Sign-in cannot go on",
+                  "update-image-placeholder"
+                ]
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    "oidcc-redirect-uri-query-added": {
+      "browser": [
+        {
+          "match": "https://op.ident.test:9443/authorize*",
+          "tasks": [
+            {
+              "task": "Expect the redirect URI error page",
+              "match": "https://op.ident.test:9443/authorize*",
+              "commands": [
+                [
+                  "wait",
+                  "xpath",
+                  "//*",
+                  10,
+                  "Sign-in cannot go on",
+                  "update-image-placeholder"
+                ]
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    "oidcc-redirect-uri-query-mismatch": {
+      "browser": [
+        {
+          "match": "https://op.ident.test:9443/authorize*",
+          "tasks": [
+            {
+              "task": "Expect the redirect URI error page",
+              "match": "https://op.ident.test:9443/authorize*",
+              "commands": [
+                [
+                  "wait",
+                  "xpath",
+                  "//*",
+                  10,
+                  "Sign-in cannot go on",
+                  "update-image-placeholder"
+                ]
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    "oidcc-prompt-login": {
+      "browser": [
+        {
+          "match": "https://op.ident.test:9443/authorize*",
+          "tasks": [
+            {
+              "task": "Login",
+              "optional": true,
+              "match": "https://op.ident.test:9443/login#*",
+              "commands": [
+                [
+                  "wait",
+                  "xpath",
+                  "//*",
+                  10,
+                  "Username",
+                  "update-image-placeholder-optional"
+                ],
+                [
+                  "text",
+                  "name",
+                  "username",
+                  "ident-user"
+                ],
+                [
+                  "click",
+                  "id",
+                  "login-submit"
+                ]
+              ]
+            },
+            {
+              "task": "Verify Complete",
+              "match": "*/test/*/callback*",
+              "commands": [
+                [
+                  "wait",
+                  "id",
+                  "submission_complete",
+                  10
+                ]
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    "oidcc-max-age-1": {
+      "browser": [
+        {
+          "match": "https://op.ident.test:9443/authorize*",
+          "tasks": [
+            {
+              "task": "Login",
+              "optional": true,
+              "match": "https://op.ident.test:9443/login#*",
+              "commands": [
+                [
+                  "wait",
+                  "xpath",
+                  "//*",
+                  10,
+                  "Username",
+                  "update-image-placeholder-optional"
+                ],
+                [
+                  "text",
+                  "name",
+                  "username",
+                  "ident-user"
+                ],
+                [
+                  "click",
+                  "id",
+                  "login-submit"
+                ]
+              ]
+            },
+            {
+              "task": "Verify Complete",
+              "match": "*/test/*/callback*",
+              "commands": [
+                [
+                  "wait",
+                  "id",
+                  "submission_complete",
+                  10
+                ]
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    "oidcc-ensure-request-object-with-redirect-uri": {
+      "browser": [
+        {
+          "match": "https://op.ident.test:9443/authorize*",
+          "tasks": [
+            {
+              "task": "Expect the redirect URI error page",
+              "match": "https://op.ident.test:9443/authorize*",
+              "commands": [
+                [
+                  "wait",
+                  "xpath",
+                  "//*",
+                  10,
+                  "Sign-in cannot go on",
+                  "update-image-placeholder"
+                ]
+              ]
+            }
+          ]
+        }
+      ]
+    }
+  }
+}

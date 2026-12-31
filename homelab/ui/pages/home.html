@@ -1,0 +1,42 @@
+<title>Services</title>
+{{bar}}
+<div id="home">
+<div id="listed" data-part="list empty" hidden>
+<div id="text"></div>
+<div id="sections" data-part="list" hidden></div>
+<div class="only" data-part="empty" hidden>
+<p data-admin="no">Nothing here for you yet.</p>
+<div data-admin="yes"><p>No services for you yet.</p><a class="button" href="/services">Edit services</a></div>
+</div>
+</div>
+<article id="guide" data-part="guide" hidden>
+<p><a class="back" href="#">All services</a></p>
+<div id="banner" hidden></div>
+<header>
+<div class="who"><span id="guide-mark" class="mark" aria-hidden="true"></span><div><h1 id="guide-heading" tabindex="-1" data-field="name"></h1>
+<p class="lead" data-field="description"></p></div></div>
+<div class="acts"><a id="open" class="button"><span>Open <span data-field="name"></span></span></a><span class="mono" data-field="address"></span></div>
+</header>
+<section id="apps" aria-labelledby="apps-heading">
+<h2 id="apps-heading">Apps</h2>
+<p id="no-app">None for this device. Use the browser.</p>
+<ul id="here"></ul>
+<details id="others"><summary>Apps for other devices</summary><ul id="rest"></ul></details>
+</section>
+<div id="write-up"></div>
+</article>
+{{picture}}
+<div class="only" data-part="again" hidden><button id="again" type="button">Try again</button></div>
+</div>
+<template id="section"><section><h2 data-heading="own" data-field="heading"></h2><h2 data-heading="other">Other services</h2><ul class="tiles"></ul></section></template>
+<template id="text-of"><div class="text"></div><button class="quiet" type="button" aria-expanded="false" hidden><span data-open="false">More</span><span data-open="true">Less</span><span class="unseen">, <span data-field="name"></span></span></button></template>
+<template id="tile"><li><span class="mark" aria-hidden="true"></span><div><a class="name" data-field="name"></a><p data-field="description"></p></div><a class="quiet">Guide<span class="unseen"> to <span data-field="name"></span></span></a></li></template>
+<template id="app"><li><span class="mark" aria-hidden="true"></span><div><strong data-field="name"></strong><span class="recommended">Recommended</span><small>For <span data-device="iphone">iPhone and iPad</span><span data-device="android">Android</span><span data-device="mac">Mac</span><span data-device="windows">Windows</span><span data-device="linux">Linux</span></small></div><a class="button plain">Get<span class="unseen"> <span data-field="name"></span></span></a></li></template>
+<template id="say-loading">Reading.</template>
+<template id="say-reading">Reading.</template>
+<template id="say-signed-out"><p>You are signed out. <a href="/login">Sign in</a></p></template>
+<template id="say-missing"><p>No such service. <a href="#">All services</a></p></template>
+<template id="say-busy"><p>The service is busy. Try again in a moment.</p></template>
+<template id="say-limited"><p>Too many requests. Try again in <span data-field="seconds"></span> seconds.</p></template>
+<template id="say-unreachable"><p>No answer. Check your connection.</p></template>
+<template id="say-failed"><p>Something went wrong here. Try again later.</p></template>

@@ -1,0 +1,11 @@
+# `just` prints the commands. A step runs again only when something it reads has changed
+common --disk_cache=~/.cache/ident-bazel-disk --experimental_disk_cache_gc_max_size=10G
+common --experimental_convenience_symlinks=ignore --repo_env=BAZEL_DO_NOT_DETECT_CPP_TOOLCHAIN=1
+
+# a test has a network of its own, so that two runs on one machine do not meet on workerd's ports
+build --incompatible_strict_action_env --sandbox_default_allow_network=false
+test --test_output=errors
+
+# clippy and rustfmt, over every target that is built
+build --aspects=@rules_rust//rust:defs.bzl%rust_clippy_aspect,@rules_rust//rust:defs.bzl%rustfmt_aspect --output_groups=+clippy_checks,+rustfmt_checks
+build --@rules_rust//rust/settings:clippy.toml=//:clippy.toml --@rules_rust//rust/settings:clippy_flag=-Dwarnings

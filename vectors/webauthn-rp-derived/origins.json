@@ -1,0 +1,893 @@
+{
+ "source": "Origin, RpId and AppId parsing (RFC 5890 2.3.1 for LDH labels)",
+ "cases": [
+  {
+   "id": "origin-https",
+   "op": "origin_parse",
+   "input": "https://example.org",
+   "spec": "https scheme and a host",
+   "expect": {
+    "ok": true
+   }
+  },
+  {
+   "id": "origin-https-port",
+   "op": "origin_parse",
+   "input": "https://example.org:8443",
+   "spec": "a port that is not the scheme's default",
+   "expect": {
+    "ok": true
+   }
+  },
+  {
+   "id": "origin-https-subdomain",
+   "op": "origin_parse",
+   "input": "https://login.example.org",
+   "spec": "several labels",
+   "expect": {
+    "ok": true
+   }
+  },
+  {
+   "id": "origin-https-port-1",
+   "op": "origin_parse",
+   "input": "https://example.org:1",
+   "spec": "decimal port, lowest",
+   "expect": {
+    "ok": true
+   }
+  },
+  {
+   "id": "origin-https-port-65535",
+   "op": "origin_parse",
+   "input": "https://example.org:65535",
+   "spec": "decimal port, highest",
+   "expect": {
+    "ok": true
+   }
+  },
+  {
+   "id": "origin-digit-label",
+   "op": "origin_parse",
+   "input": "https://1example.org",
+   "spec": "lowercase LDH labels, RFC 5890 2.3.1: a hyphen is not first or last",
+   "expect": {
+    "ok": true
+   }
+  },
+  {
+   "id": "origin-inner-hyphen",
+   "op": "origin_parse",
+   "input": "https://a-b.example",
+   "spec": "lowercase LDH labels, RFC 5890 2.3.1: a hyphen is not first or last",
+   "expect": {
+    "ok": true
+   }
+  },
+  {
+   "id": "origin-a-label",
+   "op": "origin_parse",
+   "input": "https://xn--bcher-kva.example",
+   "spec": "A-labels as written, never converted",
+   "expect": {
+    "ok": true
+   }
+  },
+  {
+   "id": "origin-http-localhost",
+   "op": "origin_parse",
+   "input": "http://localhost",
+   "spec": "http only for the host localhost",
+   "expect": {
+    "ok": true
+   }
+  },
+  {
+   "id": "origin-http-localhost-port",
+   "op": "origin_parse",
+   "input": "http://localhost:8080",
+   "spec": "http for localhost with a port",
+   "expect": {
+    "ok": true
+   }
+  },
+  {
+   "id": "origin-https-localhost",
+   "op": "origin_parse",
+   "input": "https://localhost",
+   "spec": "localhost over https",
+   "expect": {
+    "ok": true
+   }
+  },
+  {
+   "id": "origin-android",
+   "op": "origin_parse",
+   "input": "android:apk-key-hash:AZaz09-_AZaz09-_AZaz09-_AZaz09-_AZaz09-_AZA",
+   "spec": "android:apk-key-hash: with 43 base64url symbols",
+   "expect": {
+    "ok": true
+   }
+  },
+  {
+   "id": "origin-http-other-host",
+   "op": "origin_parse",
+   "input": "http://example.org",
+   "spec": "http is for localhost only",
+   "expect": {
+    "ok": false,
+    "kind": "Malformed"
+   }
+  },
+  {
+   "id": "origin-http-ip",
+   "op": "origin_parse",
+   "input": "http://127.0.0.1",
+   "spec": "http is for the host localhost only, not an IP literal",
+   "expect": {
+    "ok": false,
+    "kind": "Malformed"
+   }
+  },
+  {
+   "id": "origin-http-localhost-suffix",
+   "op": "origin_parse",
+   "input": "http://localhost.example",
+   "spec": "http only for the host localhost exactly",
+   "expect": {
+    "ok": false,
+    "kind": "Malformed"
+   }
+  },
+  {
+   "id": "origin-http-subdomain-of-localhost",
+   "op": "origin_parse",
+   "input": "http://app.localhost",
+   "spec": "http only for the host localhost exactly",
+   "expect": {
+    "ok": false,
+    "kind": "Malformed"
+   }
+  },
+  {
+   "id": "origin-https-default-port",
+   "op": "origin_parse",
+   "input": "https://example.org:443",
+   "spec": "a port that is not the scheme's default",
+   "expect": {
+    "ok": false,
+    "kind": "Malformed"
+   }
+  },
+  {
+   "id": "origin-http-localhost-default-port",
+   "op": "origin_parse",
+   "input": "http://localhost:80",
+   "spec": "a port that is not the scheme's default",
+   "expect": {
+    "ok": false,
+    "kind": "Malformed"
+   }
+  },
+  {
+   "id": "origin-empty-port",
+   "op": "origin_parse",
+   "input": "https://example.org:",
+   "spec": "a decimal port when a colon is written",
+   "expect": {
+    "ok": false,
+    "kind": "Malformed"
+   }
+  },
+  {
+   "id": "origin-port-zero",
+   "op": "origin_parse",
+   "input": "https://example.org:0",
+   "spec": "a decimal port; 0 is not a port",
+   "expect": {
+    "ok": false,
+    "kind": "Malformed"
+   }
+  },
+  {
+   "id": "origin-port-65536",
+   "op": "origin_parse",
+   "input": "https://example.org:65536",
+   "spec": "a decimal port of 16 bits",
+   "expect": {
+    "ok": false,
+    "kind": "Malformed"
+   }
+  },
+  {
+   "id": "origin-port-text",
+   "op": "origin_parse",
+   "input": "https://example.org:http",
+   "spec": "a decimal port",
+   "expect": {
+    "ok": false,
+    "kind": "Malformed"
+   }
+  },
+  {
+   "id": "origin-two-ports",
+   "op": "origin_parse",
+   "input": "https://example.org:8443:9",
+   "spec": "one optional port",
+   "expect": {
+    "ok": false,
+    "kind": "Malformed"
+   }
+  },
+  {
+   "id": "origin-uppercase-host",
+   "op": "origin_parse",
+   "input": "https://Example.org",
+   "spec": "lowercase labels",
+   "expect": {
+    "ok": false,
+    "kind": "Malformed"
+   }
+  },
+  {
+   "id": "origin-uppercase-scheme",
+   "op": "origin_parse",
+   "input": "HTTPS://example.org",
+   "spec": "the scheme is https, written as such",
+   "expect": {
+    "ok": false,
+    "kind": "Malformed"
+   }
+  },
+  {
+   "id": "origin-trailing-dot",
+   "op": "origin_parse",
+   "input": "https://example.org.",
+   "spec": "no empty label",
+   "expect": {
+    "ok": false,
+    "kind": "Malformed"
+   }
+  },
+  {
+   "id": "origin-empty-label",
+   "op": "origin_parse",
+   "input": "https://a..example.org",
+   "spec": "no empty label",
+   "expect": {
+    "ok": false,
+    "kind": "Malformed"
+   }
+  },
+  {
+   "id": "origin-leading-dot",
+   "op": "origin_parse",
+   "input": "https://.example.org",
+   "spec": "no empty label",
+   "expect": {
+    "ok": false,
+    "kind": "Malformed"
+   }
+  },
+  {
+   "id": "origin-leading-hyphen",
+   "op": "origin_parse",
+   "input": "https://-a.example.org",
+   "spec": "lowercase LDH labels, RFC 5890 2.3.1: a hyphen is not first or last",
+   "expect": {
+    "ok": false,
+    "kind": "Malformed"
+   }
+  },
+  {
+   "id": "origin-trailing-hyphen",
+   "op": "origin_parse",
+   "input": "https://a-.example.org",
+   "spec": "lowercase LDH labels, RFC 5890 2.3.1: a hyphen is not first or last",
+   "expect": {
+    "ok": false,
+    "kind": "Malformed"
+   }
+  },
+  {
+   "id": "origin-underscore",
+   "op": "origin_parse",
+   "input": "https://exa_mple.org",
+   "spec": "LDH labels: letters, digits, hyphen",
+   "expect": {
+    "ok": false,
+    "kind": "Malformed"
+   }
+  },
+  {
+   "id": "origin-u-label",
+   "op": "origin_parse",
+   "input": "https://b\u00fccher.example",
+   "spec": "A-labels as written: a non-ASCII label is refused, never converted",
+   "expect": {
+    "ok": false,
+    "kind": "Malformed"
+   }
+  },
+  {
+   "id": "origin-ipv4",
+   "op": "origin_parse",
+   "input": "https://192.168.0.1",
+   "spec": "an IP literal is refused",
+   "expect": {
+    "ok": false,
+    "kind": "Malformed"
+   }
+  },
+  {
+   "id": "origin-ipv4-port",
+   "op": "origin_parse",
+   "input": "https://192.168.0.1:8443",
+   "spec": "an IP literal is refused",
+   "expect": {
+    "ok": false,
+    "kind": "Malformed"
+   }
+  },
+  {
+   "id": "origin-ipv6",
+   "op": "origin_parse",
+   "input": "https://[::1]",
+   "spec": "an IP literal is refused",
+   "expect": {
+    "ok": false,
+    "kind": "Malformed"
+   }
+  },
+  {
+   "id": "origin-ipv6-port",
+   "op": "origin_parse",
+   "input": "https://[::1]:8443",
+   "spec": "an IP literal is refused",
+   "expect": {
+    "ok": false,
+    "kind": "Malformed"
+   }
+  },
+  {
+   "id": "origin-path-slash",
+   "op": "origin_parse",
+   "input": "https://example.org/",
+   "spec": "nothing after the host and port; an origin has no path",
+   "expect": {
+    "ok": false,
+    "kind": "Malformed"
+   }
+  },
+  {
+   "id": "origin-path",
+   "op": "origin_parse",
+   "input": "https://example.org/login",
+   "spec": "no path",
+   "expect": {
+    "ok": false,
+    "kind": "Malformed"
+   }
+  },
+  {
+   "id": "origin-port-then-slash",
+   "op": "origin_parse",
+   "input": "https://example.org:8443/",
+   "spec": "no path",
+   "expect": {
+    "ok": false,
+    "kind": "Malformed"
+   }
+  },
+  {
+   "id": "origin-query",
+   "op": "origin_parse",
+   "input": "https://example.org?x=1",
+   "spec": "no query",
+   "expect": {
+    "ok": false,
+    "kind": "Malformed"
+   }
+  },
+  {
+   "id": "origin-fragment",
+   "op": "origin_parse",
+   "input": "https://example.org#f",
+   "spec": "no fragment",
+   "expect": {
+    "ok": false,
+    "kind": "Malformed"
+   }
+  },
+  {
+   "id": "origin-userinfo",
+   "op": "origin_parse",
+   "input": "https://user@example.org",
+   "spec": "no userinfo",
+   "expect": {
+    "ok": false,
+    "kind": "Malformed"
+   }
+  },
+  {
+   "id": "origin-userinfo-password",
+   "op": "origin_parse",
+   "input": "https://user:pw@example.org",
+   "spec": "no userinfo",
+   "expect": {
+    "ok": false,
+    "kind": "Malformed"
+   }
+  },
+  {
+   "id": "origin-ftp",
+   "op": "origin_parse",
+   "input": "ftp://example.org",
+   "spec": "any other scheme is refused",
+   "expect": {
+    "ok": false,
+    "kind": "Malformed"
+   }
+  },
+  {
+   "id": "origin-wss",
+   "op": "origin_parse",
+   "input": "wss://example.org",
+   "spec": "any other scheme is refused",
+   "expect": {
+    "ok": false,
+    "kind": "Malformed"
+   }
+  },
+  {
+   "id": "origin-no-scheme",
+   "op": "origin_parse",
+   "input": "example.org",
+   "spec": "a scheme is required",
+   "expect": {
+    "ok": false,
+    "kind": "Malformed"
+   }
+  },
+  {
+   "id": "origin-scheme-relative",
+   "op": "origin_parse",
+   "input": "//example.org",
+   "spec": "a scheme is required",
+   "expect": {
+    "ok": false,
+    "kind": "Malformed"
+   }
+  },
+  {
+   "id": "origin-scheme-only",
+   "op": "origin_parse",
+   "input": "https://",
+   "spec": "a host is required",
+   "expect": {
+    "ok": false,
+    "kind": "Malformed"
+   }
+  },
+  {
+   "id": "origin-empty",
+   "op": "origin_parse",
+   "input": "",
+   "spec": "an origin is required",
+   "expect": {
+    "ok": false,
+    "kind": "Malformed"
+   }
+  },
+  {
+   "id": "origin-leading-space",
+   "op": "origin_parse",
+   "input": " https://example.org",
+   "spec": "nothing around the origin",
+   "expect": {
+    "ok": false,
+    "kind": "Malformed"
+   }
+  },
+  {
+   "id": "origin-trailing-space",
+   "op": "origin_parse",
+   "input": "https://example.org ",
+   "spec": "nothing after the host and port",
+   "expect": {
+    "ok": false,
+    "kind": "Malformed"
+   }
+  },
+  {
+   "id": "origin-percent-escape",
+   "op": "origin_parse",
+   "input": "https://example%2eorg",
+   "spec": "LDH labels only",
+   "expect": {
+    "ok": false,
+    "kind": "Malformed"
+   }
+  },
+  {
+   "id": "origin-android-42-symbols",
+   "op": "origin_parse",
+   "input": "android:apk-key-hash:AZaz09-_AZaz09-_AZaz09-_AZaz09-_AZaz09-_AZ",
+   "spec": "exactly 43 base64url symbols",
+   "expect": {
+    "ok": false,
+    "kind": "Malformed"
+   }
+  },
+  {
+   "id": "origin-android-44-symbols",
+   "op": "origin_parse",
+   "input": "android:apk-key-hash:AZaz09-_AZaz09-_AZaz09-_AZaz09-_AZaz09-_AZAA",
+   "spec": "exactly 43 base64url symbols",
+   "expect": {
+    "ok": false,
+    "kind": "Malformed"
+   }
+  },
+  {
+   "id": "origin-android-padded",
+   "op": "origin_parse",
+   "input": "android:apk-key-hash:AZaz09-_AZaz09-_AZaz09-_AZaz09-_AZaz09-_AZ=",
+   "spec": "base64url symbols, no padding",
+   "expect": {
+    "ok": false,
+    "kind": "Malformed"
+   }
+  },
+  {
+   "id": "origin-android-standard-alphabet",
+   "op": "origin_parse",
+   "input": "android:apk-key-hash:AZaz09+/AZaz09+/AZaz09+/AZaz09+/AZaz09+/A+A",
+   "spec": "base64url symbols: '+' is not one",
+   "expect": {
+    "ok": false,
+    "kind": "Malformed"
+   }
+  },
+  {
+   "id": "origin-android-empty-hash",
+   "op": "origin_parse",
+   "input": "android:apk-key-hash:",
+   "spec": "exactly 43 base64url symbols",
+   "expect": {
+    "ok": false,
+    "kind": "Malformed"
+   }
+  },
+  {
+   "id": "origin-android-trailing-slash",
+   "op": "origin_parse",
+   "input": "android:apk-key-hash:AZaz09-_AZaz09-_AZaz09-_AZaz09-_AZaz09-_AZA/",
+   "spec": "nothing after the hash",
+   "expect": {
+    "ok": false,
+    "kind": "Malformed"
+   }
+  },
+  {
+   "id": "origin-android-uppercase-scheme",
+   "op": "origin_parse",
+   "input": "Android:apk-key-hash:AZaz09-_AZaz09-_AZaz09-_AZaz09-_AZaz09-_AZA",
+   "spec": "the scheme as written",
+   "expect": {
+    "ok": false,
+    "kind": "Malformed"
+   }
+  },
+  {
+   "id": "rp-id-registrable",
+   "op": "rp_id_parse",
+   "input": "example.org",
+   "spec": "lowercase LDH labels",
+   "expect": {
+    "ok": true
+   }
+  },
+  {
+   "id": "rp-id-subdomain",
+   "op": "rp_id_parse",
+   "input": "login.example.org",
+   "spec": "several labels",
+   "expect": {
+    "ok": true
+   }
+  },
+  {
+   "id": "rp-id-localhost",
+   "op": "rp_id_parse",
+   "input": "localhost",
+   "spec": "localhost is accepted",
+   "expect": {
+    "ok": true
+   }
+  },
+  {
+   "id": "rp-id-a-label",
+   "op": "rp_id_parse",
+   "input": "xn--bcher-kva.example",
+   "spec": "A-labels as written",
+   "expect": {
+    "ok": true
+   }
+  },
+  {
+   "id": "rp-id-uppercase",
+   "op": "rp_id_parse",
+   "input": "Example.org",
+   "spec": "lowercase labels",
+   "expect": {
+    "ok": false,
+    "kind": "Malformed"
+   }
+  },
+  {
+   "id": "rp-id-trailing-dot",
+   "op": "rp_id_parse",
+   "input": "example.org.",
+   "spec": "a trailing dot is refused",
+   "expect": {
+    "ok": false,
+    "kind": "Malformed"
+   }
+  },
+  {
+   "id": "rp-id-empty-label",
+   "op": "rp_id_parse",
+   "input": "a..example.org",
+   "spec": "an empty label is refused",
+   "expect": {
+    "ok": false,
+    "kind": "Malformed"
+   }
+  },
+  {
+   "id": "rp-id-leading-dot",
+   "op": "rp_id_parse",
+   "input": ".example.org",
+   "spec": "an empty label is refused",
+   "expect": {
+    "ok": false,
+    "kind": "Malformed"
+   }
+  },
+  {
+   "id": "rp-id-empty",
+   "op": "rp_id_parse",
+   "input": "",
+   "spec": "an empty value where one is required is Malformed",
+   "expect": {
+    "ok": false,
+    "kind": "Malformed"
+   }
+  },
+  {
+   "id": "rp-id-ipv4",
+   "op": "rp_id_parse",
+   "input": "192.168.0.1",
+   "spec": "an IP literal is refused",
+   "expect": {
+    "ok": false,
+    "kind": "Malformed"
+   }
+  },
+  {
+   "id": "rp-id-ipv6",
+   "op": "rp_id_parse",
+   "input": "::1",
+   "spec": "an IP literal is refused",
+   "expect": {
+    "ok": false,
+    "kind": "Malformed"
+   }
+  },
+  {
+   "id": "rp-id-ipv6-bracketed",
+   "op": "rp_id_parse",
+   "input": "[::1]",
+   "spec": "an IP literal is refused",
+   "expect": {
+    "ok": false,
+    "kind": "Malformed"
+   }
+  },
+  {
+   "id": "rp-id-with-port",
+   "op": "rp_id_parse",
+   "input": "example.org:8443",
+   "spec": "an RP ID has no port",
+   "expect": {
+    "ok": false,
+    "kind": "Malformed"
+   }
+  },
+  {
+   "id": "rp-id-with-scheme",
+   "op": "rp_id_parse",
+   "input": "https://example.org",
+   "spec": "an RP ID is a domain, not an origin",
+   "expect": {
+    "ok": false,
+    "kind": "Malformed"
+   }
+  },
+  {
+   "id": "rp-id-with-path",
+   "op": "rp_id_parse",
+   "input": "example.org/",
+   "spec": "an RP ID has no path",
+   "expect": {
+    "ok": false,
+    "kind": "Malformed"
+   }
+  },
+  {
+   "id": "rp-id-leading-hyphen",
+   "op": "rp_id_parse",
+   "input": "-a.example.org",
+   "spec": "lowercase LDH labels, RFC 5890 2.3.1: a hyphen is not first or last",
+   "expect": {
+    "ok": false,
+    "kind": "Malformed"
+   }
+  },
+  {
+   "id": "rp-id-underscore",
+   "op": "rp_id_parse",
+   "input": "exa_mple.org",
+   "spec": "LDH labels",
+   "expect": {
+    "ok": false,
+    "kind": "Malformed"
+   }
+  },
+  {
+   "id": "rp-id-u-label",
+   "op": "rp_id_parse",
+   "input": "b\u00fccher.example",
+   "spec": "A-labels as written; a non-ASCII label is refused",
+   "expect": {
+    "ok": false,
+    "kind": "Malformed"
+   }
+  },
+  {
+   "id": "rp-id-trailing-space",
+   "op": "rp_id_parse",
+   "input": "example.org ",
+   "spec": "LDH labels only",
+   "expect": {
+    "ok": false,
+    "kind": "Malformed"
+   }
+  },
+  {
+   "id": "app-id-https-json",
+   "op": "app_id_parse",
+   "input": "https://example.org/app-id.json",
+   "spec": "an https URL, hashed as written",
+   "expect": {
+    "ok": true,
+    "as_written": "https://example.org/app-id.json"
+   },
+   "unbuilt": "webauthn-14"
+  },
+  {
+   "id": "app-id-origin-only",
+   "op": "app_id_parse",
+   "input": "https://example.org",
+   "spec": "an https URL",
+   "expect": {
+    "ok": true,
+    "as_written": "https://example.org"
+   },
+   "unbuilt": "webauthn-14"
+  },
+  {
+   "id": "app-id-port-query",
+   "op": "app_id_parse",
+   "input": "https://example.org:8443/a/b?q=1",
+   "spec": "an https URL without fragment; a port and a query are allowed",
+   "expect": {
+    "ok": true,
+    "as_written": "https://example.org:8443/a/b?q=1"
+   },
+   "unbuilt": "webauthn-14"
+  },
+  {
+   "id": "app-id-uppercase-kept",
+   "op": "app_id_parse",
+   "input": "https://EXAMPLE.org/App",
+   "spec": "hashed as written: no case folding",
+   "expect": {
+    "ok": true,
+    "as_written": "https://EXAMPLE.org/App"
+   },
+   "unbuilt": "webauthn-14"
+  },
+  {
+   "id": "app-id-http",
+   "op": "app_id_parse",
+   "input": "http://example.org/app-id.json",
+   "spec": "https only",
+   "expect": {
+    "ok": false
+   },
+   "unbuilt": "webauthn-14"
+  },
+  {
+   "id": "app-id-fragment",
+   "op": "app_id_parse",
+   "input": "https://example.org/app-id.json#f",
+   "spec": "without fragment",
+   "expect": {
+    "ok": false
+   },
+   "unbuilt": "webauthn-14"
+  },
+  {
+   "id": "app-id-empty-fragment",
+   "op": "app_id_parse",
+   "input": "https://example.org/app-id.json#",
+   "spec": "without fragment, an empty one included",
+   "expect": {
+    "ok": false
+   },
+   "unbuilt": "webauthn-14"
+  },
+  {
+   "id": "app-id-ftp",
+   "op": "app_id_parse",
+   "input": "ftp://example.org/app-id.json",
+   "spec": "https only",
+   "expect": {
+    "ok": false
+   },
+   "unbuilt": "webauthn-14"
+  },
+  {
+   "id": "app-id-no-scheme",
+   "op": "app_id_parse",
+   "input": "example.org/app-id.json",
+   "spec": "an https URL",
+   "expect": {
+    "ok": false
+   },
+   "unbuilt": "webauthn-14"
+  },
+  {
+   "id": "app-id-empty",
+   "op": "app_id_parse",
+   "input": "",
+   "spec": "an AppID is required",
+   "expect": {
+    "ok": false
+   },
+   "unbuilt": "webauthn-14"
+  },
+  {
+   "id": "app-id-scheme-only",
+   "op": "app_id_parse",
+   "input": "https://",
+   "spec": "an https URL has a host",
+   "expect": {
+    "ok": false
+   },
+   "unbuilt": "webauthn-14"
+  },
+  {
+   "id": "app-id-android",
+   "op": "app_id_parse",
+   "input": "android:apk-key-hash:AZaz09-_AZaz09-_AZaz09-_AZaz09-_AZaz09-_AZA",
+   "spec": "an https URL",
+   "expect": {
+    "ok": false
+   },
+   "unbuilt": "webauthn-14"
+  }
+ ]
+}

@@ -1,0 +1,58 @@
+[package]
+name = "ident-conformance"
+description = "The driver of the OpenID Foundation conformance suite, and a demo of a whole sign-in on one machine"
+authors.workspace = true
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+
+[[bin]]
+name = "oidf-host"
+path = "src/main.rs"
+
+[[bin]]
+name = "demo"
+path = "src/bin/demo.rs"
+
+[dependencies]
+ident-base = { workspace = true, features = ["rand_core", "std"] }
+ident-jose.workspace = true
+ident-factor = { workspace = true, features = ["std"] }
+ident-accounts.workspace = true
+ident-host.workspace = true
+ident-oidc-provider.workspace = true
+ident-store-memory.workspace = true
+# the driver's passkey; this crate is test equipment that no deployment has
+ident-testkit = { workspace = true, features = ["authenticator"] }
+ident-webauthn-rp.workspace = true
+hkdf = { version = "0.13", default-features = false }
+http.workspace = true
+serde = { workspace = true, features = ["derive", "std"] }
+serde_json = { workspace = true, features = ["std"] }
+sha2.workspace = true
+getrandom.workspace = true
+
+# Not used here. Bazel resolves only the features that a manifest asks for, so a feature of ours that brings a crate, or a feature of one, is named here.
+[dev-dependencies]
+ident-jose = { workspace = true, features = ["es512", "ml-dsa", "rsa-sign"] }
+ident-webauthn-rp = { workspace = true, features = ["android-key", "apple", "fido-u2f", "ml-dsa", "packed", "serde", "tpm"] }
+
+# a shell: it opens sockets and files and reads the OS clock and randomness, so those disallowed paths are deny for its expects
+[lints.rust]
+unsafe_code = "forbid"
+unreachable_pub = "forbid"
+renamed_and_removed_lints = "forbid"
+
+[lints.clippy]
+unwrap_used = "forbid"
+expect_used = "forbid"
+panic = "forbid"
+indexing_slicing = "forbid"
+as_conversions = "forbid"
+print_stdout = "forbid"
+dbg_macro = "forbid"
+disallowed_methods = "deny"
+disallowed_types = "deny"
+disallowed_macros = "deny"

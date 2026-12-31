@@ -1,0 +1,405 @@
+{
+ "source": "algorithm confusion (RFC 8725 section 3.1, RFC 7515 section 4.1.1); derived by tools/derive_rfc8725.py from test keys of its own: valid signatures under a header alg that differs from the key record alg, plus one positive control per key type",
+ "cases": [
+  {
+   "id": "es256-key-hs256-header-mac-jwk-json",
+   "op": "jws_verify",
+   "alg": "ES256",
+   "jwk": {
+    "kty": "EC",
+    "x": "WJvSVndPnYw0k3klQyiBlD90EYTHs-59KsY6VZY8C2A",
+    "y": "bVEQatR1haNDa2xZnUtHRrPlZyQ0HMqtrhXU-2HqlCc",
+    "crv": "P-256"
+   },
+   "jws": "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJpZGVudCIsInN1YiI6ImFsZy12ZWN0b3IiLCJleHAiOjQxMDI0NDQ4MDB9.5GckGunzfV3_Jg-OxQmvBco-P1vvCvne1xuIcZURwE8",
+   "expect": {
+    "ok": false,
+    "kind": "AlgMismatch"
+   },
+   "note": "ES256 key record, header HS256, valid HMAC keyed by the public key as jwk-json"
+  },
+  {
+   "id": "es256-key-hs256-header-mac-sec1-point",
+   "op": "jws_verify",
+   "alg": "ES256",
+   "jwk": {
+    "kty": "EC",
+    "x": "WJvSVndPnYw0k3klQyiBlD90EYTHs-59KsY6VZY8C2A",
+    "y": "bVEQatR1haNDa2xZnUtHRrPlZyQ0HMqtrhXU-2HqlCc",
+    "crv": "P-256"
+   },
+   "jws": "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJpZGVudCIsInN1YiI6ImFsZy12ZWN0b3IiLCJleHAiOjQxMDI0NDQ4MDB9.Vt1xltY4v0_ez7MPjIfiU0Dl2GjQKJ3NvR0F0fLJgqM",
+   "expect": {
+    "ok": false,
+    "kind": "AlgMismatch"
+   },
+   "note": "ES256 key record, header HS256, valid HMAC keyed by the public key as sec1-point"
+  },
+  {
+   "id": "es256-key-hs256-header-mac-spki-der",
+   "op": "jws_verify",
+   "alg": "ES256",
+   "jwk": {
+    "kty": "EC",
+    "x": "WJvSVndPnYw0k3klQyiBlD90EYTHs-59KsY6VZY8C2A",
+    "y": "bVEQatR1haNDa2xZnUtHRrPlZyQ0HMqtrhXU-2HqlCc",
+    "crv": "P-256"
+   },
+   "jws": "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJpZGVudCIsInN1YiI6ImFsZy12ZWN0b3IiLCJleHAiOjQxMDI0NDQ4MDB9.ZW9ab41NUU2YSmXM2lEbmbs5IM3EIwM-zwdl1d_VIJ0",
+   "expect": {
+    "ok": false,
+    "kind": "AlgMismatch"
+   },
+   "note": "ES256 key record, header HS256, valid HMAC keyed by the public key as spki-der"
+  },
+  {
+   "id": "es256-key-hs256-header-mac-spki-pem",
+   "op": "jws_verify",
+   "alg": "ES256",
+   "jwk": {
+    "kty": "EC",
+    "x": "WJvSVndPnYw0k3klQyiBlD90EYTHs-59KsY6VZY8C2A",
+    "y": "bVEQatR1haNDa2xZnUtHRrPlZyQ0HMqtrhXU-2HqlCc",
+    "crv": "P-256"
+   },
+   "jws": "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJpZGVudCIsInN1YiI6ImFsZy12ZWN0b3IiLCJleHAiOjQxMDI0NDQ4MDB9.rbh6-Hwh6w4hDkeDFHgQL7eagfEVaG_F8HhBwZZAgjQ",
+   "expect": {
+    "ok": false,
+    "kind": "AlgMismatch"
+   },
+   "note": "ES256 key record, header HS256, valid HMAC keyed by the public key as spki-pem"
+  },
+  {
+   "id": "es256-key-es384-header-valid-sig",
+   "op": "jws_verify",
+   "alg": "ES256",
+   "jwk": {
+    "kty": "EC",
+    "x": "WJvSVndPnYw0k3klQyiBlD90EYTHs-59KsY6VZY8C2A",
+    "y": "bVEQatR1haNDa2xZnUtHRrPlZyQ0HMqtrhXU-2HqlCc",
+    "crv": "P-256"
+   },
+   "jws": "eyJhbGciOiJFUzM4NCIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJpZGVudCIsInN1YiI6ImFsZy12ZWN0b3IiLCJleHAiOjQxMDI0NDQ4MDB9.Y2clDY27ixPEdbLSN7pDGvFKHXm5Fow1kUI1ai8f2g7Ec4AFm128u9mkrYr3KfOcAoZMcC1TF56cEldJxm6vAQ",
+   "expect": {
+    "ok": false,
+    "kind": "AlgMismatch"
+   },
+   "note": "ES256 key record, header ES384, valid ES384 signature by the same key"
+  },
+  {
+   "id": "rs256-key-hs256-header-mac-modulus",
+   "op": "jws_verify",
+   "alg": "RS256",
+   "jwk": {
+    "kty": "RSA",
+    "n": "ujmEE9sEt3aCNmZgj_GxRpcc5QRJZzxUE9u3gOcN5VdQ2_rfv_wSEqKTJOtfDJfFVFp_BXH4h_p4dKXi0iWyHm6r25a6J01nAkcbQogl8i-qmDeux4I95WI78IfTghzchBndDwZBdQWRSxemnBdIz3-xB7WAkl7Amx332UKUMs6qZr7Du1nIws14IZiH6gUL0lnToXetnJbd4R95oXthkuLF3QRshtEC--T9X0pflmfrHa0JEk4jalWot5BMhMc-u1fXVN3jR8WAC5PK4zEyzwCVOYzwlB-CIvXlRyMkxlt4IEewWUhOpXTbOMmuWNk1zQ4xZukY0zGtYN5BpQaZow",
+    "e": "AQAB"
+   },
+   "jws": "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJpZGVudCIsInN1YiI6ImFsZy12ZWN0b3IiLCJleHAiOjQxMDI0NDQ4MDB9.SRQMXwpoGJeC_fPpA78l5FNmHMU2bc0TfI5I1D32JOs",
+   "expect": {
+    "ok": false,
+    "kind": "AlgMismatch"
+   },
+   "note": "RS256 key record, header HS256, valid HMAC keyed by the public key as modulus"
+  },
+  {
+   "id": "rs256-key-hs256-header-mac-jwk-json",
+   "op": "jws_verify",
+   "alg": "RS256",
+   "jwk": {
+    "kty": "RSA",
+    "n": "ujmEE9sEt3aCNmZgj_GxRpcc5QRJZzxUE9u3gOcN5VdQ2_rfv_wSEqKTJOtfDJfFVFp_BXH4h_p4dKXi0iWyHm6r25a6J01nAkcbQogl8i-qmDeux4I95WI78IfTghzchBndDwZBdQWRSxemnBdIz3-xB7WAkl7Amx332UKUMs6qZr7Du1nIws14IZiH6gUL0lnToXetnJbd4R95oXthkuLF3QRshtEC--T9X0pflmfrHa0JEk4jalWot5BMhMc-u1fXVN3jR8WAC5PK4zEyzwCVOYzwlB-CIvXlRyMkxlt4IEewWUhOpXTbOMmuWNk1zQ4xZukY0zGtYN5BpQaZow",
+    "e": "AQAB"
+   },
+   "jws": "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJpZGVudCIsInN1YiI6ImFsZy12ZWN0b3IiLCJleHAiOjQxMDI0NDQ4MDB9.DdEHJUVhFLpIWSg4vcikxD7Fh5YGQA3jq06Ian_NhU4",
+   "expect": {
+    "ok": false,
+    "kind": "AlgMismatch"
+   },
+   "note": "RS256 key record, header HS256, valid HMAC keyed by the public key as jwk-json"
+  },
+  {
+   "id": "rs256-key-hs256-header-mac-spki-der",
+   "op": "jws_verify",
+   "alg": "RS256",
+   "jwk": {
+    "kty": "RSA",
+    "n": "ujmEE9sEt3aCNmZgj_GxRpcc5QRJZzxUE9u3gOcN5VdQ2_rfv_wSEqKTJOtfDJfFVFp_BXH4h_p4dKXi0iWyHm6r25a6J01nAkcbQogl8i-qmDeux4I95WI78IfTghzchBndDwZBdQWRSxemnBdIz3-xB7WAkl7Amx332UKUMs6qZr7Du1nIws14IZiH6gUL0lnToXetnJbd4R95oXthkuLF3QRshtEC--T9X0pflmfrHa0JEk4jalWot5BMhMc-u1fXVN3jR8WAC5PK4zEyzwCVOYzwlB-CIvXlRyMkxlt4IEewWUhOpXTbOMmuWNk1zQ4xZukY0zGtYN5BpQaZow",
+    "e": "AQAB"
+   },
+   "jws": "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJpZGVudCIsInN1YiI6ImFsZy12ZWN0b3IiLCJleHAiOjQxMDI0NDQ4MDB9.x5HDcZ_7UE-LTkIQP-D5OJgqwga0nSrXlLjLcBzHxZ4",
+   "expect": {
+    "ok": false,
+    "kind": "AlgMismatch"
+   },
+   "note": "RS256 key record, header HS256, valid HMAC keyed by the public key as spki-der"
+  },
+  {
+   "id": "rs256-key-hs256-header-mac-spki-pem",
+   "op": "jws_verify",
+   "alg": "RS256",
+   "jwk": {
+    "kty": "RSA",
+    "n": "ujmEE9sEt3aCNmZgj_GxRpcc5QRJZzxUE9u3gOcN5VdQ2_rfv_wSEqKTJOtfDJfFVFp_BXH4h_p4dKXi0iWyHm6r25a6J01nAkcbQogl8i-qmDeux4I95WI78IfTghzchBndDwZBdQWRSxemnBdIz3-xB7WAkl7Amx332UKUMs6qZr7Du1nIws14IZiH6gUL0lnToXetnJbd4R95oXthkuLF3QRshtEC--T9X0pflmfrHa0JEk4jalWot5BMhMc-u1fXVN3jR8WAC5PK4zEyzwCVOYzwlB-CIvXlRyMkxlt4IEewWUhOpXTbOMmuWNk1zQ4xZukY0zGtYN5BpQaZow",
+    "e": "AQAB"
+   },
+   "jws": "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJpZGVudCIsInN1YiI6ImFsZy12ZWN0b3IiLCJleHAiOjQxMDI0NDQ4MDB9.PrLm4s3KPyu1ZKKG0UujQvf2U0Cj-phmLejDeVTKRDY",
+   "expect": {
+    "ok": false,
+    "kind": "AlgMismatch"
+   },
+   "note": "RS256 key record, header HS256, valid HMAC keyed by the public key as spki-pem"
+  },
+  {
+   "id": "rs256-key-hs256-header-mac-pkcs1-pem",
+   "op": "jws_verify",
+   "alg": "RS256",
+   "jwk": {
+    "kty": "RSA",
+    "n": "ujmEE9sEt3aCNmZgj_GxRpcc5QRJZzxUE9u3gOcN5VdQ2_rfv_wSEqKTJOtfDJfFVFp_BXH4h_p4dKXi0iWyHm6r25a6J01nAkcbQogl8i-qmDeux4I95WI78IfTghzchBndDwZBdQWRSxemnBdIz3-xB7WAkl7Amx332UKUMs6qZr7Du1nIws14IZiH6gUL0lnToXetnJbd4R95oXthkuLF3QRshtEC--T9X0pflmfrHa0JEk4jalWot5BMhMc-u1fXVN3jR8WAC5PK4zEyzwCVOYzwlB-CIvXlRyMkxlt4IEewWUhOpXTbOMmuWNk1zQ4xZukY0zGtYN5BpQaZow",
+    "e": "AQAB"
+   },
+   "jws": "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJpZGVudCIsInN1YiI6ImFsZy12ZWN0b3IiLCJleHAiOjQxMDI0NDQ4MDB9.OWRSTHXkHy5pNOK1STlXdqI7uRAluEz3mfhtGSHUjS4",
+   "expect": {
+    "ok": false,
+    "kind": "AlgMismatch"
+   },
+   "note": "RS256 key record, header HS256, valid HMAC keyed by the public key as pkcs1-pem"
+  },
+  {
+   "id": "rs256-key-rs512-header-valid-sig",
+   "op": "jws_verify",
+   "alg": "RS256",
+   "jwk": {
+    "kty": "RSA",
+    "n": "ujmEE9sEt3aCNmZgj_GxRpcc5QRJZzxUE9u3gOcN5VdQ2_rfv_wSEqKTJOtfDJfFVFp_BXH4h_p4dKXi0iWyHm6r25a6J01nAkcbQogl8i-qmDeux4I95WI78IfTghzchBndDwZBdQWRSxemnBdIz3-xB7WAkl7Amx332UKUMs6qZr7Du1nIws14IZiH6gUL0lnToXetnJbd4R95oXthkuLF3QRshtEC--T9X0pflmfrHa0JEk4jalWot5BMhMc-u1fXVN3jR8WAC5PK4zEyzwCVOYzwlB-CIvXlRyMkxlt4IEewWUhOpXTbOMmuWNk1zQ4xZukY0zGtYN5BpQaZow",
+    "e": "AQAB"
+   },
+   "jws": "eyJhbGciOiJSUzUxMiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJpZGVudCIsInN1YiI6ImFsZy12ZWN0b3IiLCJleHAiOjQxMDI0NDQ4MDB9.s_RfJPtzvC3VeQXTowUk0gv-YPM4Uk40Z97FcWbcPlO6hBrstFtv6otjyYkFJs3hBfkO-kRq4aX663KZYsCB9jVH9n5eQcxrOgjLNlQR19NuTTmfoNFqiPh4ohK3pdPqijmz9-WLtoPJWoNIgkg2_xUPiOeH1480QqOp0pq8e4JNAxLAPinZmaIEOAnnMO2QpDforXbV4hpmw8PLq87P3_OMotJPUCs4VmC_AoT741f8YeIMRauJTrHmXBLJBpPmt8DkCxHKrIf4OuahdGj0r-YnflZMWqh-SbuCxkLXqHNx2tf5DgwVapowxx_-hn_Vwpgi4BH8WQ4E3pk-K-Q4HQ",
+   "expect": {
+    "ok": false,
+    "kind": "AlgMismatch"
+   },
+   "note": "RS256 key record, header RS512, valid RS512 signature by the same key"
+  },
+  {
+   "id": "hs256-key-es256-header-valid-sig-other-key",
+   "op": "jws_verify",
+   "alg": "HS256",
+   "jwk": {
+    "kty": "oct",
+    "k": "n_ct2Z348GVWejC9SrJ67Z9qqhAyWi-aScDHfSvH4eg"
+   },
+   "jws": "eyJhbGciOiJFUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJpZGVudCIsInN1YiI6ImFsZy12ZWN0b3IiLCJleHAiOjQxMDI0NDQ4MDB9.E2Elz_8PeDe7R95VhvOfUIaB4aackQDzHGr7DECAdsiAiwZVTcbB_Vq0ri9btbPHlS_ivOe-axdDR6czZeByKg",
+   "expect": {
+    "ok": false,
+    "kind": "AlgMismatch"
+   },
+   "note": "HS256 key record, header ES256, valid ES256 signature by an unrelated key"
+  },
+  {
+   "id": "hs256-key-rs256-header-valid-sig-other-key",
+   "op": "jws_verify",
+   "alg": "HS256",
+   "jwk": {
+    "kty": "oct",
+    "k": "n_ct2Z348GVWejC9SrJ67Z9qqhAyWi-aScDHfSvH4eg"
+   },
+   "jws": "eyJhbGciOiJSUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJpZGVudCIsInN1YiI6ImFsZy12ZWN0b3IiLCJleHAiOjQxMDI0NDQ4MDB9.UciSquG1EDP8JTkZHNRthyxnetHSLr-cUhY3N1PB58oR4THzi0_LsJLtJ4FnNNMzaRYhQqH1e4KeXAcdcysmg3w4kZ1Be_gjWo1V7L4fv0FHVFgfAEcswKCeeKcGfkjD8A-3mcuTdN3tIddmh_8udJ9tZIv2syS4bbbwFIX0f-4946ttrQ9ia7uuSDu5c-aMbIfwX7NOZux0KRo7fEsMHKULgdt5ooD0L6E7E0IK4TElCp-qRLpIwQ1HAeVV7v-Nf-sdruxNgRiFFgKlfCHxuiSVncJinoly3fTOR98jlNv6JII2Uzg74k4iL67WdORO1NhrcgSjKqO2UGfVdtvs2A",
+   "expect": {
+    "ok": false,
+    "kind": "AlgMismatch"
+   },
+   "note": "HS256 key record, header RS256, valid RS256 signature by an unrelated key"
+  },
+  {
+   "id": "es256-key-none-header-empty-sig",
+   "op": "jws_verify",
+   "alg": "ES256",
+   "jwk": {
+    "kty": "EC",
+    "x": "WJvSVndPnYw0k3klQyiBlD90EYTHs-59KsY6VZY8C2A",
+    "y": "bVEQatR1haNDa2xZnUtHRrPlZyQ0HMqtrhXU-2HqlCc",
+    "crv": "P-256"
+   },
+   "jws": "eyJhbGciOiJub25lIiwidHlwIjoiSldUIn0.eyJpc3MiOiJpZGVudCIsInN1YiI6ImFsZy12ZWN0b3IiLCJleHAiOjQxMDI0NDQ4MDB9.",
+   "expect": {
+    "ok": false,
+    "kind": "AlgMismatch"
+   },
+   "note": "ES256 key record, header none, empty signature"
+  },
+  {
+   "id": "rs256-key-none-header-empty-sig",
+   "op": "jws_verify",
+   "alg": "RS256",
+   "jwk": {
+    "kty": "RSA",
+    "n": "ujmEE9sEt3aCNmZgj_GxRpcc5QRJZzxUE9u3gOcN5VdQ2_rfv_wSEqKTJOtfDJfFVFp_BXH4h_p4dKXi0iWyHm6r25a6J01nAkcbQogl8i-qmDeux4I95WI78IfTghzchBndDwZBdQWRSxemnBdIz3-xB7WAkl7Amx332UKUMs6qZr7Du1nIws14IZiH6gUL0lnToXetnJbd4R95oXthkuLF3QRshtEC--T9X0pflmfrHa0JEk4jalWot5BMhMc-u1fXVN3jR8WAC5PK4zEyzwCVOYzwlB-CIvXlRyMkxlt4IEewWUhOpXTbOMmuWNk1zQ4xZukY0zGtYN5BpQaZow",
+    "e": "AQAB"
+   },
+   "jws": "eyJhbGciOiJub25lIiwidHlwIjoiSldUIn0.eyJpc3MiOiJpZGVudCIsInN1YiI6ImFsZy12ZWN0b3IiLCJleHAiOjQxMDI0NDQ4MDB9.",
+   "expect": {
+    "ok": false,
+    "kind": "AlgMismatch"
+   },
+   "note": "RS256 key record, header none, empty signature"
+  },
+  {
+   "id": "hs256-key-none-header-empty-sig",
+   "op": "jws_verify",
+   "alg": "HS256",
+   "jwk": {
+    "kty": "oct",
+    "k": "n_ct2Z348GVWejC9SrJ67Z9qqhAyWi-aScDHfSvH4eg"
+   },
+   "jws": "eyJhbGciOiJub25lIiwidHlwIjoiSldUIn0.eyJpc3MiOiJpZGVudCIsInN1YiI6ImFsZy12ZWN0b3IiLCJleHAiOjQxMDI0NDQ4MDB9.",
+   "expect": {
+    "ok": false,
+    "kind": "AlgMismatch"
+   },
+   "note": "HS256 key record, header none, empty signature"
+  },
+  {
+   "id": "es256-key-ES384-header-sig-valid-under-key-alg",
+   "op": "jws_verify",
+   "alg": "ES256",
+   "jwk": {
+    "kty": "EC",
+    "x": "WJvSVndPnYw0k3klQyiBlD90EYTHs-59KsY6VZY8C2A",
+    "y": "bVEQatR1haNDa2xZnUtHRrPlZyQ0HMqtrhXU-2HqlCc",
+    "crv": "P-256"
+   },
+   "jws": "eyJhbGciOiJFUzM4NCIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJpZGVudCIsInN1YiI6ImFsZy12ZWN0b3IiLCJleHAiOjQxMDI0NDQ4MDB9.8nqsutmtYc6nY_rYYmtOCySv_Xlm5Nqs5LASOSJqTC30jNaplihvzzK2q6ybm6AjIALCH5xMjCgHRpewdshliw",
+   "expect": {
+    "ok": false,
+    "kind": "AlgMismatch"
+   },
+   "note": "ES256 key record, header ES384, signature valid under the key alg only"
+  },
+  {
+   "id": "es256-key-none-header-sig-valid-under-key-alg",
+   "op": "jws_verify",
+   "alg": "ES256",
+   "jwk": {
+    "kty": "EC",
+    "x": "WJvSVndPnYw0k3klQyiBlD90EYTHs-59KsY6VZY8C2A",
+    "y": "bVEQatR1haNDa2xZnUtHRrPlZyQ0HMqtrhXU-2HqlCc",
+    "crv": "P-256"
+   },
+   "jws": "eyJhbGciOiJub25lIiwidHlwIjoiSldUIn0.eyJpc3MiOiJpZGVudCIsInN1YiI6ImFsZy12ZWN0b3IiLCJleHAiOjQxMDI0NDQ4MDB9.CQKWE5JS-VmeVFE0Rqrm79SuNAnF1G5lS_C3oCMA2wqDqgIeTel5a0-Z2eviQ44wUBqNRZ0vLmP2SosSVtDIVg",
+   "expect": {
+    "ok": false,
+    "kind": "AlgMismatch"
+   },
+   "note": "ES256 key record, header none, signature valid under the key alg only"
+  },
+  {
+   "id": "rs256-key-RS512-header-sig-valid-under-key-alg",
+   "op": "jws_verify",
+   "alg": "RS256",
+   "jwk": {
+    "kty": "RSA",
+    "n": "ujmEE9sEt3aCNmZgj_GxRpcc5QRJZzxUE9u3gOcN5VdQ2_rfv_wSEqKTJOtfDJfFVFp_BXH4h_p4dKXi0iWyHm6r25a6J01nAkcbQogl8i-qmDeux4I95WI78IfTghzchBndDwZBdQWRSxemnBdIz3-xB7WAkl7Amx332UKUMs6qZr7Du1nIws14IZiH6gUL0lnToXetnJbd4R95oXthkuLF3QRshtEC--T9X0pflmfrHa0JEk4jalWot5BMhMc-u1fXVN3jR8WAC5PK4zEyzwCVOYzwlB-CIvXlRyMkxlt4IEewWUhOpXTbOMmuWNk1zQ4xZukY0zGtYN5BpQaZow",
+    "e": "AQAB"
+   },
+   "jws": "eyJhbGciOiJSUzUxMiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJpZGVudCIsInN1YiI6ImFsZy12ZWN0b3IiLCJleHAiOjQxMDI0NDQ4MDB9.CjM80r7rWg3z4PIVkcLL1GZB00ygfi62kZnSrOl0blXViTOfj2iiher9xQBtwLSDn9OaOjVaizIPC4qCP3-7nTVndqNGweCTXJl6CiVi5elG0Zn2KBRaU1eNiejec6_sB8GJPNtG51-MSU1dS2lK_-lcRRAor5CMSixUY8j8CEH5-vYcoVhMNFqPXLPG79JqFmrzDKlxT8kVYNFeXoQM9HP16rP48OO9SHBcBObbQAJs317WXQNq54MMJ8AHjjbCZVJmcmkzgsh4Wq1qOX9KSpJdQcNe0a8qQ4b_LtRcqyRcZ42MijdxE047sD3plyDQPgwEOqISrQuGSDrL-8eEbg",
+   "expect": {
+    "ok": false,
+    "kind": "AlgMismatch"
+   },
+   "note": "RS256 key record, header RS512, signature valid under the key alg only"
+  },
+  {
+   "id": "rs256-key-none-header-sig-valid-under-key-alg",
+   "op": "jws_verify",
+   "alg": "RS256",
+   "jwk": {
+    "kty": "RSA",
+    "n": "ujmEE9sEt3aCNmZgj_GxRpcc5QRJZzxUE9u3gOcN5VdQ2_rfv_wSEqKTJOtfDJfFVFp_BXH4h_p4dKXi0iWyHm6r25a6J01nAkcbQogl8i-qmDeux4I95WI78IfTghzchBndDwZBdQWRSxemnBdIz3-xB7WAkl7Amx332UKUMs6qZr7Du1nIws14IZiH6gUL0lnToXetnJbd4R95oXthkuLF3QRshtEC--T9X0pflmfrHa0JEk4jalWot5BMhMc-u1fXVN3jR8WAC5PK4zEyzwCVOYzwlB-CIvXlRyMkxlt4IEewWUhOpXTbOMmuWNk1zQ4xZukY0zGtYN5BpQaZow",
+    "e": "AQAB"
+   },
+   "jws": "eyJhbGciOiJub25lIiwidHlwIjoiSldUIn0.eyJpc3MiOiJpZGVudCIsInN1YiI6ImFsZy12ZWN0b3IiLCJleHAiOjQxMDI0NDQ4MDB9.Qm9z1FBt45mtSnnPYvHOUf8GOZreydi1KC_MaytH0PZE517sE73EGM5P78WEK_qINPgqUSxkIQC7BLje_CY8UP4e1BuUbP3cQSc82KJGB-ZO2TbXHX3vHceEc1j4Q9Oghs9ZAEXHYLNLuQGjk7tU0kuGPBoyoGWZJbmHiyoS2dTdKVIQqQmsZifnGyy-1O9hngeyUVfC76TCGScoFLN9R9bNY6WnJjI0eV9vifNYSEYeVX0jpzjh3uRsKCbzeLGop-K5od6UdcmCdj11gvnzU3mZoshBgD0pZ-QNeOvZLB7Pu2yB5CQ1R9Iyli3xWR_beHFaNLTCbqkDIKIWw5b18Q",
+   "expect": {
+    "ok": false,
+    "kind": "AlgMismatch"
+   },
+   "note": "RS256 key record, header none, signature valid under the key alg only"
+  },
+  {
+   "id": "hs256-key-HS384-header-sig-valid-under-key-alg",
+   "op": "jws_verify",
+   "alg": "HS256",
+   "jwk": {
+    "kty": "oct",
+    "k": "n_ct2Z348GVWejC9SrJ67Z9qqhAyWi-aScDHfSvH4eg"
+   },
+   "jws": "eyJhbGciOiJIUzM4NCIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJpZGVudCIsInN1YiI6ImFsZy12ZWN0b3IiLCJleHAiOjQxMDI0NDQ4MDB9.8RCGsAPer_J6k3nWg8tzS4U8oc4trh1MHC3aThXWVkU",
+   "expect": {
+    "ok": false,
+    "kind": "AlgMismatch"
+   },
+   "note": "HS256 key record, header HS384, signature valid under the key alg only"
+  },
+  {
+   "id": "hs256-key-none-header-sig-valid-under-key-alg",
+   "op": "jws_verify",
+   "alg": "HS256",
+   "jwk": {
+    "kty": "oct",
+    "k": "n_ct2Z348GVWejC9SrJ67Z9qqhAyWi-aScDHfSvH4eg"
+   },
+   "jws": "eyJhbGciOiJub25lIiwidHlwIjoiSldUIn0.eyJpc3MiOiJpZGVudCIsInN1YiI6ImFsZy12ZWN0b3IiLCJleHAiOjQxMDI0NDQ4MDB9.cg_fvLM9gp-TdgXgfALjrVQ-_BkJ7kM9gR9xGZv85BI",
+   "expect": {
+    "ok": false,
+    "kind": "AlgMismatch"
+   },
+   "note": "HS256 key record, header none, signature valid under the key alg only"
+  },
+  {
+   "id": "es256-control-valid",
+   "op": "jws_verify",
+   "alg": "ES256",
+   "jwk": {
+    "kty": "EC",
+    "x": "WJvSVndPnYw0k3klQyiBlD90EYTHs-59KsY6VZY8C2A",
+    "y": "bVEQatR1haNDa2xZnUtHRrPlZyQ0HMqtrhXU-2HqlCc",
+    "crv": "P-256"
+   },
+   "jws": "eyJhbGciOiJFUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJpZGVudCIsInN1YiI6ImFsZy12ZWN0b3IiLCJleHAiOjQxMDI0NDQ4MDB9.E2Elz_8PeDe7R95VhvOfUIaB4aackQDzHGr7DECAdsiAiwZVTcbB_Vq0ri9btbPHlS_ivOe-axdDR6czZeByKg",
+   "expect": {
+    "ok": true
+   },
+   "note": "positive control: header ES256, valid signature"
+  },
+  {
+   "id": "rs256-control-valid",
+   "op": "jws_verify",
+   "alg": "RS256",
+   "jwk": {
+    "kty": "RSA",
+    "n": "ujmEE9sEt3aCNmZgj_GxRpcc5QRJZzxUE9u3gOcN5VdQ2_rfv_wSEqKTJOtfDJfFVFp_BXH4h_p4dKXi0iWyHm6r25a6J01nAkcbQogl8i-qmDeux4I95WI78IfTghzchBndDwZBdQWRSxemnBdIz3-xB7WAkl7Amx332UKUMs6qZr7Du1nIws14IZiH6gUL0lnToXetnJbd4R95oXthkuLF3QRshtEC--T9X0pflmfrHa0JEk4jalWot5BMhMc-u1fXVN3jR8WAC5PK4zEyzwCVOYzwlB-CIvXlRyMkxlt4IEewWUhOpXTbOMmuWNk1zQ4xZukY0zGtYN5BpQaZow",
+    "e": "AQAB"
+   },
+   "jws": "eyJhbGciOiJSUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJpZGVudCIsInN1YiI6ImFsZy12ZWN0b3IiLCJleHAiOjQxMDI0NDQ4MDB9.UciSquG1EDP8JTkZHNRthyxnetHSLr-cUhY3N1PB58oR4THzi0_LsJLtJ4FnNNMzaRYhQqH1e4KeXAcdcysmg3w4kZ1Be_gjWo1V7L4fv0FHVFgfAEcswKCeeKcGfkjD8A-3mcuTdN3tIddmh_8udJ9tZIv2syS4bbbwFIX0f-4946ttrQ9ia7uuSDu5c-aMbIfwX7NOZux0KRo7fEsMHKULgdt5ooD0L6E7E0IK4TElCp-qRLpIwQ1HAeVV7v-Nf-sdruxNgRiFFgKlfCHxuiSVncJinoly3fTOR98jlNv6JII2Uzg74k4iL67WdORO1NhrcgSjKqO2UGfVdtvs2A",
+   "expect": {
+    "ok": true
+   },
+   "note": "positive control: header RS256, valid signature"
+  },
+  {
+   "id": "hs256-control-valid",
+   "op": "jws_verify",
+   "alg": "HS256",
+   "jwk": {
+    "kty": "oct",
+    "k": "n_ct2Z348GVWejC9SrJ67Z9qqhAyWi-aScDHfSvH4eg"
+   },
+   "jws": "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJpZGVudCIsInN1YiI6ImFsZy12ZWN0b3IiLCJleHAiOjQxMDI0NDQ4MDB9.qwaWsfxoQ_U0V7MktH1Ytnkb6Dt1pEDyEw4QfaFwEKg",
+   "expect": {
+    "ok": true
+   },
+   "note": "positive control: header HS256, valid MAC"
+  }
+ ]
+}

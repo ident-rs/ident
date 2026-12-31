@@ -1,0 +1,102 @@
+#!/usr/bin/env node
+// usage: build.mjs <out>, which is replaced. The bytes depend on pages/, parts/, style/, font/, script/ and layout.html, and on nothing else.
+// Comments go only where they have their lines to themselves, and a template literal of several lines would lose its blanks.
+import { createHash } from 'node:crypto';
+import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { stripTypeScriptTypes } from 'node:module';
+import { dirname, join, resolve } from 'node:path';
+
+const TYPES = { html: 'text/html; charset=utf-8', css: 'text/css; charset=utf-8', js: 'text/javascript; charset=utf-8', woff2: 'font/woff2' };
+const sha256 = (bytes) => createHash('sha256').update(bytes).digest('hex');
+
+const names = (src, dir, extension) =>
+    readdirSync(join(src, dir)).filter((file) => file !== 'LICENSE').sort().map((file) => {
+        const name = /^([a-z][a-z0-9-]*)\.([a-z0-9]+)$/.exec(file);
+        if (name?.[2] !== extension) throw new Error(`homelab/ui/${dir}/${file}: not a <name>.${extension}`);
+        return name[1];
+    });
+
+export class Fault extends Error {}
+
+/** Reads each `import` and `export`, in a comment too: nothing else can load a module, and neither word can be written with an escape. */
+export const linked = (file, code, extension, each) =>
+    code.replace(/^export const |^(?:import|export) \{[\w, ]*\} from '\.\/([a-z][a-z0-9-]*)\.([jt]s)';$|\b(?:import|export)\b.*/gm, (said, name, kind) => {
+        if (said === 'export const ') return said;
+        if (kind !== extension) throw new Fault(`${file}: has \`${said}\`, not \`import { ... } from './<name>.${extension}';\` or \`export const\``);
+        each(name);
+        return `${said.slice(0, -4)}js';`;
+    });
+
+const compile = (file, source, scripts) => {
+    const needs = [];
+    const code = linked(file, stripTypeScriptTypes(source), 'ts', (name) => {
+        if (!scripts.includes(name)) throw new Fault(`${file}: imports ./${name}.ts, which is not in homelab/ui/script/`);
+        needs.push(name);
+    });
+    return { needs, code: code.replace(/^[ \t]*(?:\/\/.*|\/\*\*(?:(?!\*\/)[^])*\*\/)$/gm, '').replace(/^[ \t]+|[ \t]+$/gm, '').replace(/\n{2,}/g, '\n').trimStart() };
+};
+
+const reach = (scripts, name, seen = new Set()) => {
+    for (const next of scripts.get(name).needs) if (!seen.has(next)) reach(scripts, next, seen.add(next));
+    return seen;
+};
+
+const fill = (layout, slots) => {
+    const used = new Set();
+    const text = layout.replace(/\{\{(.*?)\}\}/g, (slot, name) => {
+        if (!Object.hasOwn(slots, name)) throw new Error(`homelab/ui/layout.html: no slot is named ${slot}`);
+        used.add(name);
+        return slots[name];
+    });
+    for (const name of Object.keys(slots)) if (!used.has(name)) throw new Error(`homelab/ui/layout.html: the slot {{${name}}} is missing`);
+    return text;
+};
+
+export function build(src, out) {
+    const read = (...path) => readFileSync(join(src, ...path), 'utf8');
+    if (existsSync(out) && readdirSync(out).length > 0 && !existsSync(join(out, 'manifest.json'))) throw new Error(`${out}: holds something else than a build of the pages`);
+
+    const sources = names(src, 'script', 'ts');
+    const scripts = new Map(sources.map((name) => [name, compile(`homelab/ui/script/${name}.ts`, read('script', `${name}.ts`), sources)]));
+    const assets = [
+        ...[...scripts].map(([name, { code }]) => [`${name}.js`, code]),
+        ...names(src, 'style', 'css').map((name) => [`${name}.css`, read('style', `${name}.css`)]),
+        ...names(src, 'font', 'woff2').map((name) => [`${name}.woff2`, readFileSync(join(src, 'font', `${name}.woff2`))]),
+    ];
+    const at = `/ui/${sha256(JSON.stringify(assets.map(([name, body]) => [name, sha256(body)]))).slice(0, 16)}`;
+
+    const files = assets.map(([name, body]) => ({ path: `${at}/${name}`, file: `${at.slice(1)}/${name}`, body }));
+    const layout = read('layout.html');
+    for (const name of names(src, 'pages', 'html')) {
+        const page = /^<title>([^<]+)<\/title>\n(\{\{bar\}\}\n)?(.*\S)\s*$/s.exec(read('pages', `${name}.html`));
+        if (!page) throw new Error(`homelab/ui/pages/${name}.html: does not start with a line \`<title>...</title>\` and go on with its content`);
+        const bar = page[2] ? read('parts', 'bar.html').trimEnd() : '';
+        const content = page[3].replace(/^\{\{([a-z-]+)\}\}$/gm, (_, part) => read('parts', `${part}.html`).trimEnd());
+        if ((page[1] + bar + content).includes('{{')) throw new Error(`homelab/ui/pages/${name}.html: a slot is a line of its own, and a part has none`);
+        if (!scripts.has(name)) throw new Error(`homelab/ui/pages/${name}.html: has no homelab/ui/script/${name}.ts`);
+        const tags = [...reach(scripts, name)].sort().map((need) => `<link rel="modulepreload" href="${at}/${need}.js">`);
+        tags.push(`<script type="module" src="${at}/${name}.js"></script>`);
+        files.push({ path: name === 'home' ? '/' : `/${name}`, file: `pages/${name}.html`, body: fill(layout, { title: page[1], assets: at, scripts: tags.join('\n'), bar, content }) });
+    }
+
+    rmSync(out, { recursive: true, force: true });
+    for (const { file, body } of files) {
+        mkdirSync(dirname(join(out, file)), { recursive: true });
+        writeFileSync(join(out, file), body);
+    }
+    const manifest = files.map(({ path, file, body }) => ({ path, file, type: TYPES[file.split('.').pop()], sha256: sha256(body) }));
+    writeFileSync(join(out, 'manifest.json'), `${JSON.stringify(manifest, null, 2)}\n`);
+}
+
+if (import.meta.main) {
+    if (process.argv.length !== 3) {
+        console.log('usage: build.mjs <out>');
+        process.exit(2);
+    }
+    try {
+        build(resolve(import.meta.dirname, '..'), resolve(process.argv[2]));
+    } catch (e) {
+        console.log(`ui-build: ${e.message}`);
+        process.exit(1);
+    }
+}

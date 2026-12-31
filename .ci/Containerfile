@@ -1,0 +1,10 @@
+# To run the recipes in a container, as README.md shows: its packages, then what ./setup.sh installs.
+FROM registry.fedoraproject.org/fedora:45
+ENV PATH=/root/.local/share/mise/shims:/root/.local/bin:/root/.cargo/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin
+ENV MISE_TRUSTED_CONFIG_PATHS=/ MISE_YES=1
+WORKDIR /opt/setup
+RUN dnf install -y gcc git rustup && dnf clean all && rustup-init -y --default-toolchain none
+COPY setup.sh mise.toml mise.lock rust-toolchain.toml ./
+COPY .mise .mise
+RUN ./setup.sh && mise reshim && rm -rf /root/.cache
+RUN git config --system --add safe.directory '*'

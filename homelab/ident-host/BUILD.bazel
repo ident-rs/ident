@@ -1,0 +1,28 @@
+load("//.bazel:defs.bzl", "ident_crate")
+
+ident_crate(
+    name = "ident-host",
+    dev_deps = ["//crates/ident-testkit"],
+    deps = [
+        "//crates/ident-base",
+        "//crates/ident-expose",
+        "//crates/ident-factor",
+        "//crates/ident-jose",
+        "//crates/ident-oidc-provider",
+        "//crates/ident-webauthn-rp",
+        "//homelab/ident-accounts",
+    ],
+)
+
+# opens a backup, for the tests of ident-worker too
+exports_files(
+    ["tests/backup.mjs"],
+    visibility = ["//homelab/ident-worker:__pkg__"],
+)
+
+# the tests of homelab/ui compare the pages with it
+filegroup(
+    name = "sources",
+    srcs = glob(["src/**"]),
+    visibility = ["//homelab/ui:__pkg__"],
+)

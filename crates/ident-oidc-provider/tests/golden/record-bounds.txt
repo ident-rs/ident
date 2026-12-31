@@ -1,0 +1,18 @@
+# The encoded size in bytes of each record kind at its field bounds, one `<name> <bytes>` per line, computed by
+# record.py and never by the encoder. `scopes-at-bound` is no record kind: it is the encoded
+# scope list the kinds at bound share, 32 scopes of 128 characters.
+tombstone 74
+client 31184
+code 10009
+code-spent 108
+refresh 6934
+ticket 15701
+consent 4204
+access 8338
+resource 4165
+client-machine 21293
+assertion 10
+device 7157
+user-code 74
+reached 32755
+scopes-at-bound 4161

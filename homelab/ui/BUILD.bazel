@@ -1,0 +1,66 @@
+load("@rules_shell//shell:sh_binary.bzl", "sh_binary")
+load("@rules_shell//shell:sh_test.bzl", "sh_test")
+load("//.bazel:defs.bzl", "NODE", "PRESERVE", "pages")
+
+package(default_visibility = ["//homelab:__subpackages__"])
+
+exports_files(["pages/account.html"])
+
+pages(
+    name = "built",
+    srcs = ["layout.html"] + glob([
+        "font/*",
+        "pages/*",
+        "parts/*",
+        "script/*",
+        "style/*",
+    ]),
+    build = "tools/build.mjs",
+)
+
+sh_binary(
+    name = "preview",
+    srcs = [NODE],
+    args = [
+        "$(rootpath tools/preview.mjs)",
+        "$(rootpath :built)",
+    ],
+    data = [
+        "tools/preview.mjs",
+        ":built",
+        "//homelab/ident-host:sources",
+    ] + glob([
+        "fixtures/*",
+        "script/*",
+    ]),
+    env = {"NODE_OPTIONS": PRESERVE},
+)
+
+sh_test(
+    name = "types",
+    size = "small",
+    srcs = ["@typescript//:lib/tsc"],
+    args = [
+        "-p",
+        "$(rootpath tsconfig.json)",
+    ],
+    data = [
+        "tsconfig.json",
+        "@typescript//:lib",
+    ] + glob([
+        "fixtures/*.ts",
+        "script/*.ts",
+    ]),
+)
+
+[sh_test(
+    name = test.split("/")[-1].removesuffix(".test.mjs"),
+    size = "small",
+    srcs = [NODE],
+    args = ["$(rootpath %s)" % test],
+    data = glob(
+        ["**"],
+        exclude = ["BUILD.bazel"],
+    ) + ["//homelab/ident-host:sources"],
+    env = {"NODE_OPTIONS": PRESERVE},
+) for test in glob(["tests/*.test.mjs"])]
