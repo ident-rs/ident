@@ -321,7 +321,7 @@ impl<'a> Channel<'a> {
         let find = |name: &str| {
             let mut queues = queues.iter();
             queues.find(|one| one.queue_name == name).ok_or_else(|| {
-                format!("The account has no queue {name}: this deployment is older than this command. Run `just deploy` first. {NOTHING}")
+                format!("The account has no queue {name}: this deployment is older than this command. Run `ident deploy` first. {NOTHING}")
             })
         };
         channel.commands.clone_from(&find(COMMAND_QUEUE)?.queue_id);
@@ -496,7 +496,7 @@ pub(super) fn refused(reply: &Reply) -> String {
             "The deployment made no backup: {why}. `wrangler tail ident` can say more while you run this again."
         ),
         Reply::Unknown => format!(
-            "The deployment is of an older version than this command. Run `just deploy` first. {NOTHING}"
+            "The deployment is of an older version than this command. Run `ident deploy` first. {NOTHING}"
         ),
         _ => "The deployment could not finish this, and may have done a part. Run the same command again.".to_owned(),
     }

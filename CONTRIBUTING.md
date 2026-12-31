@@ -32,7 +32,7 @@ Somebody who did not write the change reads it, and an owner decides and lands i
 
 ## Release
 
-An owner lands the new version in the root `Cargo.toml` and runs `cargo publish --workspace --dry-run` there, since a published version stays for good. Then comes the tag, `git tag -a v<version>` on that commit: its message is the text of the release, which CI makes from it with the Workers, the crates, the list of the crates the Workers are built from and the checksums. `just release` builds the same files here. Last is `cargo publish --workspace`.
+An owner lands the new version in the root `Cargo.toml` and runs `cargo publish --workspace --dry-run` there, since a published version stays for good. Then comes the tag, `git tag -a v<version>` on that commit: its message is the text of the release, which CI makes from it with the Workers and the command that deploys them, the crates, the lists of the crates the Workers and the command are built from and the checksums. `just release` builds the same files here. Last is `cargo publish --workspace`.
 
 ## Tests and comments
 

@@ -52,6 +52,8 @@ struct Fake {
     no_r2: bool,
     no_right: bool,
     commit: Option<&'static str>,
+    shipped: Option<&'static str>,
+    gits: usize,
     files: BTreeMap<String, String>,
     dns: Option<bool>,
     other: BTreeMap<String, Worker>,
@@ -440,7 +442,12 @@ impl Machine for Fake {
         Ok(self.api(config))
     }
 
+    fn shipped(&mut self) -> io::Result<Option<String>> {
+        Ok(self.shipped.map(str::to_owned))
+    }
+
     fn commit(&mut self) -> Option<String> {
+        self.gits += 1;
         self.commit.map(str::to_owned)
     }
 
@@ -1690,5 +1697,38 @@ fn a_deployment_names_the_commit_it_was_built_from_or_none() -> Result<(), Strin
         let held = main.and_then(|main| main.variables.get("IDENT_COMMIT"));
         assert_eq!(held.map(String::as_str), commit);
     }
+    assert_eq!(machine.built, 3);
     Ok(())
+}
+
+#[test]
+fn a_release_deploys_what_it_holds_under_the_commit_it_names() -> Result<(), String> {
+    let mut machine = Fake::new();
+    machine.shipped = Some("8d3ef72a87fa19c0b5d4e6f1029384756abcdef0\n");
+    machine.commit = Some("that of the folder around it");
+    run(&mut machine, FIRST)?;
+    assert_eq!((machine.built, machine.gits), (0, 0));
+    let main = machine.workers.get(MAIN);
+    let held = main.and_then(|main| main.variables.get("IDENT_COMMIT"));
+    assert_eq!(
+        held.map(String::as_str),
+        Some("8d3ef72a87fa19c0b5d4e6f1029384756abcdef0")
+    );
+    Ok(())
+}
+
+#[test]
+fn a_release_whose_commit_is_no_commit_changes_nothing() {
+    for text in [
+        "",
+        "8d3ef72",
+        "8d3ef72a87fa19c0b5d4e6f1029384756abcdef0-changed",
+        "zd3ef72a87fa19c0b5d4e6f1029384756abcdef0",
+    ] {
+        let mut machine = Fake::new();
+        machine.shipped = Some(text);
+        let stopped = refused(&mut machine, FIRST);
+        assert!(stopped.contains("40 hex digits"), "{stopped}");
+        assert_eq!((machine.built, machine.gits), (0, 0));
+    }
 }

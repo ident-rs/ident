@@ -4,7 +4,7 @@ use ident_host::{Left, MAX_NAMED, Order, Reply, Rewrapped, SecretKind};
 
 use super::keys_file::{add, marks};
 use super::operate::{Channel, Opened, agreed, refused, vouched, when};
-use super::{AGAIN, Asked, BULK, HASHER, MAIN, Secrets, deleting, deploy, secrets};
+use super::{AGAIN, Asked, BULK, HASHER, MAIN, Secrets, commit, deleting, deploy, secrets};
 use crate::machine::Machine;
 
 fn called(kind: SecretKind) -> (&'static str, &'static str) {
@@ -66,7 +66,7 @@ fn begin(
 This replaces the {called}. The new one goes into a new keys file first. Then the deployment gets it beside the old one, and loses the old one in a later run, a day from now at the earliest. Nobody notices."
         ));
         if kind == SecretKind::Pepper {
-            machine.say("A password moves to the new pepper only when its person signs in with it, so the old one stays until each has, which can take months. The main Worker is told of it by a deploy of the code of this clone, and you are asked before.");
+            machine.say("A password moves to the new pepper only when its person signs in with it, so the old one stays until each has, which can take months. The main Worker is told of it by a deploy of the code of this version, and you are asked before.");
         }
         if !agreed(machine, "\nGo on?") {
             return Err("Nothing was changed.".to_owned());
@@ -232,14 +232,14 @@ fn list(
     of: &Opened,
     versions: &str,
 ) -> Result<(), String> {
-    let own = machine.commit();
+    let own = commit(machine)?;
     let own = own.as_deref().unwrap_or("that Git does not name");
     let was = of.commit.as_deref().unwrap_or("that it does not name");
     let code = if own == was {
-        format!("The deployment has the code of this clone already, commit {own}.")
+        format!("The deployment has the code of this version already, commit {own}.")
     } else {
         format!(
-            "The deployment has the code of commit {was}, and gets that of this clone, commit {own}."
+            "The deployment has the code of commit {was}, and gets that of this version, commit {own}."
         )
     };
     if !agreed(machine, &format!("\n{code} Deploy it?")) {

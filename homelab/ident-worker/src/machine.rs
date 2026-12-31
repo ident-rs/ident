@@ -10,7 +10,7 @@ use ident_base::UnixTime;
 use sha2::{Digest as _, Sha256};
 
 use crate::deploy::operate::{self, Operation};
-use crate::deploy::{Asked, USAGE, deploy, restore};
+use crate::deploy::{Asked, USAGE, deploy, released, restore};
 
 pub(crate) struct Answer {
     pub(crate) ok: bool,
@@ -46,6 +46,8 @@ pub(crate) trait Machine {
     fn resolves(&mut self, host: &str) -> io::Result<bool>;
     fn curl(&mut self, config: &str) -> io::Result<Answer>;
     fn build(&mut self) -> io::Result<bool>;
+    /// What the file COMMIT beside this command holds: a release has one and a clone none.
+    fn shipped(&mut self) -> io::Result<Option<String>>;
     fn commit(&mut self) -> Option<String>;
     fn wrangler(&mut self, account: Option<&str>, args: &[&str], input: &str)
     -> io::Result<Answer>;
@@ -247,6 +249,14 @@ impl Machine for Own {
         Ok(Command::new("just").arg("worker").status()?.success())
     }
 
+    fn shipped(&mut self) -> io::Result<Option<String>> {
+        match fs::read_to_string(env::current_exe()?.with_file_name("COMMIT")) {
+            Ok(text) => Ok(Some(text)),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
+            Err(e) => Err(e),
+        }
+    }
+
     fn commit(&mut self) -> Option<String> {
         let git = |args: &[&str]| {
             let answer = told(Command::new("git").args(args), "").ok()?;
@@ -281,9 +291,29 @@ impl Machine for Own {
     }
 }
 
+/// The folder that the release was unpacked in: the Workers are found under it as in `target`.
+fn unpacked() -> Result<String, String> {
+    let own = env::current_exe().map_err(|e| format!("{e}. Nothing was changed."))?;
+    let folder = own.parent().filter(|folder| folder.ends_with("worker"));
+    let above = folder.and_then(Path::parent).and_then(Path::to_str);
+    above.map(str::to_owned).ok_or_else(|| {
+        "Keep the name worker for the folder of the release, and its path in UTF-8. Nothing was changed.".to_owned()
+    })
+}
+
 pub fn command(args: impl IntoIterator<Item = String>) -> ExitCode {
     let mut args = args.into_iter();
-    let target = env::var("CARGO_TARGET_DIR").unwrap_or_else(|_| "target".to_owned());
+    let target = released(&mut Own).and_then(|release| match release {
+        Some(_) => unpacked(),
+        None => Ok(env::var("CARGO_TARGET_DIR").unwrap_or_else(|_| "target".to_owned())),
+    });
+    let target = match target {
+        Ok(target) => target,
+        Err(stopped) => {
+            let _ = writeln!(io::stderr(), "ident: {stopped}");
+            return ExitCode::FAILURE;
+        }
+    };
     let done = match args.next().as_deref() {
         Some("deploy") => Asked::parse(args)
             .map(|asked| deploy(&mut Own, &target, &asked))

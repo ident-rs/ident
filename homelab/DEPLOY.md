@@ -26,6 +26,19 @@ just deploy --address id.example.org
 
 If a page looks unfinished in the first minute, load it again. A new address can take half an hour to answer. Applications can sign people in 20 minutes after the setup.
 
+## From a release
+
+A release deploys without a clone and without a build, from an x86_64 Linux computer with glibc 2.28 or later. It needs, on your `PATH`: `wrangler`, of the version that [mise.toml](../mise.toml) names at that tag, with the Node it runs on, which on a bare Fedora wants the package `libatomic`; `curl`; and `age` with `age-keygen`, for a first deploy and for what opens the keys. Download `ident-worker.tar.gz` and `SHA256SUMS`, then:
+
+```sh
+sha256sum -c --ignore-missing SHA256SUMS
+tar -xzf ident-worker.tar.gz
+cd worker    # keep its name
+./ident deploy --address id.example.org
+```
+
+Where this page and [RECOVERY.md](RECOVERY.md) say `just deploy` or `ident`, run `./ident deploy` or `./ident`. A later run with `--yes` that keeps every setting is unattended.
+
 ## Straight after
 
 1. **Paper**: keep one sheet at home and give one to a second person. Close the terminal window, and any `tmux` or `screen` session, for they show the line.

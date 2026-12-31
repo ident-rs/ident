@@ -13,16 +13,17 @@ use super::keys_file::{self, Keys, Place};
 use super::operate::when;
 use super::{
     AGAIN, Account, Asked, BUCKET, Found, HASHER, MAIN, QUEUES, Secrets, Storage, Variables, build,
-    configured, deleting, deployed, look, passwords, step, stores, unstarted, upload, variables,
+    commit, configured, deleting, deployed, look, passwords, step, stores, unstarted, upload,
+    variables,
 };
 use crate::config::Variable;
 use crate::entropy::source;
 use crate::machine::{Machine, Raw};
 
 pub(crate) const USAGE: &str = "\
-usage: bazel run --run_in_cwd //homelab/ident-worker:ident -- restore --from FILE --address DOMAIN [flags]
+usage: ident restore --from FILE --address DOMAIN [flags]
   --from FILE          the backup, such as ~/ident-backup/id.example.org/backup-2026-12-27.age
-  The other flags are those of just deploy, but for --new-link and --dry-run. Give the address, the applications and the
+  The other flags are those of ident deploy, but for --new-link and --dry-run. Give the address, the applications and the
   rest as they were: no backup holds them. If people signed in with a password, that takes --passwords on.
 It makes a new deployment and fills it. It never touches one that is in use.";
 
@@ -207,7 +208,7 @@ impl Site<'_> {
             .unseal(from, &line)
             .map_err(|e| format!("age does not start ({e}). Nothing was changed."))?
             .ok_or_else(|| format!("Your secret line opens the keys file and not the whole of {from}: the copy is cut or damaged, or was sealed for another line. Take another copy or another night. Nothing was changed."))?;
-        let own = machine.commit();
+        let own = commit(machine)?;
         let held = keys.peppers.keys().copied().collect();
         let file = self
             .address()
@@ -424,7 +425,7 @@ This makes the Worker {MAIN}, with the hashing Worker {HASHER} beside it, out of
         let passwords = if self.all.contains_key(Variable::BreachRangeUrl.name()) {
             "Passwords are offered: whoever had one signs in with it and its one-time code. "
         } else {
-            "No page offers a password, the sign-in page included: only people with a passkey can sign in there, administrators too, until `just deploy --passwords on`. "
+            "No page offers a password, the sign-in page included: only people with a passkey can sign in there, administrators too, until `ident deploy --passwords on`. "
         };
         format!(
             "{passwords}What you had set in the dashboard is in no backup. Set it there again once this command has said Done, and not before, for its last upload would take it away."
@@ -433,7 +434,7 @@ This makes the Worker {MAIN}, with the hashing Worker {HASHER} beside it, out of
 
     fn built(&mut self, machine: &mut impl Machine) -> Result<(), String> {
         self.all.remove(Variable::Commit.name());
-        if let Some(commit) = machine.commit() {
+        if let Some(commit) = commit(machine)? {
             self.all.insert(Variable::Commit.name().to_owned(), commit);
         }
         build(machine)

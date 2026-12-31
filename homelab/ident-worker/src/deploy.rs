@@ -54,7 +54,7 @@ const AGAIN: &str = "Run the same command again: it goes on where this one stopp
 const KEPT: &str = "If you have the keys files and the paper that opens them, they still hold every pepper and every key-encryption key. This command cannot put them back yet, so keep both and delete nothing. With a backup they make a new deployment: homelab/DEPLOY.md says how to restore.";
 
 pub(crate) const USAGE: &str = "\
-usage: just deploy [flags]
+usage: ident deploy [flags]
   --address DOMAIN     where people sign in, such as id.example.org: a domain of your Cloudflare account
   --name NAME          what people see the service called, in their password manager too; without one it is the address
   --near REGION        where its objects are made, for good: enam, weur and others, or any; a first deploy without it lists
@@ -686,7 +686,7 @@ fn judged(all: &Variables) -> Result<(), String> {
 
 fn passwords(all: &Variables) -> String {
     all.get(Variable::BreachRangeUrl.name()).map_or_else(
-        || "not offered, only passkeys. `just deploy --passwords on` offers them".to_owned(),
+        || "not offered, only passkeys. `ident deploy --passwords on` offers them".to_owned(),
         |url| format!("offered, always with a one-time code. When somebody sets one, the first five digits of its hash go to {url}, never the password"),
     )
 }
@@ -799,7 +799,32 @@ fn plan(
     lines.join("\n")
 }
 
+/// The commit of the release that this command is of, or `None` in a clone.
+pub(crate) fn released(machine: &mut impl Machine) -> Result<Option<String>, String> {
+    let wrong = |what: &str| {
+        format!(
+            "The file COMMIT beside this command {what}. Unpack the release again. Nothing was changed."
+        )
+    };
+    let held = machine.shipped();
+    let held = held.map_err(|e| wrong(&format!("cannot be read: {e}")))?;
+    let Some(text) = held else { return Ok(None) };
+    let commit = text.trim();
+    if commit.len() != 40 || !commit.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+        return Err(wrong("does not hold a commit of 40 hex digits"));
+    }
+    Ok(Some(commit.to_owned()))
+}
+
+fn commit(machine: &mut impl Machine) -> Result<Option<String>, String> {
+    Ok(released(machine)?.or_else(|| machine.commit()))
+}
+
 fn build(machine: &mut impl Machine) -> Result<(), String> {
+    // a release holds its Workers built
+    if released(machine)?.is_some() {
+        return Ok(());
+    }
     let built = machine
         .build()
         .map_err(|e| format!("just does not start: {e}. Nothing at Cloudflare was changed."))?;
@@ -879,6 +904,7 @@ pub(crate) fn deploy(
     target: &str,
     asked: &Asked,
 ) -> Result<(), String> {
+    let commit = commit(machine)?;
     let bare = &format!("{target}/ident-bare.json");
     let found = if asked.dry_run {
         Found::default()
@@ -897,7 +923,6 @@ pub(crate) fn deploy(
     let place = place(machine, asked, &found, &host)?;
     let sealed = place.is_some() || all.contains_key(Variable::ExportTo.name());
     let backs = sealed && found.bucket != Storage::Off;
-    let commit = machine.commit();
     machine.say(&plan(
         asked,
         &found,
@@ -952,7 +977,7 @@ pub(crate) fn deploy(
     let secrets = keks.map(|given| (given, MAIN));
     upload(machine, account, bare, MAIN, &main, secrets)?;
     if !link {
-        machine.say(&format!("\nDone: https://{host} is up to date. Its setup link was shown by an earlier run. Was it lost before anybody used it? Then: just deploy --new-link\n{offered}"));
+        machine.say(&format!("\nDone: https://{host} is up to date. Its setup link was shown by an earlier run. Was it lost before anybody used it? Then: ident deploy --new-link\n{offered}"));
         return Ok(());
     }
     let token = SetupToken::generate(&mut source());
@@ -971,7 +996,7 @@ Done. This is the setup link, shown this once:
     https://{host}/setup#{}
 
 Open it yourself, now: whoever uses it becomes the administrator.{useless} It works once, and until then it does not run out. After you give your names you have 15 minutes to make your passkey. A new address can take up to half an hour to answer where the DNS was asked for it before it was there, as this computer may have done: a phone on mobile data can be sooner.
-Lost before anybody used it? Then: just deploy --new-link
+Lost before anybody used it? Then: ident deploy --new-link
 Keep the secret line on paper, and a copy of the folder ~/ident-backup away from this computer: homelab/DEPLOY.md says why.
 {offered}", token.display()));
     Ok(())
