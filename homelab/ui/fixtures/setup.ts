@@ -15,6 +15,7 @@ export const fixtures = {
     rejected: {},
     cookieless: {},
     full: {},
+    spent: {},
     ended: {},
     unkept: {},
     replaced: { username: 'ada' },
@@ -37,5 +38,5 @@ export const fixtures = {
     inside: {},
     'password-only': {},
     unsupported: {},
-    failed: {},
+    failed: { reference: 'abcdefghijkl' },
 } satisfies Record<State, Fields>;

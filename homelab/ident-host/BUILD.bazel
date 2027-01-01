@@ -20,6 +20,18 @@ exports_files(
     visibility = ["//homelab/ident-worker:__pkg__"],
 )
 
+# what the host answers about applications, groups, the history, people and services, for the tests of homelab/ui
+exports_files(
+    [
+        "tests/applications.json",
+        "tests/groups.json",
+        "tests/history.json",
+        "tests/people.json",
+        "tests/services.json",
+    ],
+    visibility = ["//homelab/ui:__pkg__"],
+)
+
 # the tests of homelab/ui compare the pages with it
 filegroup(
     name = "sources",

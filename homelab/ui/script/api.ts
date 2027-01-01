@@ -1,4 +1,7 @@
-export type Refusal = { reason: 'rejected' | 'cookieless' | 'anonymous' | 'step-up' | 'forbidden' | 'taken' | 'last-admin' | 'last-method' | 'missing' | 'changed' | 'full' | 'gone' | 'malformed' | 'breached' | 'unavailable' | 'busy' | 'limited' | 'unreachable' | 'failed' | 'application' | 'too-large'; seconds: string; why?: Why };
+import { member } from './answer.ts';
+export { member, referred, refused, unclear } from './answer.ts';
+
+export type Refusal = { reason: 'rejected' | 'cookieless' | 'anonymous' | 'step-up' | 'forbidden' | 'taken' | 'last-admin' | 'last-method' | 'missing' | 'changed' | 'full' | 'spent' | 'gone' | 'malformed' | 'breached' | 'unavailable' | 'busy' | 'limited' | 'unreachable' | 'failed' | 'application' | 'group' | 'too-large'; seconds: string; why?: Why; reference?: string };
 
 export type Why = { member: string; reason: string; detail: string };
 
@@ -24,15 +27,19 @@ const REASONS = new Map<unknown, Refusal['reason']>([
     ['https://ident.rs/problem/unavailable', 'unavailable'],
     ['https://ident.rs/problem/limited', 'limited'],
     ['https://ident.rs/problem/application', 'application'],
+    ['https://ident.rs/problem/group', 'group'],
     ['https://ident.rs/problem/too-large', 'too-large'],
 ]);
-
-export const member = (json: unknown, name: string): unknown =>
-    typeof json === 'object' && json !== null && Object.hasOwn(json, name) ? (json as Record<string, unknown>)[name] : undefined;
 
 const whyOf = (json: unknown): { why?: Why } => {
     const [about, reason, detail] = ['member', 'reason', 'detail'].map((name) => member(json, name));
     return typeof reason === 'string' && typeof detail === 'string' ? { why: { member: typeof about === 'string' ? about : '', reason, detail } } : {};
+};
+
+/** The host writes the same one into its log. */
+const referenceOf = (answer: Response): { reference?: string } => {
+    const [reference] = /^[a-z]{12}$/.exec(answer.headers.get('Ident-Request') ?? '') ?? [];
+    return reference === undefined ? {} : { reference };
 };
 
 const parsed = (text: string): unknown => {
@@ -68,7 +75,9 @@ const asked = async (method: string, path: string, body?: unknown, account = '')
     const type = member(json, 'type');
     const reason = REASONS.get(type) ?? (answer.status === 503 && type === undefined ? 'unreachable' : 'failed');
     const seconds = /^\d{1,6}$/.exec(answer.headers.get('Retry-After') ?? '')?.[0] ?? '';
-    return { refusal: { reason: reason === 'limited' && seconds === '' ? 'busy' : reason, seconds, ...whyOf(json) } };
+    const why = whyOf(json);
+    if (reason === 'full' && why.why?.reason === 'log') return { refusal: { reason: 'spent', seconds, ...referenceOf(answer) } };
+    return { refusal: { reason: reason === 'limited' && seconds === '' ? 'busy' : reason, seconds, ...why, ...referenceOf(answer) } };
 };
 
 const early = new Map<string, Promise<Answer>>();
@@ -83,15 +92,7 @@ export const send = (...request: Parameters<typeof asked>): Promise<Answer> => {
     return ready ?? asked(...request);
 };
 
-/** Whether the host may have done what it did not say it did. */
-export const unclear = ({ reason }: Refusal): boolean => reason === 'unreachable' || reason === 'failed';
-
 export const post = async (path: string, body: unknown): Promise<Answer> => {
     const answer = await send('POST', path, body);
     return 'body' in answer && answer.body === null ? { refusal: { reason: 'failed', seconds: '' } } : answer;
 };
-
-export const refused = <S = never>({ reason, seconds }: Refusal, own: Partial<Record<Refusal['reason'], S>>): [S | 'busy' | 'limited' | 'unreachable' | 'failed', { seconds: string }] => [
-    own[reason] ?? (reason === 'unavailable' ? 'busy' : reason === 'busy' || reason === 'limited' || reason === 'unreachable' ? reason : 'failed'),
-    { seconds },
-];

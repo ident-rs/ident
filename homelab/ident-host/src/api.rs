@@ -1,5 +1,8 @@
 mod accounts;
 mod applications;
+mod groups;
+mod messages;
+mod reminders;
 mod services;
 
 use ident_accounts::{
@@ -13,14 +16,20 @@ use serde::{Deserialize, Serialize};
 
 use crate::client::given;
 
+pub(crate) use accounts::role;
 pub use accounts::{
-    Account, Audit, ChangeEmail, Changed, Happened, Invite, Invited, Link, OpenedAll, Passkey,
-    Session, Sessions, SetEnd, SetGroups, User, Users, Vouch,
+    Account, Audit, ChangeEmail, ChangeName, Changed, Happened, Invite, Invited, Link, Passkey,
+    Relink, Session, Sessions, SetEnd, SetGroups, SetRole, User, Users, Vouch,
 };
 pub use applications::{
     ApplicationForm, ApplicationRenewed, ApplicationSaved, ApplicationVersion, Why,
 };
 pub(crate) use applications::{ApplicationList, Applied};
+pub(crate) use groups::Gathered;
+pub use groups::{GroupForm, GroupWhy};
+pub use messages::{Message, MessageForm, MessageSent, Messages, Several, To};
+pub use reminders::{Named, Reminder};
+pub(crate) use services::groups_of;
 pub use services::{
     App, Device, Guide, LastBackup, LogoForm, Picture, PictureForm, Section, SectionText, Service,
     ServiceAdded, ServiceForm, ServiceWhole, Services, ServicesOrder, Texts, Tile, Untold,
@@ -230,6 +239,14 @@ impl Resume {
 #[derive(Serialize)]
 pub struct Resumed {
     pub(crate) location: String,
+}
+
+#[derive(Serialize)]
+pub struct Asking {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) client_name: Option<String>,
+    #[serde(skip_serializing_if = "core::ops::Not::not")]
+    pub(crate) passkey_only: bool,
 }
 
 /// Without `scope` it is a refusal.

@@ -1,0 +1,21 @@
+{
+  "main_module": "entry.mjs",
+  "bindings": [],
+  "compatibility_date": "2026-11-20",
+  "compatibility_flags": [],
+  "keep_bindings": [
+    "secret_text",
+    "secret_key"
+  ],
+  "observability": {
+    "enabled": true,
+    "redact_query_string": true,
+    "logs": {
+      "enabled": true,
+      "invocation_logs": false
+    },
+    "traces": {
+      "enabled": false
+    }
+  }
+}

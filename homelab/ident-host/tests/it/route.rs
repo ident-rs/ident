@@ -21,8 +21,10 @@ const PAGES: &[(Page, &str)] = &[
     (Page::Device, "/device"),
     (Page::Account, "/account"),
     (Page::Admin, "/admin"),
+    (Page::Groups, "/groups"),
     (Page::Services, "/services"),
     (Page::Applications, "/applications"),
+    (Page::History, "/history"),
     (Page::Health, "/health"),
     (Page::Backup, "/health/backup"),
 ];
@@ -38,6 +40,7 @@ const ALLOW: &[(&str, &str)] = &[
     ("/api/v1/login/passkey/start", "POST"),
     ("/api/v1/login/passkey", "POST"),
     ("/api/v1/login/pair", "POST"),
+    ("/api/v1/login/application", "POST"),
     ("/api/v1/step-up/passkey", "POST"),
     ("/api/v1/step-up/pair", "POST"),
     ("/api/v1/logout", "POST"),
@@ -59,13 +62,16 @@ const ALLOW: &[(&str, &str)] = &[
     ("/api/v1/admin/users/x7/disable", "POST"),
     ("/api/v1/admin/users/x7/enable", "POST"),
     ("/api/v1/admin/users/x7/open", "POST"),
-    ("/api/v1/admin/users/open", "POST"),
+    ("/api/v1/admin/history", "GET"),
+    ("/api/v1/admin/export", "POST"),
     ("/api/v1/admin/users/x7/groups", "PUT"),
     ("/api/v1/admin/users/x7/email", "PUT"),
     ("/api/v1/admin/users/x7/vouch", "POST"),
     ("/api/v1/admin/users/x7/end", "PUT"),
+    ("/api/v1/admin/users/x7/role", "PUT"),
     ("/api/v1/admin/users/x7/link", "POST"),
     ("/api/v1/admin/users/x7/sessions", "GET, DELETE"),
+    ("/api/v1/admin/users/x7/sessions/x7", "DELETE"),
     ("/api/v1/admin/users/x7/audit", "GET"),
     ("/api/v1/device/verify", "POST"),
     ("/api/v1/device/approve", "POST"),
@@ -79,8 +85,10 @@ const ALLOW: &[(&str, &str)] = &[
     ("/device", "GET"),
     ("/account", "GET"),
     ("/admin", "GET"),
+    ("/groups", "GET"),
     ("/services", "GET"),
     ("/applications", "GET"),
+    ("/history", "GET"),
     ("/health", "GET"),
     ("/health/backup", "GET"),
     ("/login/resume", "POST"),
@@ -300,7 +308,7 @@ fn nothing_but_the_table_resolves() -> Check {
 
 #[test]
 fn a_known_path_under_another_method_is_405_with_its_methods() -> Check {
-    assert_eq!(ALLOW.len(), 41 + PAGES.len() + 1);
+    assert_eq!(ALLOW.len(), 45 + PAGES.len() + 1);
     for &(path, allow) in ALLOW {
         let named: Vec<&str> = allow.split(", ").collect();
         for verb in VERBS {

@@ -481,7 +481,7 @@ impl Row {
                 put_event(out, &r.event);
                 out.opt(r.actor.as_ref(), Out::account);
                 out.opt(r.session.as_ref(), Out::session);
-                out.opt(r.client.as_ref(), |o, c| o.str(c.as_str()));
+                out.opt(r.client.as_ref(), |o, client| o.str(client.as_str()));
             }
             Self::Passkey(r) => out.0.extend(r.encode().unwrap_or_default()),
             Self::Email(a) | Self::Founded(a) => out.account(a),

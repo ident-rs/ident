@@ -5,7 +5,7 @@ if (typeof rust.__wbg_reset_state !== "function") {
   throw new Error("index.js has no __wbg_reset_state: wasm-bindgen ran without --experimental-reset-state-function");
 }
 
-const PANIC = new Error("rust panic");
+export const PANIC = new Error("rust panic");
 const trap = (e) => e instanceof WebAssembly.RuntimeError || (e instanceof RangeError && e.message.startsWith("Maximum call stack size exceeded"));
 const waiting = new Map();
 let era = 0;
@@ -24,13 +24,18 @@ globalThis.identPanic = (message) => {
   console.error(`panic: ${message}`);
   abort(era);
 };
+// An error that JavaScript threw into a task of the module leaves it as unfit as a trap, and nobody else answers for it.
 addEventListener("error", (event) => {
   console.error(`error: ${event.error}`);
-  if (trap(event.error)) poison(era);
+  poison(era);
 });
 rust.initSync({ module: wasm });
 
-export const guard = async (call, panicked = () => new Response("panic", { status: 500 })) => {
+const plain = (e) => {
+  if (e !== PANIC) throw e;
+  return new Response("panic", { status: 500 });
+};
+export const guard = async (call, failed = plain) => {
   const seen = era;
   let fail;
   const gone = new Promise((_, no) => (fail = no));
@@ -38,16 +43,16 @@ export const guard = async (call, panicked = () => new Response("panic", { statu
   try {
     return await Promise.race([call(), gone]);
   } catch (e) {
-    if (e !== PANIC && !trap(e)) throw e;
+    if (e !== PANIC && !trap(e)) return failed(e);
     poison(seen);
-    return panicked(PANIC);
+    return failed(PANIC);
   } finally {
     waiting.delete(fail);
   }
 };
 
-export const fail = (panic) => {
-  throw panic;
+export const fail = (e) => {
+  throw e;
 };
 
 export const durable = (kind, answer) =>

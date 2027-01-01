@@ -1,5 +1,8 @@
+import { all } from './say.ts';
+
 export type Piece = { kind: 'text' | 'strong' | 'code' | 'a'; text: string };
 export type Block = { kind: 'h2' | 'p' | 'ul' | 'ol'; start: number; items: Piece[][] } | { kind: 'img'; id: string; says: string };
+export type Heading = 'h2' | 'h3' | 'h4';
 export type Picture = { at: string; width: number; height: number };
 
 // a picture by the id that the host knows it by; one from elsewhere stays text
@@ -26,7 +29,7 @@ const addressOf = (written: string): string => {
     return username === '' && password === '' ? address : '';
 };
 
-const piecesOf = (line: string): Piece[] => {
+export const piecesOf = (line: string): Piece[] => {
     const pieces: Piece[] = [];
     let at = 0;
     for (const found of line.matchAll(MARKS)) {
@@ -80,6 +83,11 @@ const pieces = (line: Piece[]): (string | HTMLElement)[] =>
         if (kind === 'a') made.setAttribute('href', text);
         return made;
     });
+/** An address in it stays text, since a line may stand in a link or be covered by one. */
+export const lineOf = (text: string): (string | HTMLElement)[] => pieces(piecesOf(text).map((one) => (one.kind === 'a' ? { kind: 'text', text: one.text } : one)));
+export const described = (within: ParentNode, description: string): void => {
+    for (const slot of all('[data-field="description"]', within)) slot.replaceChildren(...lineOf(description));
+};
 const picture = (says: string, shown: Picture | undefined): HTMLElement => {
     const block = document.createElement(shown === undefined ? 'p' : 'button');
     block.className = shown === undefined ? 'note' : 'picture';
@@ -96,7 +104,7 @@ const picture = (says: string, shown: Picture | undefined): HTMLElement => {
     return block;
 };
 /** Its text is only ever text, never markup, and only those of its pictures show that are in `pictures`. */
-export const prose = (text: string, pictures: Readonly<Record<string, Picture>>, heading: 'h2' | 'h3' = 'h2'): HTMLElement[] =>
+export const prose = (text: string, pictures: Readonly<Record<string, Picture>>, heading: Heading = 'h2'): HTMLElement[] =>
     blocksOf(text).map((of) => {
         if (of.kind === 'img') return picture(of.says, pictures[of.id]);
         const { kind, start, items } = of;

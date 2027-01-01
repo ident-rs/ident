@@ -3,10 +3,10 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Debug;
 
 use ident_accounts::{
-    AccountId, AuditCursor, BreachReply, Commit, Core, CredentialLabel, Delivery, Due, EnrolToken,
-    Followup, Founder, FullName, Group, Groups, Identifier, Key, LinkToken, Looked, MAX_SESSIONS,
-    MailTemplate, Older, PairForm, PasswordChoice, Record, Refusal, Relying, Role, RosterPage,
-    SessionId, SessionToken, SetupToken, Step, Username,
+    AccountId, AuditCursor, BreachReply, Commit, Core, CredentialLabel, Delivery, Domain, Due,
+    EnrolToken, Followup, Founder, FullName, Group, Groups, Identifier, Key, LinkToken, Looked,
+    MAX_SESSIONS, MailTemplate, Older, PairForm, PasswordChoice, Record, Refusal, Relying, Role,
+    RosterPage, SessionId, SessionToken, SetupToken, Step, Username,
 };
 use ident_base::{Conflict, Effect, Receipt, Rows as Loaded, Slot, Store as _, UnixTime};
 use ident_factor::{OtpCode, RecoveryCode};
@@ -18,7 +18,7 @@ use crate::world;
 use world::authenticator::{CREDENTIAL, assertion, registration};
 use world::office::{
     ADA, BOSS, DEPUTY, END, NOBODY, Office, Person, Rows, acct, address, email_key, email_row,
-    invitee, loose_row, roster_row, unfounded, username_key, username_row,
+    invitee, loose_row, roster_row, unfounded, username_key, username_row, with_setup,
 };
 use world::{
     Any, CODE, Check, NOW, OPENED, PASSWORD, TAG, at, attempts_row, digest, golden, ok, phc,
@@ -145,7 +145,8 @@ impl Stage {
 
     fn invited(&mut self) -> Check {
         let grace = invitee("grace", "grace", Role::Member)?;
-        let step = (self.o.w.core).invite(&self.o.boss, grace, Delivery::Copy, at(NOW));
+        let account = acct(NOBODY)?;
+        let step = (self.o.w.core).invite(&self.o.boss, &account, grace, Delivery::Copy, at(NOW));
         let invited = self.play(step)?;
         self.keep(invited.link())
     }
@@ -208,6 +209,14 @@ impl Stage {
     fn unfounded(&mut self) -> Check {
         let (w, token) = unfounded()?;
         (self.o.w, self.setup) = (w, Some(token));
+        Ok(())
+    }
+
+    fn relinked(&mut self) -> Check {
+        self.by_setup()?;
+        let token = SetupToken::generate(&mut seeded(31));
+        self.o.w.core = with_setup(&token)?;
+        self.setup = Some(token);
         Ok(())
     }
 
@@ -349,7 +358,7 @@ impl Stage {
     }
 
     fn ending(&mut self) -> Check {
-        let step = (self.o.w.core).set_end(&self.o.boss, &acct(ADA)?, Some(at(END)), at(NOW));
+        let step = (self.o.w.core).set_end(&self.o.boss, &acct(ADA)?, None, Some(at(END)), at(NOW));
         self.play(step)?;
         self.due = Some(self.play(Core::due(at(END)))?);
         Ok(())
@@ -441,6 +450,7 @@ const CASES: &[Case] = cases! {
     step_up_passkey "after failed attempts" 2 "Ok" Stage::tried => |s| begin(s.o.w.core.step_up_passkey(&s.o.ada, s.answer(ADA)?, &s.o.w.browser, at(NOW)));
     step_up_passkey "another's session" 1 "Err(Rejected)" Stage::challenged => |s| begin(s.o.w.core.step_up_passkey(&s.o.boss, s.answer(ADA)?, &s.o.w.browser, at(NOW)));
     setup "first" 2 "Ok" Stage::unfounded => |s| begin(s.setup()?);
+    setup "over a founder who never finished" 3 "Ok" Stage::relinked => |s| begin(s.setup()?);
     redeem "admin link" 1 "Ok" Stage::admin_link => |s| begin(s.o.w.core.redeem(s.link.as_ref().ok_or("no link")?, &s.o.w.browser, at(NOW)));
     enrol_open "fresh" 1 "Ok" nothing => |s| begin(s.o.w.core.enrol_open(&s.o.ada, &s.o.w.browser, at(NOW)));
     device_link "fresh" 1 "Ok" nothing => |s| begin(s.o.w.core.device_link(&s.o.ada, at(NOW)));
@@ -474,38 +484,40 @@ const CASES: &[Case] = cases! {
     recover_by_email "a member" 3 "Accepted" nothing => |s| begin(s.o.w.core.recover_by_email(&address("ada")?, at(NOW)));
     recover_by_email "an admin" 0 "Accepted" nothing => |s| begin(s.o.w.core.recover_by_email(&address("boss")?, at(NOW)));
     operator_link "an admin" 1 "Ok" nothing => |s| begin(s.o.w.core.operator_link(&acct(DEPUTY)?, at(NOW)));
-    invite "copied" 4 "Ok" nothing => |s| begin(s.o.w.core.invite(&s.o.boss, invitee("grace", "grace", Role::Member)?, Delivery::Copy, at(NOW)));
-    invite "mailed" 5 "Ok" nothing => |s| begin(s.o.w.core.invite(&s.o.boss, invitee("grace", "grace", Role::Member)?, Delivery::Mail, at(NOW)));
-    invite "with an end" 5 "Ok" nothing => |s| begin(s.o.w.core.invite(&s.o.boss, invitee("grace", "grace", Role::Member)?.until(at(END)).ok_or("an admin")?, Delivery::Copy, at(NOW)));
-    invite "a name that is taken" 2 "Err(Taken)" nothing => |s| begin(s.o.w.core.invite(&s.o.boss, invitee("ada", "grace", Role::Member)?, Delivery::Copy, at(NOW)));
-    invite "beside a full page" 4 "Ok" Stage::paged => |s| begin(s.o.w.core.invite(&s.o.boss, invitee("grace", "grace", Role::Member)?, Delivery::Copy, at(NOW)));
-    admin_link "a member" 2 "Ok" nothing => |s| begin(s.o.w.core.admin_link(&s.o.boss, &acct(ADA)?, at(NOW)));
-    disable "a member" 3 "Ok" nothing => |s| begin(s.o.w.core.disable(&s.o.boss, &acct(ADA)?, at(NOW)));
-    disable "an admin beside two" 5 "Ok" |s| s.o.w.person(ADA, &Person::new("ada", 1)) => |s| begin(s.o.w.core.disable(&s.o.boss, &acct(DEPUTY)?, at(NOW)));
-    disable "oneself" 5 "Ok" nothing => |s| begin(s.o.w.core.disable(&s.o.boss, &acct(BOSS)?, at(NOW)));
-    enable "disabled" 2 "Ok" Stage::disabled => |s| begin(s.o.w.core.enable(&s.o.boss, &acct(ADA)?, at(NOW)));
-    open "held" 2 "Ok" Stage::held => |s| begin(s.o.w.core.open(&s.o.boss, &acct(ADA)?, at(NOW)));
-    open_all "a page" 1 "Ok" Stage::held => |s| begin(s.o.w.core.open_all(&s.o.boss, RosterPage::first(), at(NOW)));
-    delete "a member" 5 "Ok" Stage::keyed_twice => |s| begin(s.o.w.core.delete(&s.o.boss, &acct(ADA)?, at(NOW)));
-    delete "an admin" 5 "Ok" nothing => |s| begin(s.o.w.core.delete(&s.o.boss, &acct(DEPUTY)?, at(NOW)));
-    delete "a member on the second page" 4 "Ok" Stage::paged => |s| begin(s.o.w.core.delete(&s.o.boss, &acct(ADA)?, at(NOW)));
-    delete "an invite cut short" 4 "Ok" Stage::cut_short => |s| begin(s.o.w.core.delete(&s.o.boss, &acct(NOBODY)?, at(NOW)));
-    set_groups "a member" 2 "Ok" nothing => |s| begin(s.o.w.core.set_groups(&s.o.boss, &acct(ADA)?, Groups::new(Vec::new())?, Groups::new(vec![Group::parse("staff")?])?, at(NOW)));
-    set_groups "one group fewer" 3 "Ok" |s| s.o.w.person(ADA, &Person { groups: &["staff"], ..Person::new("ada", 0) }) => |s| begin(s.o.w.core.set_groups(&s.o.boss, &acct(ADA)?, Groups::new(vec![Group::parse("staff")?])?, Groups::new(Vec::new())?, at(NOW)));
-    change_email "free" 7 "Ok" nothing => |s| begin(s.o.w.core.change_email(&s.o.boss, &acct(ADA)?, address("lovelace")?, true, at(NOW)));
-    change_email "taken" 3 "Err(Taken)" nothing => |s| begin(s.o.w.core.change_email(&s.o.boss, &acct(ADA)?, address("deputy")?, true, at(NOW)));
-    user_sessions_end "a member" 3 "Ok" nothing => |s| begin(s.o.w.core.user_sessions_end(&s.o.boss, &acct(ADA)?, at(NOW)));
-    set_end "a member" 3 "Ok" nothing => |s| begin(s.o.w.core.set_end(&s.o.boss, &acct(ADA)?, Some(at(END)), at(NOW)));
-    set_end "that is past" 4 "Ok" nothing => |s| begin(s.o.w.core.set_end(&s.o.boss, &acct(ADA)?, Some(at(OPENED)), at(NOW)));
-    set_end "taken away" 2 "Ok" Stage::ending => |s| begin(s.o.w.core.set_end(&s.o.boss, &acct(ADA)?, None, at(NOW)));
+    invite "copied" 3 "Ok" nothing => |s| begin(s.o.w.core.invite(&s.o.boss, &acct(NOBODY)?, invitee("grace", "grace", Role::Member)?, Delivery::Copy, at(NOW)));
+    invite "mailed" 4 "Ok" nothing => |s| begin(s.o.w.core.invite(&s.o.boss, &acct(NOBODY)?, invitee("grace", "grace", Role::Member)?, Delivery::Mail, at(NOW)));
+    invite "with an end" 4 "Ok" nothing => |s| begin(s.o.w.core.invite(&s.o.boss, &acct(NOBODY)?, invitee("grace", "grace", Role::Member)?.until(at(END)).ok_or("an admin")?, Delivery::Copy, at(NOW)));
+    invite "a name that is taken" 1 "Err(Taken)" nothing => |s| begin(s.o.w.core.invite(&s.o.boss, &acct(NOBODY)?, invitee("ada", "grace", Role::Member)?, Delivery::Copy, at(NOW)));
+    invite "beside a full page" 3 "Ok" Stage::paged => |s| begin(s.o.w.core.invite(&s.o.boss, &acct(NOBODY)?, invitee("grace", "grace", Role::Member)?, Delivery::Copy, at(NOW)));
+    admin_link "a member" 1 "Ok" nothing => |s| begin(s.o.w.core.admin_link(&s.o.boss, &acct(ADA)?, at(NOW)));
+    disable "a member" 2 "Ok" nothing => |s| begin(s.o.w.core.disable(&s.o.boss, &acct(ADA)?, at(NOW)));
+    disable "an admin beside two" 4 "Ok" |s| s.o.w.person(ADA, &Person::new("ada", 1)) => |s| begin(s.o.w.core.disable(&s.o.boss, &acct(DEPUTY)?, at(NOW)));
+    disable "oneself" 4 "Ok" nothing => |s| begin(s.o.w.core.disable(&s.o.boss, &acct(BOSS)?, at(NOW)));
+    enable "disabled" 1 "Ok" Stage::disabled => |s| begin(s.o.w.core.enable(&s.o.boss, &acct(ADA)?, at(NOW)));
+    open "held" 1 "Ok" Stage::held => |s| begin(s.o.w.core.open(&s.o.boss, &acct(ADA)?, at(NOW)));
+    delete "a member" 4 "Ok" Stage::keyed_twice => |s| begin(s.o.w.core.delete(&s.o.boss, &acct(ADA)?, at(NOW)));
+    delete "an admin" 4 "Ok" nothing => |s| begin(s.o.w.core.delete(&s.o.boss, &acct(DEPUTY)?, at(NOW)));
+    delete "a member on the second page" 3 "Ok" Stage::paged => |s| begin(s.o.w.core.delete(&s.o.boss, &acct(ADA)?, at(NOW)));
+    delete "an invite cut short" 3 "Ok" Stage::cut_short => |s| begin(s.o.w.core.delete(&s.o.boss, &acct(NOBODY)?, at(NOW)));
+    set_groups "a member" 1 "Ok" nothing => |s| begin(s.o.w.core.set_groups(&s.o.boss, &acct(ADA)?, Groups::new(Vec::new())?, Groups::new(vec![Group::parse("staff")?])?, at(NOW)));
+    set_groups "one group fewer" 2 "Ok" |s| s.o.w.person(ADA, &Person { groups: &["staff"], ..Person::new("ada", 0) }) => |s| begin(s.o.w.core.set_groups(&s.o.boss, &acct(ADA)?, Groups::new(vec![Group::parse("staff")?])?, Groups::new(Vec::new())?, at(NOW)));
+    change_email "free" 6 "Ok" nothing => |s| begin(s.o.w.core.change_email(&s.o.boss, &acct(ADA)?, address("ada")?, address("lovelace")?, true, at(NOW)));
+    change_email "taken" 2 "Err(Taken)" nothing => |s| begin(s.o.w.core.change_email(&s.o.boss, &acct(ADA)?, address("ada")?, address("deputy")?, true, at(NOW)));
+    user_sessions_end "a member" 2 "Ok" nothing => |s| begin(s.o.w.core.user_sessions_end(&s.o.boss, &acct(ADA)?, at(NOW)));
+    set_end "a member" 2 "Ok" nothing => |s| begin(s.o.w.core.set_end(&s.o.boss, &acct(ADA)?, None, Some(at(END)), at(NOW)));
+    set_end "that is past" 3 "Ok" nothing => |s| begin(s.o.w.core.set_end(&s.o.boss, &acct(ADA)?, None, Some(at(OPENED)), at(NOW)));
+    set_end "taken away" 1 "Ok" Stage::ending => |s| begin(s.o.w.core.set_end(&s.o.boss, &acct(ADA)?, Some(at(END)), None, at(NOW)));
     due "a member" 0 "Ok" Stage::ending => |_s| begin(Core::due(at(END)));
     look_at "one whose end has come" 1 "Ok" Stage::ending => |_s| begin(Core::look_at(&acct(ADA)?, at(END + 300)));
     look_at "one whose end has just come" 1 "Ok" Stage::ending => |_s| begin(Core::look_at(&acct(ADA)?, at(END + 299)));
     look_at "one whose end is near" 1 "Ok" Stage::ending => |_s| begin(Core::look_at(&acct(ADA)?, at(NOW)));
     look_at "one whose end is far" 1 "Ok" Stage::ending => |_s| begin(Core::look_at(&acct(ADA)?, at(END - ident_accounts::LAST_DAY_NOTICE_SECS - 1)));
     settle_due "a member" 1 "Ok" Stage::ending => |s| s.settle();
-    change_name "a member" 2 "Ok" nothing => |s| begin(s.o.w.core.change_name(&s.o.boss, &acct(ADA)?, FullName::parse("Ada L")?, at(NOW)));
-    vouch "a member" 2 "Ok" |s| s.o.w.person(ADA, &Person { proof: 1, ..Person::new("ada", 0) }) => |s| begin(s.o.w.core.vouch(&s.o.boss, &acct(ADA)?, address("ada")?, at(NOW)));
+    set_role "of a member" 2 "Ok" nothing => |s| begin(s.o.w.core.set_role(&s.o.boss, &acct(ADA)?, Role::Member, Role::Admin, at(NOW)));
+    set_role "of an admin beside two" 3 "Ok" |s| s.o.w.person(ADA, &Person::new("ada", 1)) => |s| begin(s.o.w.core.set_role(&s.o.boss, &acct(DEPUTY)?, Role::Admin, Role::Member, at(NOW)));
+    set_role "of oneself" 3 "Ok" nothing => |s| begin(s.o.w.core.set_role(&s.o.boss, &acct(BOSS)?, Role::Admin, Role::Member, at(NOW)));
+    change_name "a member" 1 "Ok" nothing => |s| begin(s.o.w.core.change_name(&s.o.boss, &acct(ADA)?, FullName::parse("ada")?, FullName::parse("Ada L")?, at(NOW)));
+    vouch "a member" 1 "Ok" |s| s.o.w.person(ADA, &Person { proof: 1, ..Person::new("ada", 0) }) => |s| begin(s.o.w.core.vouch(&s.o.boss, &acct(ADA)?, address("ada")?, at(NOW)));
     users "a page" 0 "Ok" nothing => |s| begin(s.o.w.core.users(&s.o.boss, RosterPage::first(), at(NOW)));
     roster "a page" 0 "Ok" nothing => |_s| begin(Core::roster(RosterPage::first(), at(NOW)));
     user "a member" 0 "Ok" nothing => |s| begin(s.o.w.core.user(&s.o.boss, &acct(ADA)?, at(NOW)));
@@ -633,21 +645,30 @@ fn guards_what_it_reads(&(op, _, commits, _, prepare, call): &Case) -> Any<BTree
             led.remove(*guard.key());
         }
     }
-    Ok(led
-        .iter()
-        .map(|key| format!("{op} {}", kind(key)))
-        .collect())
+    let boss = Domain::Account(acct(BOSS)?);
+    let named = |key: &Key| {
+        if key.domain() == boss {
+            return format!("{op} who acts");
+        }
+        format!("{op} {}", kind(key))
+    };
+    Ok(led.iter().map(named).collect())
 }
 
 /// The rows that an effect does not guard. One is added only if the operation does nothing wrong
 /// when that row changes under it.
-const LEADS: [&str; 17] = [
+const LEADS: [&str; 31] = [
+    "admin_link who acts",
     "change_email Email",
     "change_email Identity",
-    "delete Identity",
+    "change_email who acts",
+    "change_name who acts",
     "delete Roster",
+    "delete who acts",
     "disable Identity",
     "disable Roster",
+    "disable who acts",
+    "enable who acts",
     "enrol_passkey_start Codes",
     "enrol_passkey_start Enrolment",
     "enrol_passkey_start Identity",
@@ -655,10 +676,19 @@ const LEADS: [&str; 17] = [
     "enrol_passkey_start Session",
     "enrol_passkey_start Sessions",
     "invite Roster",
+    "invite who acts",
     "login_pair Username",
+    "open who acts",
     "recover_by_email Email",
     "recover_with_code Username",
+    "set_end who acts",
+    "set_groups who acts",
+    "set_role Identity",
+    "set_role Roster",
+    "set_role who acts",
     "step_up_pair Username",
+    "user_sessions_end who acts",
+    "vouch who acts",
 ];
 
 #[test]
@@ -788,7 +818,7 @@ fn judge(before: &Rows, after: &Rows, sent: &[Followup]) -> Any<BTreeSet<&'stati
                 Some(2) => ledger.made(BY_CODE, Some(account), 1),
                 _ => {}
             },
-            Key::Founded if old.is_none() => ledger.paid(FOUNDED, None, 1),
+            Key::Founded => ledger.paid(FOUNDED, None, 1),
             Key::PasskeysOf(account) => {
                 for id in listed(Some(row))?.difference(&listed(old)?) {
                     let id = CredentialId::from_bytes(id)?;
@@ -928,7 +958,7 @@ fn tells(&(op, way, commits, _, prepare, call): &Case) -> Any<BTreeSet<String>> 
     Ok(named.map(|lost| format!("{op} {way}: {lost}")).collect())
 }
 
-const TELLS: [&str; 25] = [
+const TELLS: [&str; 26] = [
     "change_email free: all",
     "delete a member on the second page: all",
     "delete a member: all",
@@ -953,6 +983,7 @@ const TELLS: [&str; 25] = [
     "sessions_end live: all",
     "set_end that is past: all",
     "set_groups one group fewer: groups",
+    "set_role of a member: all",
     "user_sessions_end a member: all",
 ];
 

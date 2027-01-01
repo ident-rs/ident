@@ -1,5 +1,6 @@
 import { send } from './api.ts';
-import { proving, ways } from './confirm.ts';
+import { neverKept } from './kept.ts';
+import { proving, ways } from './proving.ts';
 import { described } from './decision.ts';
 import { asserted } from './proof.ts';
 import { called } from './resume.ts';
@@ -9,7 +10,7 @@ import type { Question, Shown, State } from './user-code.ts';
 
 const SILENT: readonly State[] = ['ready', 'question', 'prove'];
 const GOING: readonly State[] = ['sending', 'waiting', 'checking'];
-const CALM: readonly State[] = [...GOING, 'loading', 'allowed', 'denied'];
+const CALM: readonly State[] = [...GOING, 'passkey', 'loading', 'allowed', 'denied'];
 const ENDED: readonly State[] = ['allowed', 'denied'];
 const code = byId('code') as HTMLInputElement;
 let last = '';
@@ -22,7 +23,7 @@ const ask = (question: Question, username: string): void => {
     byId('resource').hidden = question.resource === '';
 };
 
-export const show = (state: State, { me, question, proving, fields }: Shown): void => {
+export const show = (state: State, { me, question, proving, passkey, fields }: Shown): void => {
     const view = ENDED.includes(state) || me === null ? 'none' : proving ? 'proof' : question !== null ? 'question' : 'code';
     if (question !== null) {
         ask(question, me?.username ?? '');
@@ -30,7 +31,7 @@ export const show = (state: State, { me, question, proving, fields }: Shown): vo
     }
     for (const part of all('[data-view]')) part.hidden = part.dataset['view'] !== view;
     byId('not-you').hidden = state !== 'allowed';
-    ways(me);
+    ways(me, passkey);
     if (!GOING.includes(state) && state !== 'check') emptied();
     for (const button of all('main button')) button.setAttribute('aria-disabled', String(GOING.includes(state)));
     code.ariaInvalid = String(state === 'mistyped');
@@ -52,5 +53,4 @@ byId('deny').addEventListener('click', () => void presses.answer(false));
 byId('allow').addEventListener('click', () => void presses.answer(true));
 proving(presses);
 void presses.load();
-// a page that the browser kept may be of somebody else by now
-addEventListener('pageshow', (event) => event.persisted && location.reload());
+neverKept();

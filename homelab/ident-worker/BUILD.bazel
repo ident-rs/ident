@@ -19,7 +19,14 @@ ident_crate(
     bins = {
         "ident": "src/bin/ident.rs",
     },
-    test_data = ["//homelab/ui:pages/account.html"],
+    test_data = [
+        "//homelab:APPLICATIONS.md",
+        "//homelab:DEPLOY.md",
+        "//homelab:RECOVERY.md",
+        "//homelab/ui:pages/account.html",
+        "//homelab/ui:pages/setup.html",
+        "//homelab/ui:parts/reminders.html",
+    ],
     deps = DEPS,
 )
 

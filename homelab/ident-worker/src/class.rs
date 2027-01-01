@@ -69,7 +69,13 @@ impl Held for Provider {
             | ProviderKey::Untold
             | ProviderKey::Restore
             | ProviderKey::Command(_)
-            | ProviderKey::Turned => true,
+            | ProviderKey::Message(_)
+            | ProviderKey::Groups
+            | ProviderKey::Regroup
+            | ProviderKey::Hidden
+            | ProviderKey::Turned
+            | ProviderKey::Log(_)
+            | ProviderKey::LogHead => true,
             _ => false,
         }
     }
@@ -194,7 +200,13 @@ mod tests {
             ProviderKey::Untold,
             ProviderKey::Restore,
             ProviderKey::Command([7; 16]),
+            ProviderKey::Message(3),
+            ProviderKey::Groups,
+            ProviderKey::Regroup,
+            ProviderKey::Hidden,
             ProviderKey::Turned,
+            ProviderKey::Log(7),
+            ProviderKey::LogHead,
         ];
         for key in [client, entry, ProviderKey::Listed].into_iter().chain(own) {
             let own = Own::<Provider>::decode(&key.encode());

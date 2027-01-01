@@ -249,6 +249,21 @@ fn an_issuer_with_a_path_is_served_at_its_origin() -> Result<(), Refused> {
 }
 
 #[test]
+fn a_deployment_offers_passwords_once_it_names_a_range_service() -> Result<(), String> {
+    let url = "https://ranges.example.org/range/";
+    for (changes, want) in [
+        (&[][..], "passwords: false"),
+        (&[(Variable::BreachRangeUrl, Some(url))], "passwords: true"),
+    ] {
+        let pages = Bundle::read(b"[]", |_| None).map_err(|e| format!("{e:?}"))?;
+        let made = settings(&given(changes)).and_then(|read| read.deployment(pages, true));
+        let made = format!("{:?}", made.map_err(|e| format!("{e:?}"))?);
+        assert!(made.contains(want), "{want}");
+    }
+    Ok(())
+}
+
+#[test]
 fn a_refused_list_of_clients_makes_no_deployment() -> Result<(), String> {
     let made = |list| {
         let pages = Bundle::read(b"[]", |_| None).map_err(|e| format!("{e:?}"))?;

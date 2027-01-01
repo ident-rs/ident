@@ -2,7 +2,7 @@ use std::sync::{Arc, Mutex};
 
 use ident_base::{BrowserBinding, Effect, Entropy, Rows, Slot, UnixTime};
 use ident_webauthn_rp::{
-    CreationOptions, CredentialDescriptor, CredentialId, DisplayName, Registered,
+    CoseAlgorithm, CreationOptions, CredentialDescriptor, CredentialId, DisplayName, Registered,
     RegistrationCeremony, RegistrationOptions, RegistrationResponse, RelyingParty, Requirement,
     ResidentKey, Timeout, TrustDecision, TrustQuery, TrustSource, UserEntity, UserHandle, UserName,
 };
@@ -178,7 +178,9 @@ fn registered(
         Requirement::Required,
         ResidentKey::Required,
         Timeout::from_secs(PASSKEY_CEREMONY_SECS).ok()?,
-    );
+    )
+    .algorithm(CoseAlgorithm::Es256)
+    .algorithm(CoseAlgorithm::Rs256);
     let (creation, effect) = ceremony
         .rp
         .start_registration(

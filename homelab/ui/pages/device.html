@@ -20,7 +20,7 @@
 <p id="not-you" hidden>You did not start this? Open <a href="/account">your account</a> and press <strong>End all, here too</strong>.</p>
 {{scopes}}
 <template id="say-loading">Reading.</template>
-<template id="say-unread"><p>Your account could not be read. Check your connection, then load this page again.</p></template>
+<template id="say-unread"><p>Your account could not be read. Check your connection, then load this page again.</p><p data-reference>Reference: <strong data-field="reference"></strong></p></template>
 <template id="say-sending">Sending.</template>
 <template id="say-allowed">Done. Go back to your device.</template>
 <template id="say-denied">The device was not signed in.</template>
@@ -31,9 +31,11 @@
 <template id="say-lost"><p>No answer came. Look at your device. If it did not go on, answer again.</p></template>
 <template id="say-stranger"><p>This browser is not known here any more. <a href="/login?new">Sign in again</a>, then come back to <a href="/device">this page</a>.</p></template>
 <template id="say-signed-out"><p>You are not signed in here any more. <a href="/login?device">Sign in</a>, then type the code again.</p></template>
+<template id="say-passkey">This application takes a passkey only.</template>
+<template id="say-no-passkey"><p>This application takes a passkey only, and you have none yet. Add one under <a href="/account">Your account</a>, then come back to <a href="/device">this page</a> and type the code again.</p></template>
 <template id="say-unproven"><p>Not confirmed, so nothing was sent.</p></template>
 <template id="say-check"><p>Fill in the marked field.</p></template>
 <template id="say-busy"><p>The service is busy. Try again in a moment.</p></template>
 <template id="say-limited"><p>Too many tries. Wait <span data-field="seconds"></span> seconds.</p></template>
 <template id="say-unreachable"><p>No answer came. Check your connection, then try again.</p></template>
-<template id="say-failed"><p>Something went wrong here. Try again later, or tell the person who runs this service.</p></template>
+<template id="say-failed"><p>Something went wrong here. Try again later, or tell the person who runs this service.</p><p data-reference>Reference: <strong data-field="reference"></strong></p></template>

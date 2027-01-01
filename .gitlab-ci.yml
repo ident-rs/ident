@@ -26,8 +26,11 @@ build:
   needs: [gate]
   rules:
     - if: $CI_COMMIT_TAG
+    - if: $CI_PIPELINE_SOURCE == "push" # on main by hand, to try the files before a tag
+      when: manual
+      allow_failure: true
   script:
-    - grep -qxF "version = \"${CI_COMMIT_TAG#v}\"" Cargo.toml # a tag for another version than the crates have stops here
+    - '[ -z "$CI_COMMIT_TAG" ] || grep -qxF "version = \"${CI_COMMIT_TAG#v}\"" Cargo.toml' # a tag for another version than the crates have stops here
     - ./setup.sh
     - just release
   artifacts:
@@ -81,7 +84,7 @@ tools:
     - if: $CI_COMMIT_TAG
       when: never
     - if: $CI_PIPELINE_SOURCE == "push"
-      changes: [.ci/Containerfile, .mise/**/*, mise.lock, mise.toml, rust-toolchain.toml, setup.sh]
+      changes: [.ci/Containerfile, mise.lock, mise.toml, rust-toolchain.toml, setup.sh]
   variables:
     BUILDAH_ISOLATION: chroot
     STORAGE_DRIVER: vfs

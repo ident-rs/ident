@@ -89,7 +89,7 @@ pub trait SecretSource {
         &self,
         version: u32,
     ) -> impl Future<Output = Result<Option<Secret<32>>, SecretsError>>;
-    /// The key under `OPERATOR_INFO`.
+    /// The key under `OPERATOR_INFO`, or for the version `DEPLOY_KEY` the one that a deploy set.
     fn operator(
         &self,
         version: u32,

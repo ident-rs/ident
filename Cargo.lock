@@ -481,7 +481,7 @@ dependencies = [
 
 [[package]]
 name = "ident-accounts"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "aes-gcm",
  "ident-base",
@@ -497,7 +497,7 @@ dependencies = [
 
 [[package]]
 name = "ident-base"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "base64ct",
  "ident-expose",
@@ -513,7 +513,7 @@ dependencies = [
 
 [[package]]
 name = "ident-conformance"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "getrandom",
  "hkdf",
@@ -534,11 +534,11 @@ dependencies = [
 
 [[package]]
 name = "ident-expose"
-version = "0.1.1"
+version = "0.1.2"
 
 [[package]]
 name = "ident-factor"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "argon2",
  "hmac",
@@ -555,7 +555,7 @@ dependencies = [
 
 [[package]]
 name = "ident-host"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "aes-gcm",
  "base64ct",
@@ -585,7 +585,7 @@ dependencies = [
 
 [[package]]
 name = "ident-jose"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "ecdsa",
  "ed25519-dalek",
@@ -607,7 +607,7 @@ dependencies = [
 
 [[package]]
 name = "ident-oidc-provider"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "http",
  "ident-base",
@@ -622,7 +622,7 @@ dependencies = [
 
 [[package]]
 name = "ident-password-inprocess"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "argon2",
  "ident-base",
@@ -633,7 +633,7 @@ dependencies = [
 
 [[package]]
 name = "ident-store-memory"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "ident-base",
  "ident-testkit",
@@ -641,7 +641,7 @@ dependencies = [
 
 [[package]]
 name = "ident-testkit"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "ident-base",
  "ident-store-memory",
@@ -654,7 +654,7 @@ dependencies = [
 
 [[package]]
 name = "ident-webauthn-rp"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "const-oid",
  "der",
@@ -677,14 +677,14 @@ dependencies = [
 
 [[package]]
 name = "ident-wipe"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "ident-base",
 ]
 
 [[package]]
 name = "ident-worker"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "aes-gcm",
  "getrandom",

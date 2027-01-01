@@ -5,13 +5,14 @@ use ident_testkit::vectors::{Outcome, Vector, run};
 use ident_testkit::{seeded, unhex, vector};
 use serde::Deserialize;
 use sha2::{Digest as _, Sha256};
-use x_wing::DecapsulationKey;
 
 use super::{
-    AgeError, AgeIdentity, AgeRecipient, AgeSealer, BackupMac, backup_key, bech32, header,
+    AgeError, AgeIdentity, AgeRecipient, AgeSealer, BackupMac, IDENTITY, age_armor, age_unarmor,
+    backup_key, header, to_bech32,
 };
 
 const HYBRID: Vector = vector!("cctv-age/hybrid.json");
+const KEYGEN: Vector = vector!("age/keygen.json");
 
 fn hybrid(part: &str) -> String {
     HYBRID.string("hybrid", part)
@@ -22,9 +23,7 @@ fn array<const N: usize>(bytes: Vec<u8>) -> Result<[u8; N], String> {
 }
 
 fn identity() -> Result<AgeIdentity, String> {
-    let text = hybrid("identity").to_ascii_lowercase();
-    let bytes = bech32("age-secret-key-pq-", &text).ok_or("no identity")?;
-    array::<32>(bytes).map(|seed| AgeIdentity(DecapsulationKey::from(seed)))
+    AgeIdentity::parse(&hybrid("identity")).map_err(|e| e.to_string())
 }
 
 fn recipient() -> Result<AgeRecipient, String> {
@@ -52,6 +51,95 @@ fn payload(
     Ok(out)
 }
 
+fn bent(text: &str, at: usize) -> String {
+    let turned = |(n, c)| match (n == at, c) {
+        (true, '2') => '3',
+        (true, _) => '2',
+        (false, c) => c,
+    };
+    text.chars().enumerate().map(turned).collect()
+}
+
+#[test]
+fn identity_and_recipient_are_printed_as_age_prints_them() -> Result<(), String> {
+    for (vector, id) in [(HYBRID, "hybrid"), (KEYGEN, "keygen")] {
+        let line = vector.string(id, "identity");
+        let identity = AgeIdentity::parse(&line).map_err(|e| e.to_string())?;
+        assert_eq!(*identity.line(), line);
+        let recipient = identity.recipient().to_string();
+        assert_eq!(recipient, vector.string(id, "recipient"));
+    }
+    Ok(())
+}
+
+#[test]
+fn a_mistyped_identity_is_refused() {
+    let good = hybrid("identity");
+    let short = to_bech32(IDENTITY, &[7; 31]).to_ascii_uppercase();
+    let long = to_bech32(IDENTITY, &[7; 33]).to_ascii_uppercase();
+    let of_x25519 = to_bech32("age-secret-key-", &[7; 32]).to_ascii_uppercase();
+    let mut wrong = vec![
+        String::new(),
+        "AGE-SECRET-KEY-PQ-1".to_owned(),
+        good.to_ascii_lowercase(),
+        good.replacen("AGE", "age", 1),
+        format!("{good}\n"),
+        format!(" {good}"),
+        good.chars().take(good.len() - 1).collect(),
+        short,
+        long,
+        of_x25519,
+    ];
+    wrong.extend((0..good.len()).map(|at| bent(&good, at)));
+    for line in wrong {
+        let read = AgeIdentity::parse(&line).map(|_| ());
+        assert_eq!(read, Err(AgeError::Identity), "{line}");
+    }
+}
+
+#[derive(Deserialize)]
+struct Armor {
+    id: String,
+    armor: String,
+    file: Option<String>,
+}
+
+#[test]
+fn published_armor_is_read_or_refused_as_age_does() {
+    let tally = run(vector!("cctv-age/armor.json"), 36, |case: &Armor| {
+        let read = age_unarmor(&case.armor).map(|file| Sha256::digest(file).to_vec());
+        assert_eq!(read, case.file.as_deref().map(unhex), "{}", case.id);
+        Outcome::Checked
+    });
+    assert_eq!(tally.not_applicable(), 0);
+}
+
+#[test]
+fn armor_is_written_as_age_writes_it() -> Result<(), String> {
+    let published = vector!("cctv-age/armor.json");
+    for armor in [
+        published.string("armor_x25519", "armor"),
+        published.string("armor_full_last_line", "armor"),
+        published.string("armor_hybrid", "armor"),
+        published.string("armor_empty", "armor"),
+        KEYGEN.string("keygen", "armor"),
+    ] {
+        let file = age_unarmor(&armor).ok_or("refused")?;
+        assert_eq!(age_armor(&file), armor);
+    }
+    Ok(())
+}
+
+#[test]
+fn an_armored_file_of_the_age_program_is_opened_with_its_line() -> Result<(), String> {
+    let part = |name| KEYGEN.string("keygen", name);
+    let identity = AgeIdentity::parse(&part("identity")).map_err(|e| e.to_string())?;
+    let file = age_unarmor(&part("armor")).ok_or("refused")?;
+    let plain = identity.open(&file).ok_or("not opened")?;
+    assert_eq!(plain.as_slice(), part("plain").as_bytes());
+    Ok(())
+}
+
 #[test]
 fn a_recipient_is_read_as_age_writes_it() -> Result<(), String> {
     let read = recipient()?;
@@ -59,14 +147,6 @@ fn a_recipient_is_read_as_age_writes_it() -> Result<(), String> {
     let again = AgeRecipient::from_bytes(&read.as_bytes());
     assert_eq!(again.map(|to| to.0), Ok(read.0));
     let good = hybrid("recipient");
-    let bent = |at: usize| {
-        let turned = |(n, c)| match (n == at, c) {
-            (true, 'q') => 'p',
-            (true, _) => 'q',
-            (false, c) => c,
-        };
-        good.chars().enumerate().map(turned).collect::<String>()
-    };
     let cut: String = good.chars().take(good.len() - 1).collect();
     for wrong in [
         String::new(),
@@ -75,9 +155,9 @@ fn a_recipient_is_read_as_age_writes_it() -> Result<(), String> {
         format!("{good}\n"),
         good.replacen("age1pq1", "age1", 1),
         cut,
-        bent(7),
-        bent(900),
-        bent(good.len() - 1),
+        bent(&good, 7),
+        bent(&good, 900),
+        bent(&good, good.len() - 1),
     ] {
         let read = AgeRecipient::parse(&wrong).map(|_| ());
         assert_eq!(read, Err(AgeError::Recipient), "{wrong}");

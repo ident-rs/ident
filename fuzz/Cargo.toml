@@ -1,0 +1,32 @@
+[package]
+name = "ident-fuzz"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+libfuzzer-sys = "0.4"
+ident-base = { path = "../crates/ident-base" }
+ident-jose = { path = "../crates/ident-jose" }
+ident-webauthn-rp = { path = "../crates/ident-webauthn-rp" }
+serde_json = "1"
+
+[[bin]]
+name = "cbor"
+path = "fuzz_targets/cbor.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "jose"
+path = "fuzz_targets/jose.rs"
+test = false
+doc = false
+bench = false
+
+# apart from the workspace, since it needs a nightly compiler
+[workspace]

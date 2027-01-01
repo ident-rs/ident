@@ -4,6 +4,7 @@ use sha1::Sha1;
 use super::enrol::{Jar, opened};
 use super::hash::Mode;
 use super::{Rig, ok};
+use ident_accounts::{BROWSER_COOKIE, BrowserToken, LoggedIn, SESSION_COOKIE};
 
 pub(crate) const LOGIN: &str = "/api/v1/login/pair";
 pub(crate) const STEP_UP: &str = "/api/v1/step-up/pair";
@@ -107,6 +108,27 @@ pub(crate) fn enrolled_of(who: &str, rig: &Rig, jar: &mut Jar, seed: u64) -> Res
     let got = jar.send(rig, FINISH, &code_of(&code), seed + 1)?;
     assert_eq!(got.status().as_u16(), 200);
     Ok(app)
+}
+
+/// The person of `live`, in the same browser, signed in again with a new password and its code.
+pub(crate) fn by_password(
+    rig: &Rig,
+    live: &LoggedIn,
+    browser: &BrowserToken,
+    seed: u64,
+) -> Result<Jar, String> {
+    let mut jar = Jar::default();
+    jar.set(BROWSER_COOKIE, &browser.display().to_string());
+    jar.set(SESSION_COOKIE, &live.token().display().to_string());
+    let opened = jar.send(rig, "/api/v1/enrol", "{}", seed)?;
+    assert_eq!(opened.status().as_u16(), 200);
+    let app = enrolled(rig, &mut jar, seed + 1)?;
+    let now = rig.mem.now.get() + 30;
+    rig.mem.now.set(now);
+    let form = form("ada", PASSWORD, &app.code(now)?);
+    let entered = jar.send(rig, LOGIN, &form, seed + 3)?;
+    assert_eq!(entered.status().as_u16(), 200);
+    Ok(jar)
 }
 
 pub(crate) fn paired(seed: u64) -> Result<(Rig, Jar, App), String> {

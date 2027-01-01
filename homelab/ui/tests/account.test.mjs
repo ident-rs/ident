@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { test } from 'node:test';
-import { own } from '../fixtures/account.ts';
+import { fixtures, own } from '../fixtures/account.ts';
 import { send } from '../script/api.ts';
 import { changing } from '../script/change.ts';
 import { calledOf, day, lastOf, openedBy, ownOf, usedHere, viewOf } from '../script/own.ts';
@@ -186,6 +188,34 @@ test('a name is changed to what is typed, without the blanks around it', async (
     assert.deepEqual(since(), { sent: [`PATCH ${A}/passkeys/${PHONE.id} {"label":"Work phone"}`, ...READ], shown: ['ask', 'check', 'working', 'renamed'] });
 });
 
+test('a name that is not changed stays in its question with what was typed, and is sent again from there', async (t) => {
+    const RENAME = `PATCH ${A}/passkeys/${PHONE.id}`;
+    const has = (label) => json({ ...ACCOUNT, passkeys: [{ ...PHONE, label }, KEY] });
+    const begin = async (answers) => {
+        const on = await page(t, answers);
+        await on.open({ does: 'rename', id: PHONE.id, label: 'Phone', to: '' });
+        await on.yes(' Work phone ');
+        return on;
+    };
+    const asked = { action: { does: 'rename', id: PHONE.id, label: 'Phone', to: 'Work phone' }, proof: false };
+    for (const [answer, want] of [[problem('busy', 503), 'busy'], [silent, 'unreachable'], [problem('server', 500), 'failed']]) {
+        const { yes, no, seen } = await begin({ [RENAME]: [answer, answer, gone] });
+        assert.deepEqual([seen.shown.at(-1), seen.last.asked, viewOf(want, seen.last)], [want, asked, 'ask']);
+        await yes('Work phone');
+        no();
+        assert.deepEqual([seen.shown.at(-1), seen.last.asked], ['ready', null]);
+    }
+    const offline = await begin({ [RENAME]: silent, [READ[0]]: [has('Phone'), silent] });
+    assert.deepEqual([offline.seen.shown.at(-1), offline.seen.last.asked, offline.seen.last.own], ['unreachable', asked, OWN]);
+    const again = await begin({ [RENAME]: [silent, gone] });
+    await again.yes('Work phone');
+    assert.deepEqual([again.seen.shown.at(-1), again.seen.last.asked], ['renamed', null]);
+    for (const [answers, want] of [[{ [RENAME]: silent, [READ[0]]: [has('Phone'), has('Work phone')] }, 'unreachable'], [{ [RENAME]: problem('missing', 404), [READ[0]]: [has('Phone'), json({ ...ACCOUNT, passkeys: [KEY] })] }, 'missing']]) {
+        const { seen } = await begin(answers);
+        assert.deepEqual([seen.shown.at(-1), seen.last.asked], [want, null], want);
+    }
+});
+
 test('a passkey is added under its name', async (t) => {
     const { open, since } = await page(t, { 'POST /api/v1/enrol': json({}), 'POST /api/v1/enrol/passkey/start': json({}), 'POST /api/v1/enrol/passkey/finish': json({}) });
     await open({ does: 'add', label: ' ' });
@@ -206,10 +236,10 @@ test('new codes are shown once and the account is not read under them', async (t
 const HANDED = `/link#${'A'.repeat(22)}.${'B'.repeat(43)}`;
 
 test('a link for another device needs a fresh sign-in, is shown once, and the account is read again after it', async (t) => {
-    const { open, yes, load, seen, since } = await page(t, { [`POST ${A}/link`]: [STALE, json({ link: HANDED })] });
+    const { open, prove, load, seen, since } = await page(t, { [`POST ${A}/link`]: [STALE, json({ link: HANDED })] });
     await open({ does: 'device' });
     assert.deepEqual([since(), seen.last.asked], [{ sent: [`POST ${A}/link {}`], shown: ['working', 'prove'] }, { action: { does: 'device' }, proof: true }]);
-    await yes('');
+    await prove();
     assert.deepEqual([since().sent.at(-1), seen.shown.at(-1), viewOf('device', seen.last)], [`POST ${A}/link {}`, `device ${HANDED}`, 'device']);
     await load();
     assert.ok(!JSON.stringify(seen.last).includes(HANDED), 'the link is still held');
@@ -267,20 +297,20 @@ const REMOVE = { does: 'remove', id: KEY.id, label: KEY.label };
 const SENT = `DELETE ${A}/passkeys/${KEY.id}`;
 
 test('a login that is not fresh asks for the passkey, with the action in sight, and then does it once', async (t) => {
-    const { open, yes, seen, since } = await page(t, { [SENT]: [STALE, gone] });
+    const { open, yes, prove, seen, since } = await page(t, { [SENT]: [STALE, gone] });
     await open(REMOVE);
     await yes('');
     assert.deepEqual([since(), seen.last.asked], [{ sent: [SENT], shown: ['ask', 'working', 'prove'] }, { action: REMOVE, proof: true }]);
-    await Promise.all([yes(''), yes('')]);
+    await Promise.all([prove(), prove()]);
     assert.deepEqual(since(), { sent: [SENT, ...PROOF, SENT, ...READ], shown: ['ask', 'working', 'prove', 'waiting', 'checking', 'working', 'removed'] });
 });
 
 test('a host that is never content is asked twice and no more', async (t) => {
-    const { open, yes, seen, since } = await page(t, { [SENT]: STALE });
+    const { open, yes, prove, seen, since } = await page(t, { [SENT]: STALE });
     await open(REMOVE);
     await yes('');
-    await yes('');
-    await yes('');
+    await prove();
+    await prove();
     assert.deepEqual([since().sent, seen.shown.slice(-2), seen.last.asked], [[SENT, ...PROOF, SENT, ...READ], ['failed', 'failed'], null]);
 });
 
@@ -291,19 +321,19 @@ const proofs = [
 ];
 for (const [what, answers, device, want] of proofs) {
     test(`${what} at the step-up changes nothing and lets the person try again`, async (t) => {
-        const { open, yes, seen, since } = await page(t, { [SENT]: STALE, ...answers }, device && { device });
+        const { open, yes, prove, seen, since } = await page(t, { [SENT]: STALE, ...answers }, device && { device });
         await open(REMOVE);
         await yes('');
-        await yes('');
+        await prove();
         assert.deepEqual([since().sent.filter((one) => one === SENT).length, seen.shown.at(-1), seen.last.asked], [1, want, { action: REMOVE, proof: true }]);
     });
 }
 
 test('a session that ends at the step-up is said', async (t) => {
-    const { open, yes, seen } = await page(t, { [SENT]: STALE, 'POST /api/v1/step-up/passkey': problem('anonymous', 403) });
+    const { open, yes, prove, seen } = await page(t, { [SENT]: STALE, 'POST /api/v1/step-up/passkey': problem('anonymous', 403) });
     await open(REMOVE);
     await yes('');
-    await yes('');
+    await prove();
     assert.deepEqual([seen.shown.at(-1), seen.last.own, seen.last.asked], ['signed-out', null, null]);
 });
 
@@ -321,12 +351,12 @@ const MATCH = `POST /api/v1/step-up/pair ${JSON.stringify(PAIR)}`;
 test('the pair of the account is a step-up too, also in a browser without passkeys', async (t) => {
     const { open, yes, prove, seen, since } = await page(t, { [SENT]: [STALE, gone], 'POST /api/v1/step-up/pair': json({}) }, { able: false });
     await open(REMOVE);
-    await prove(PAIR.password, PAIR.code);
+    await prove({ password: PAIR.password, code: PAIR.code });
     assert.deepEqual([since().sent, seen.shown.at(-1)], [[], 'failed'], 'nobody asked for a proof');
     await yes('');
-    await prove(PAIR.password, '12345');
+    await prove({ password: PAIR.password, code: '12345' });
     assert.deepEqual([since().sent, seen.shown.at(-1), seen.last.asked], [[SENT], 'check own-code', { action: REMOVE, proof: true }]);
-    await prove(PAIR.password, '123 456');
+    await prove({ password: PAIR.password, code: '123 456' });
     assert.deepEqual([since().sent.slice(1), seen.shown.slice(-3)], [[MATCH, SENT, ...READ], ['checking', 'working', 'removed']]);
 });
 
@@ -335,7 +365,7 @@ test('a pair that is refused at the step-up is one word, and nothing is changed'
         const { open, yes, prove, seen, since } = await page(t, { [SENT]: STALE, 'POST /api/v1/step-up/pair': problem(slug, status) });
         await open(REMOVE);
         await yes('');
-        await prove(PAIR.password, PAIR.code);
+        await prove({ password: PAIR.password, code: PAIR.code });
         assert.deepEqual([since().sent, seen.shown.at(-1), seen.last.asked], [[SENT, MATCH], 'unmatched', { action: REMOVE, proof: true }]);
     }
 });
@@ -410,11 +440,36 @@ test('the end of the other sessions says how many are left, one that is gone is 
 test('one part of the page shows, and an action stays in sight until it is over', () => {
     const asked = { action: REMOVE, proof: true };
     for (const [state, shown, want] of [
-        ['loading', { own, asked: null }, 'none'],
+        ['loading', { own: null, asked: null }, 'none'],
+        ['loading', { own, asked: null }, 'account'],
         ['signed-out', { own: null, asked: null }, 'none'],
         ['ready', { own, asked: null }, 'account'],
         ['unreachable', { own: null, asked: null }, 'again'],
         ['codes', { own, asked: null }, 'codes'],
-        ...['ask', 'prove', 'working', 'waiting', 'cancelled'].map((state) => [state, { own, asked }, 'ask']),
+        ...['prove', 'working', 'waiting', 'cancelled'].map((state) => [state, { own, asked }, 'proof']),
+        ...['ask', 'working', 'check'].map((state) => [state, { own, asked: { ...asked, proof: false } }, 'ask']),
+        ...['working', 'waiting'].map((state) => [state, { own, asked: { action: { does: 'add', label: 'Key' }, proof: false } }, 'account']),
     ]) assert.equal(viewOf(state, shown), want, state);
+});
+
+test('a failure keeps the reference of its answer, also where new codes are lost or other sessions stay', async (t) => {
+    const fault = () => new Response(null, { status: 500, headers: { 'Ident-Request': 'abcdefghijkl' } });
+    const without = json({ ...ACCOUNT, codes_left: 0 });
+    for (const [answers, action, want] of [
+        [{ [`POST ${A}/codes`]: fault }, { does: 'codes' }, 'codes-lost abcdefghijkl'],
+        [{ [`DELETE ${A}/sessions/${THERE.id}`]: fault }, { does: 'others' }, 'some 1 abcdefghijkl'],
+        [{ [READ[0]]: [without, json(ACCOUNT)], 'POST /api/v1/enrol': json({}), 'POST /api/v1/enrol/passkey/start': json({}), 'POST /api/v1/enrol/passkey/finish': fault }, { does: 'add', label: 'Key' }, 'codes-lost abcdefghijkl'],
+        [{ [SENT]: fault }, REMOVE, 'failed abcdefghijkl'],
+    ]) {
+        const { open, yes, seen } = await page(t, answers);
+        await open(action);
+        if (seen.last.asked !== null) await yes('');
+        assert.equal(seen.shown.at(-1), want);
+    }
+});
+
+test('the page has a text for each state but those that only open a part', () => {
+    const html = ['pages/account', 'parts/key', 'parts/codes', 'parts/proof'].map((file) => readFileSync(join(import.meta.dirname, '..', `${file}.html`), 'utf8')).join('');
+    const said = [...html.matchAll(/<template id="say-([a-z-]+)">/g)].map((m) => m[1]);
+    assert.deepEqual(said.sort(), Object.keys(fixtures).filter((state) => !['ready', 'ask', 'prove', 'key', 'codes', 'device'].includes(state)).sort());
 });

@@ -4,6 +4,7 @@ use ident_oidc_provider::MAX_CLIENT_GROUPS;
 use serde::{Deserialize, Serialize};
 
 use super::accounts::grouped;
+use super::reminders::Reminder;
 use crate::client::given;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -60,7 +61,7 @@ fn line(text: &str, max: usize) -> bool {
     text.chars().count() <= max && !text.chars().any(char::is_control)
 }
 
-fn prose(text: &str, max: usize) -> bool {
+pub(super) fn prose(text: &str, max: usize) -> bool {
     let plain = |c: char| !c.is_control() || matches!(c, '\n' | '\t');
     text.chars().count() <= max && text.chars().all(plain)
 }
@@ -129,12 +130,31 @@ impl Service {
         !self.write_up.trim().is_empty() || !self.apps.is_empty()
     }
 
-    pub(crate) fn seen_by(&self, groups: &Groups) -> bool {
-        self.groups.is_empty()
-            || groups
-                .iter()
-                .any(|own| self.groups.iter().any(|named| named == own.as_str()))
+    pub(crate) fn name(&self) -> &str {
+        &self.name
     }
+
+    pub(crate) fn groups(&self) -> &[String] {
+        &self.groups
+    }
+
+    #[must_use]
+    pub(crate) fn of_groups(self, groups: Vec<String>) -> Self {
+        Self { groups, ..self }
+    }
+
+    pub(crate) fn seen_by(&self, groups: &Groups) -> bool {
+        groups
+            .iter()
+            .any(|own| self.groups.iter().any(|named| named == own.as_str()))
+    }
+}
+
+/// Those that `groups=` names, with a comma between two of them, or none.
+pub(crate) fn groups_of(query: &str) -> Option<Groups> {
+    let names = query.strip_prefix("groups=")?;
+    let names = names.split(',').filter(|name| !name.is_empty());
+    grouped(&names.map(str::to_owned).collect::<Vec<_>>())
 }
 
 #[derive(Serialize)]
@@ -232,9 +252,13 @@ pub struct LastBackup {
 pub struct Services {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) version: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) since: Option<u64>,
     pub(crate) services: Vec<Tile>,
     #[serde(flatten)]
     pub(crate) texts: Texts,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub(crate) reminders: Vec<Reminder>,
 }
 
 #[derive(Serialize)]
@@ -297,6 +321,9 @@ impl Guide {
 pub struct ServiceWhole {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) version: Option<u64>,
+    /// With it the history tells who changed the service after this reading.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) since: Option<u64>,
     pub(crate) service: Service,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub(crate) pictures: Vec<Picture>,

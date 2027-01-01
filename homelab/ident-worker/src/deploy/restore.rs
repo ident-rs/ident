@@ -3,33 +3,39 @@ use std::collections::{BTreeMap, BTreeSet};
 use ident_accounts::{AccountId, CopiedAdmin, Restored, Standing, Username};
 use ident_base::{Entropy as _, Secret, UnixTime, b64url_encode};
 use ident_host::{
-    Address, BackupFile, Day, FileError, OwnOrigin, PEPPERS, RESTORE_KEY, RESTORE_NOTE_KEY,
-    RestoreId, RestoreNote, RestorePlan, RestoreStage, SecretKind,
+    Address, AgeIdentity, BackupFile, Day, FileError, OwnOrigin, PEPPERS, RESTORE_KEY,
+    RESTORE_NOTE_KEY, RestoreId, RestoreNote, RestorePlan, RestoreStage, SecretKind,
 };
 use ident_oidc_provider::IssuerUrl;
 use ident_webauthn_rp::RpId;
 
+use super::cloudflare::api::Failed;
+use super::cloudflare::objects::Unread;
+use super::cloudflare::upload::{Own, Upload};
+use super::cloudflare::{Account, Storage};
+use super::guide::Guide;
+use super::health::Health;
 use super::keys_file::{self, Keys, Place};
 use super::operate::when;
 use super::{
-    AGAIN, Account, Asked, BUCKET, Found, HASHER, MAIN, QUEUES, Secrets, Storage, Variables, build,
-    commit, configured, deleting, deployed, look, passwords, step, stores, unstarted, upload,
-    variables,
+    AGAIN, Asked, BUCKET, BY_RESTORE, Claim, Found, HASHER, MADE_BY, MAIN, QUEUES, Secrets,
+    Variables, beside, build, commit, deleting, look, passwords, read, replaced, shown, step,
+    stores, unclaimed, upload, upload_main, variables,
 };
 use crate::config::Variable;
 use crate::entropy::source;
-use crate::machine::{Machine, Raw};
+use crate::machine::Machine;
 
 pub(crate) const USAGE: &str = "\
-usage: ident restore --from FILE --address DOMAIN [flags]
+usage: ident cloudflare restore --from FILE [flags]
   --from FILE          the backup, such as ~/ident-backup/id.example.org/backup-2026-12-27.age
-  The other flags are those of ident deploy, but for --new-link and --dry-run. Give the address, the applications and the
-  rest as they were: no backup holds them. If people signed in with a password, that takes --passwords on.
+  The other flags are those of ident cloudflare deploy, --settings too, but for --new-link and --dry-run. Give the address,
+  the applications and the rest as they were: no backup holds them. If people signed in with a password, that takes
+  --passwords on. `ident cloudflare backup` saves all of them beside its copy: where the folder has
+  settings-as-deployed.json, give that with --settings, and this says what differs from it.
 It makes a new deployment and fills it. It never touches one that is in use.";
 
-const NONE: &str = "does not exist";
-
-const CHANGED: &str = "-changed";
+pub(super) const CHANGED: &str = "-changed";
 
 const LOOK_SECS: u64 = 15;
 const ELSEWHERE_SECS: u64 = 60;
@@ -37,18 +43,18 @@ const ELSEWHERE_SECS: u64 = 60;
 const SILENT_SECS: u64 = 20 * 60;
 const GIVEN_UP_SECS: u64 = 45 * 60;
 
-const LEFT: &str = "Once no restore is under way any more, look in the dashboard under R2, in the bucket sign-in-backups, whether anything is left under restore/. That is a copy of the accounts, of an earlier try perhaps. Its key was the deployment's alone and nobody has it once that is taken away or is restored, so it opens no more, and is to be deleted.";
+pub(super) const LEFT: &str = "Once no restore is under way any more, look in the dashboard under R2, in the bucket sign-in-backups, whether anything is left under restore/. That is a copy of the accounts, of an earlier try perhaps. Its key was the deployment's alone and nobody has it once that is taken away or is restored, so it opens no more, and is to be deleted.";
 
-const GONE_SINCE: &str = "It brings back what was taken away since then: passkeys that were removed, recovery codes that were used, people who were turned off, applications that were removed, and the secrets that applications had then, also one that was renewed because it had leaked. It brings back the keys of that night too: a signing key that was replaced since, also when it had leaked, and the key-encryption key and the pepper from before a rotation. So once this command has said Done, look through the people and the applications, renew the applications' secrets, and replace such keys again. The order counts: first `ident rotate kek`, until it says that the deployment uses the new key, and only then `ident replace-key --leaked`, or the new signing key is sealed under a key that leaked. `ident rotate pepper` can come last.";
+const GONE_SINCE: &str = "It brings back what was taken away since then: passkeys that were removed, recovery codes that were used, people who were turned off, administrators who are none any more, applications that were removed, and the secrets that applications had then, also one that was renewed because it had leaked. It brings back the keys of that night too: a signing key that was replaced since, also when it had leaked, and the key-encryption key and the pepper from before a rotation. So once this command has said Done, look through the people and the applications, renew the applications' secrets, and replace such keys again. The order counts: first `ident cloudflare rotate kek`, until it says that the deployment uses the new key, and only then `ident cloudflare replace-key --leaked`, or the new signing key is sealed under a key that leaked. `ident cloudflare rotate pepper` can come last.";
 
-const CLOSE: &str = "The secret line stands further up in this window. Close the window when this run is over, and the tmux or screen session if it is in one.";
+pub(super) const CLOSE: &str = "The secret line stands further up in this window. Close the window when this run is over, and the tmux or screen session if it is in one.";
 
 enum Over {
     Here(u32),
     Elsewhere,
 }
 
-fn drawn() -> (Secret<32>, String) {
+pub(super) fn drawn() -> (Secret<32>, String) {
     let mut bytes = [0; 32];
     source().fill(&mut bytes);
     (Secret::new(bytes), b64url_encode(&bytes))
@@ -71,6 +77,27 @@ pub(crate) fn parse(args: impl Iterator<Item = String>) -> Result<(Asked, String
     Ok((asked, from.ok_or("--from is needed")?))
 }
 
+/// Hands `with` a file that has these bytes, for its owner alone and gone afterwards.
+fn passing<M: Machine, E: From<Failed>>(
+    machine: &mut M,
+    bytes: &[u8],
+    with: impl FnOnce(&mut M, &str) -> Result<(), E>,
+) -> Result<(), E> {
+    let wrong = |e| Failed::Refused {
+        codes: Vec::new(),
+        why: format!("A file in the temporary folder cannot be written: {e}."),
+    };
+    let folder = machine.temporary().map_err(wrong)?;
+    let (_, random) = drawn();
+    let folder = format!("{folder}/ident-{random}");
+    let done = machine
+        .create(&folder, &[("sealed", bytes)])
+        .map_err(|e| wrong(e).into())
+        .and_then(|()| with(machine, &format!("{folder}/sealed")));
+    machine.remove(&folder);
+    done
+}
+
 fn newer(keys: &Keys, kek: u32) -> Option<(u32, &str)> {
     let (version, date) = keys.made.range(kek.checked_add(1)?..).next()?;
     Some((*version, date))
@@ -86,7 +113,7 @@ fn vouched(
     let of = when(made.secs());
     if *of > *date {
         return Err(format!(
-            "{from} is under the key-encryption key {kek} and says that it was made on {of}. That key was replaced: the keys file with the key-encryption key {newer} is from {date}. So whoever has the old key can have written it, and it is not restored. Take a backup from before that day, or one under the newer key.\nThere are two cases in which it can still be yours: `ident rotate kek` was stopped before the deployment had the new key, or the deployment was itself restored from an older backup and the key not replaced again. If one of them is so and nobody else can have the old key, move the keys files that have the newer key out of the folder, run this again, and put them back once it has said Done. Nothing was changed."
+            "{from} is under the key-encryption key {kek} and says that it was made on {of}. That key was replaced: the keys file with the key-encryption key {newer} is from {date}. So whoever has the old key can have written it, and it is not restored. Take a backup from before that day, or one under the newer key.\nThere are two cases in which it can still be yours: `ident cloudflare rotate kek` was stopped before the deployment had the new key, or the deployment was itself restored from an older backup and the key not replaced again. If one of them is so and nobody else can have the old key, move the keys files that have the newer key out of the folder, run this again, and put them back once it has said Done. Nothing was changed."
         ));
     }
     machine.say(&format!(
@@ -105,11 +132,11 @@ Restore it only if you took this copy out of the bucket before the key was repla
 
 struct Site<'a> {
     target: &'a str,
-    bare: &'a str,
     found: &'a Found,
     account: &'a Account,
     all: Variables,
     host: String,
+    asked: &'a Asked,
     place: Place,
     close: &'static str,
 }
@@ -123,18 +150,16 @@ pub(crate) fn restore(
     if !machine.attended() {
         return Err("A restore asks for the secret line and names people, so it needs you at a terminal, with nothing behind it that keeps what is shown (no | and no >). Nothing was changed.".to_owned());
     }
-    let bare = &format!("{target}/ident-bare.json");
-    machine
-        .write(bare, "{}")
-        .map_err(|e| format!("{bare}: {e}. Nothing was changed."))?;
-    let found = look(machine, bare, asked)?;
+    let asked = &asked.settled(machine)?;
+    let account = Account::of(machine, asked.account.as_deref())?;
+    let found = look(machine, account)?;
     let name = Variable::Restore.name();
     let begun = found.main.as_ref().map(|main| main.variables.get(name));
     if begun == Some(None) {
         let main = found.main.as_ref();
         let at = main.and_then(|main| main.variables.get(Variable::Issuer.name()));
         return Err(format!(
-            "Your account has the Worker {MAIN} already, and a restore goes only into a new deployment: what is there would be lost. If this command had said before that everything is stored, the restore is done, and {} serves. {LEFT} Otherwise, if you want to lose what is there, take it away as homelab/DEPLOY.md says and run this again. Nothing was changed.",
+            "Your account has the Worker {MAIN} already, and a restore goes only into a new deployment: what is there would be lost. If this command had said before that everything is stored, the restore is done, and {} serves. {LEFT} Otherwise, if you want to lose what is there, take it away with `ident cloudflare take-away` and run this again. Nothing was changed.",
             at.map_or("the deployment", String::as_str)
         ));
     }
@@ -157,13 +182,14 @@ pub(crate) fn restore(
         .account
         .as_ref()
         .ok_or("There is no account. Nothing was changed.")?;
+    unclaimed(machine, account, asked, &host)?;
     let site = Site {
         target,
-        bare,
         found: &found,
         account,
         all,
         host,
+        asked,
         place,
         close: "",
     };
@@ -204,9 +230,12 @@ impl Site<'_> {
             Err(e) => return Err(format!("{from} cannot be read: {e}. Nothing was changed.")),
         }
         let (keys, keks, line) = self.open(machine)?;
-        let clear = machine
-            .unseal(from, &line)
-            .map_err(|e| format!("age does not start ({e}). Nothing was changed."))?
+        let sealed = machine
+            .bytes(from)
+            .map_err(|e| format!("{from} cannot be read: {e}. Nothing was changed."))?;
+        let clear = AgeIdentity::parse(&line)
+            .ok()
+            .and_then(|identity| identity.open(&sealed))
             .ok_or_else(|| format!("Your secret line opens the keys file and not the whole of {from}: the copy is cut or damaged, or was sealed for another line. Take another copy or another night. Nothing was changed."))?;
         let own = commit(machine)?;
         let held = keys.peppers.keys().copied().collect();
@@ -217,7 +246,7 @@ impl Site<'_> {
                     .map_err(|error| self.refusal(error, &clear, own.as_deref()))
             })
             .map_err(|why| format!("{from} {why} Nothing was changed."))?;
-        drop(clear);
+        drop((sealed, clear));
 
         let made = file.time();
         let by = made_by(file.commit(), own.as_deref());
@@ -248,7 +277,7 @@ impl Site<'_> {
             (SecretKind::Kek, &keys.keks, file.keks()),
         ]
         .map(|(kind, all, named)| Secrets::of(kind, all, |version| named.contains(&version)));
-        let keks_given = keks_given.and_then(|keks| keks.and(given)).ok_or(unready)?;
+        let keks_given = keks_given.ok_or(unready)?.and(given);
         let versions: Vec<_> = peppers.iter().map(u32::to_string).collect();
         let kek = keks.get(&file.kek());
         let ids: BTreeSet<AccountId> = chosen.values().cloned().collect();
@@ -258,6 +287,16 @@ impl Site<'_> {
         })?;
 
         machine.say(&self.words(&chosen, plan.restored(), made));
+        let mut again = format!("ident cloudflare restore --from {from}");
+        if let Some(account) = &asked.account {
+            again.push_str(&format!(" --account {account}"));
+        }
+        if asked.replace_address {
+            again.push_str(" --replace-address");
+        }
+        if let Some(said) = beside::compared(machine, &self.place, &self.all, &again) {
+            machine.say(&format!("\n{said}"));
+        }
         if !asked.yes {
             let answer = machine.ask("\nGo on? [y/N]").unwrap_or_default();
             if !matches!(answer.as_str(), "y" | "Y" | "yes") {
@@ -295,7 +334,7 @@ impl Site<'_> {
                 self.place.folder
             ));
         }
-        machine.say("\nA restore into this deployment is not over. This run goes on with it, and with the file and the administrators that were given then. For another night or other administrators, stop here, take the deployment away as homelab/DEPLOY.md says and run this again.");
+        machine.say("\nA restore into this deployment is not over. This run goes on with it, and with the file and the administrators that were given then. For another night or other administrators, stop here, take the deployment away with `ident cloudflare take-away` and run this again.");
         if !asked.yes {
             let answer = machine.ask("\nGo on? [y/N]").unwrap_or_default();
             if !matches!(answer.as_str(), "y" | "Y" | "yes") {
@@ -307,10 +346,13 @@ impl Site<'_> {
             None => Over::Elsewhere,
             Some(now) if now == id.to_string() => {
                 let (note, text) = drawn();
-                let args = ["secret", "put", RESTORE_NOTE_KEY, "--name", MAIN];
                 let what = "Giving the deployment a new key for the note of the restore";
-                step(machine, Some(self.account), what, self.bare, &args, &text)?;
-                self.deployed(machine, true, None)?;
+                step(machine, what, |machine| {
+                    let account = self.account;
+                    account.put_secret(machine, MAIN, RESTORE_NOTE_KEY, &text)
+                })?;
+                let (_, main) = self.read(machine, true)?;
+                self.deployed(machine, &main, None)?;
                 self.follow(machine, id, &note)?
             }
             Some(_) => {
@@ -321,7 +363,7 @@ impl Site<'_> {
     }
 
     fn restoring(&self, machine: &mut impl Machine) -> Result<Option<String>, String> {
-        let mut all = deployed(machine, self.account, self.bare)?;
+        let mut all = self.account.deployed(machine)?;
         Ok(all.remove(Variable::Restore.name()))
     }
 
@@ -354,10 +396,14 @@ impl Site<'_> {
                         "This is the version that wrote it, so take another night.".to_owned()
                     }
                     Some(commit) => format!(
-                        "{} Check that commit out, restore with it, and then update.",
-                        wrote(commit)
+                        "{} Restore with that version, and then update. How: {}.",
+                        wrote(commit),
+                        Guide::Older
                     ),
-                    None => "It does not name the commit that wrote it. Try the version that was deployed that night.".to_owned(),
+                    None => format!(
+                        "It does not name the commit that wrote it. Try the version that was deployed that night. How: {}.",
+                        Guide::Older
+                    ),
                 };
                 format!("holds something that this version does not read, and nothing is left out. {way}")
             }
@@ -370,10 +416,6 @@ impl Site<'_> {
         restored: &Restored,
         made: UnixTime,
     ) -> String {
-        let text = |variable: Variable| match self.all.get(variable.name()) {
-            Some(text) if !text.is_empty() => text.as_str(),
-            _ => "none",
-        };
         let clients = match self.all.contains_key(Variable::Clients.name()) {
             true => "from the file that you gave",
             false => {
@@ -395,29 +437,33 @@ impl Site<'_> {
         };
         format!(
             "
-Account       {} ({})
+Account       {}
 Address       https://{}
 Name          {}
+Region        {}
 Mail from     {}
 Passwords     {}
+Lifetimes     {}
 Applications  {clients}
 People        {}, as they were on {}.{hidden}
 Sign in       {}. Everybody else is held until one of them opens their account.
 
-This makes the Worker {MAIN}, with the hashing Worker {HASHER} beside it, out of the backup. The address gets a DNS record and a certificate; a record that is there already is replaced. Nobody can sign in before all of it is there: that takes some minutes, and about 25 more for 2,000 people, since every application is told that the logins from before have ended.{more}
+This makes the Worker {MAIN}, with the hashing Worker {HASHER} beside it, out of the backup. The address gets a DNS record and a certificate. {} Nobody can sign in before all of it is there: that takes some minutes, and about 25 more for 2,000 people, since every application is told that the logins from before have ended.{more}
 
 {GONE_SINCE}{lost}
 
 {settings}",
-            self.account.name,
-            self.account.id,
+            self.account,
             self.host,
-            text(Variable::ServiceName),
-            text(Variable::MailFrom),
+            shown::text(&self.all, Variable::ServiceName),
+            shown::region(&self.all),
+            shown::mail(&self.all),
             passwords(&self.all),
+            shown::lifetimes(&self.all, "the default, as no flag gives it"),
             restored.accounts().len(),
             moment(made),
             names(chosen),
+            replaced(self.asked.replace_address),
         )
     }
 
@@ -425,7 +471,7 @@ This makes the Worker {MAIN}, with the hashing Worker {HASHER} beside it, out of
         let passwords = if self.all.contains_key(Variable::BreachRangeUrl.name()) {
             "Passwords are offered: whoever had one signs in with it and its one-time code. "
         } else {
-            "No page offers a password, the sign-in page included: only people with a passkey can sign in there, administrators too, until `ident deploy --passwords on`. "
+            "No page offers a password, the sign-in page included: only people with a passkey can sign in there, administrators too, until `ident cloudflare deploy --passwords on`. "
         };
         format!(
             "{passwords}What you had set in the dashboard is in no backup. Set it there again once this command has said Done, and not before, for its last upload would take it away."
@@ -433,6 +479,7 @@ This makes the Worker {MAIN}, with the hashing Worker {HASHER} beside it, out of
     }
 
     fn built(&mut self, machine: &mut impl Machine) -> Result<(), String> {
+        self.all.insert(MADE_BY.to_owned(), BY_RESTORE.to_owned());
         self.all.remove(Variable::Commit.name());
         if let Some(commit) = commit(machine)? {
             self.all.insert(Variable::Commit.name().to_owned(), commit);
@@ -440,16 +487,27 @@ This makes the Worker {MAIN}, with the hashing Worker {HASHER} beside it, out of
         build(machine)
     }
 
-    fn deployed(
+    fn read(
         &self,
         machine: &mut impl Machine,
         restoring: bool,
+    ) -> Result<(Upload, Upload), String> {
+        let own = Own {
+            variables: self.all.clone(),
+            backs: true,
+            restoring,
+        };
+        read(machine, self.target, own)
+    }
+
+    fn deployed(
+        &self,
+        machine: &mut impl Machine,
+        main: &Upload,
         keks: Option<Secrets>,
     ) -> Result<(), String> {
-        let (all, host) = (&self.all, &self.host);
-        let (_, main) = configured(machine, self.target, all, host, true, restoring)?;
-        let keks = keks.map(|given| (given, MAIN));
-        upload(machine, Some(self.account), self.bare, MAIN, &main, keks)
+        let domain = Claim::of(&self.host, self.asked);
+        upload_main(machine, self.account, main, keks, &domain)
     }
 
     fn sent(
@@ -459,63 +517,26 @@ This makes the Worker {MAIN}, with the hashing Worker {HASHER} beside it, out of
         peppers: Option<Secrets>,
         keks: Secrets,
     ) -> Result<(), String> {
-        let (all, host) = (&self.all, &self.host);
-        let (hasher, _) = configured(machine, self.target, all, host, true, true)?;
+        let (hasher, main) = self.read(machine, true)?;
         let peppers = peppers.map(|given| (given, self.found.unmade()));
-        let account = Some(self.account);
-        upload(machine, account, self.bare, HASHER, &hasher, peppers)?;
-        for queue in QUEUES {
-            if !self.found.missing.contains(&queue) {
-                let what = format!("Emptying the queue {queue}");
-                let args = ["queues", "purge", queue, "--force"];
-                step(machine, account, &what, self.bare, &args, "")?;
-            }
+        upload(machine, self.account, &hasher, peppers)?;
+        for queue in self.account.queues(machine, &QUEUES, AGAIN)? {
+            let what = format!("Emptying the queue {}", queue.name);
+            step(machine, &what, |machine| {
+                self.account.empty_queue(machine, &queue.id)
+            })?;
         }
-        stores(machine, self.found, self.bare, true)?;
+        stores(machine, self.account, self.found, true)?;
         let pieces: Vec<_> = plan.pieces().collect();
         for (at, (name, sealed)) in (1..).zip(&pieces) {
-            machine.say(&format!(
-                "Storing the sealed copy, part {at} of {} ...",
-                pieces.len()
-            ));
-            self.done(machine, "put", name, sealed)?;
+            let what = format!("Storing the sealed copy, part {at} of {}", pieces.len());
+            step(machine, &what, |machine| {
+                passing(machine, sealed, |machine, file| {
+                    self.account.put_object(machine, name, file)
+                })
+            })?;
         }
-        self.deployed(machine, true, Some(keks))
-    }
-
-    fn object(
-        &self,
-        machine: &mut impl Machine,
-        call: &str,
-        name: &str,
-        input: &[u8],
-    ) -> Result<Raw, String> {
-        let name = format!("{BUCKET}/{name}");
-        let mut args = vec!["r2", "object", call, &name, "--remote"];
-        if call != "delete" {
-            args.push("--pipe");
-        }
-        args.extend(["--config", self.bare, "--env", ""]);
-        machine
-            .object(&self.account.id, &args, input)
-            .map_err(unstarted)
-    }
-
-    fn done(
-        &self,
-        machine: &mut impl Machine,
-        call: &str,
-        name: &str,
-        input: &[u8],
-    ) -> Result<(), String> {
-        let answer = self.object(machine, call, name, input)?;
-        if answer.ok {
-            return Ok(());
-        }
-        Err(format!(
-            "The object {name} in the bucket {BUCKET}: {call} did not work. Wrangler says:\n\n{}\n\n{AGAIN}",
-            answer.err.trim()
-        ))
+        self.deployed(machine, &main, Some(keks))
     }
 
     fn follow(
@@ -527,17 +548,21 @@ This makes the Worker {MAIN}, with the hashing Worker {HASHER} beside it, out of
         machine.say("\nThe deployment restores itself now, each minute a part. Its first word can take 15 minutes. You can stop this command with Ctrl-C at any time: the restore goes on, and the same command follows it again.");
         let (mut last, mut since, mut hinted) = (None::<RestoreNote>, machine.now(), false);
         let (mut asked, mut told, mut unproven) = (since, false, false);
+        let mut waited = 0;
         loop {
-            let answer = self.object(machine, "get", &id.note(), &[])?;
-            let deaf = !answer.ok && !answer.err.contains(NONE);
-            if deaf && !told {
+            let (held, deaf) = match self.account.object(machine, &id.note()) {
+                Ok(held) => (held, None),
+                Err(Unread::Missing) => (Vec::new(), None),
+                Err(why) => (Vec::new(), Some(String::from(why))),
+            };
+            if let Some(why) = deaf.as_ref().filter(|_| !told) {
                 told = true;
                 machine.say(&format!(
-                    "The note of the restore cannot be read. This command tries on. Wrangler says:\n\n{}\n",
-                    answer.err.trim()
+                    "The note of the restore cannot be read. This command tries on.\n\n{why}\n"
                 ));
             }
-            let note = RestoreNote::open(&answer.out, id, key).filter(|_| answer.ok);
+            let deaf = deaf.is_some();
+            let note = RestoreNote::open(&held, id, key);
             if note.is_none()
                 && !deaf
                 && machine.now().secs().saturating_sub(asked.secs()) >= ELSEWHERE_SECS
@@ -580,7 +605,7 @@ This makes the Worker {MAIN}, with the hashing Worker {HASHER} beside it, out of
                     }
                     _ if same => None,
                     RestoreStage::Piece => Some(
-                        "a part was not in the bucket, or did not open. It tries again each minute. If it stays so, somebody deleted or replaced the part: take the deployment away as homelab/DEPLOY.md says and run this again"
+                        "a part was not in the bucket, or did not open. It tries again each minute. If it stays so, somebody deleted or replaced the part: take the deployment away with `ident cloudflare take-away` and run this again"
                             .to_owned(),
                     ),
                     RestoreStage::Unanswered => {
@@ -597,51 +622,55 @@ This makes the Worker {MAIN}, with the hashing Worker {HASHER} beside it, out of
                 last = Some(note);
             }
             let quiet = machine.now().secs().saturating_sub(since.secs());
+            if last.is_none() && !deaf && quiet / 60 > waited {
+                waited = quiet / 60;
+                machine.say(&format!(
+                    "Waiting for Cloudflare to start the restore: {waited} min so far, and up to 15 are normal."
+                ));
+            }
             if quiet >= GIVEN_UP_SECS {
                 let minutes = GIVEN_UP_SECS / 60;
                 if unproven {
                     return Err(format!(
-                        "The note in the bucket says that everything is stored, but this command has had no word of it from https://{0} for {minutes} minutes. Open https://{0}/ in a browser. If the sign-in page comes, everything is stored and people can sign in: keep the deployment. Something keeps curl on this computer from the address, such as a filter here or a bot rule at Cloudflare. Run the same command on a computer that reaches it, or do what homelab/DEPLOY.md says under \"When it goes wrong\". If no page comes, the address does not lead to the deployment yet: run the same command again later. {1}",
-                        self.host, self.close
+                        "The note in the bucket says that everything is stored, but this command has had no word of it from https://{0} for {minutes} minutes. Open https://{0}/ in a browser. If the sign-in page comes, everything is stored and people can sign in: keep the deployment. Something keeps curl on this computer from the address, such as a filter here or a bot rule at Cloudflare. Run the same command on a computer that reaches it, or do what stands in {2}. If no page comes, the address does not lead to the deployment yet: run the same command again later. {1}",
+                        self.host,
+                        self.close,
+                        Guide::Wrong
                     ));
                 }
                 let known = if deaf {
                     format!(
-                        "This command has learned nothing new for {minutes} minutes, and at last it could not read the note of the restore, for the reason that Wrangler gives above. So it does not know how far the restore is."
+                        "This command has learned nothing new for {minutes} minutes, and at last it could not read the note of the restore, for the reason given above. So it does not know how far the restore is."
                     )
                 } else {
                     format!(
-                        "The deployment has said nothing new for {minutes} minutes, and nothing yet of an end. `wrangler tail {MAIN}` shows what each run says, one a minute."
+                        "The deployment has said nothing new for {minutes} minutes, and nothing yet of an end. The log in the dashboard, under Workers, {MAIN}, Observability, shows what each run says, one a minute."
                     )
                 };
                 return Err(format!(
-                    "{known} This command stops waiting, which stops no restore. The same command follows it again. To give up, take the deployment away as homelab/DEPLOY.md says. {LEFT} {}",
+                    "{known} This command stops waiting, which stops no restore. The same command follows it again. To give up, take the deployment away with `ident cloudflare take-away`. {LEFT} {}",
                     self.close
                 ));
             }
             if quiet >= SILENT_SECS && !hinted {
                 hinted = true;
-                machine.say(&format!("Nothing new for {} minutes. In another window, `wrangler tail {MAIN}` shows what each run says.", SILENT_SECS / 60));
+                machine.say(&format!("Nothing new for {} minutes. The log in the dashboard, under Workers, {MAIN}, Observability, shows what each run says.", SILENT_SECS / 60));
             }
             machine.wait(LOOK_SECS);
         }
     }
 
     fn serves(&self, machine: &mut impl Machine) -> Result<bool, String> {
-        let how = format!(
-            "url = \"https://{}/health\"\nsilent\nproto = \"=https\"\nmax-time = 15\n",
-            self.host
-        );
-        let answer = machine.curl(&how).map_err(|e| {
+        let health = Health::of(machine, &self.host).map_err(|e| {
             format!("curl does not start ({e}). Install it, then run this again: the restore goes on meanwhile. {}", self.close)
         })?;
-        Ok(answer.ok && matches!(answer.out.trim_end(), "ready" | "not ready"))
+        Ok(!matches!(health, Health::Silent(_)))
     }
 
     fn ended(&self, machine: &mut impl Machine, id: &RestoreId, why: &str) -> String {
         let tidied = self.tidied(machine, id);
         format!(
-            "The deployment refuses the restore: {why}. It serves nobody. Take it away as homelab/DEPLOY.md says and run this again.{tidied}\n{LEFT}\n{}",
+            "The deployment refuses the restore: {why}. It serves nobody. Take it away with `ident cloudflare take-away` and run this again.{tidied}\n{LEFT}\n{}",
             self.close
         )
     }
@@ -661,24 +690,33 @@ This makes the Worker {MAIN}, with the hashing Worker {HASHER} beside it, out of
     }
 
     fn gone(&self, machine: &mut impl Machine, name: &str) -> Option<bool> {
-        let answer = self.object(machine, "get", name, &[]).ok()?;
-        if !answer.ok {
-            return answer.err.contains(NONE).then_some(false);
+        let account = self.account;
+        let held = passing(machine, &[], |machine, file| {
+            account.copy_object(machine, name, file)
+        });
+        match held {
+            Ok(()) => match account.delete_object(machine, name).map_err(Unread::from) {
+                // another run of this command can have been quicker
+                Ok(()) | Err(Unread::Missing) => Some(true),
+                Err(_) => None,
+            },
+            Err(Unread::Missing) => Some(false),
+            Err(_) => None,
         }
-        self.done(machine, "delete", name, &[]).ok().map(|()| true)
     }
 
     fn keyless(&self, machine: &mut impl Machine) -> Result<(), String> {
-        let account = Some(self.account);
-        let held = super::secrets(machine, account, self.bare, MAIN, AGAIN)?;
+        let held = self.account.secrets(machine, MAIN, AGAIN)?;
         let ours = |name: &String| [RESTORE_KEY, RESTORE_NOTE_KEY].contains(&name.as_str());
         let keys: Vec<_> = held.into_iter().flatten().filter(ours).collect();
         if keys.is_empty() {
             return Ok(());
         }
-        let args = ["secret", "bulk", "--name", MAIN];
         let what = "Taking the keys of the restore away";
-        step(machine, account, what, self.bare, &args, &deleting(&keys))
+        step(machine, what, |machine| {
+            let account = self.account;
+            account.change_secrets(machine, MAIN, deleting(&keys))
+        })
     }
 
     fn finish(
@@ -692,7 +730,10 @@ This makes the Worker {MAIN}, with the hashing Worker {HASHER} beside it, out of
                 machine.say("Everything is stored, and the deployment serves again.");
                 self.keyless(machine)?;
                 self.all.remove(Variable::Restore.name());
-                if let Err(why) = self.deployed(machine, false, None) {
+                let (_, main) = self.read(machine, false)?;
+                // before the upload, which ends the restore: after it, the same command goes on with nothing
+                main.schedule(machine, self.account)?;
+                if let Err(why) = upload(machine, self.account, &main, None) {
                     // the upload can have arrived all the same
                     if !matches!(self.restoring(machine), Ok(None)) {
                         return Err(why);
@@ -717,11 +758,12 @@ This makes the Worker {MAIN}, with the hashing Worker {HASHER} beside it, out of
 Done: https://{} serves again.{tidied}{untold}
 {GONE_SINCE}
 {}
-Everybody but the administrators whom you chose is held until one of these opens their account: homelab/DEPLOY.md says how.
+Everybody but the administrators whom you chose is held until one of these opens their account. How: {}.
 {LEFT}
 {}",
             self.host,
             self.settings(),
+            Guide::Held,
             self.close,
         ));
         Ok(())
@@ -746,8 +788,9 @@ pub(super) fn made_by(commit: &str, own: Option<&str>) -> String {
             "The version that wrote it is this one.".to_owned()
         }
         (one, _) => format!(
-            "{} It is not for certain the version here. This version reads all of it and writes it again as the same bytes. To be certain, stop, check that commit out, restore with it and then update.",
-            wrote(one)
+            "{} It is not for certain the version here. This version reads all of it and writes it again as the same bytes. To be certain, stop, restore with that version and then update. How: {}.",
+            wrote(one),
+            Guide::Older
         ),
     }
 }
@@ -795,11 +838,10 @@ fn chosen(
         "a passkey: no page takes a password, since this command was not given --passwords on. If one of them needs it, stop here and give the command again with it"
     };
     machine.say(&format!(
-        "\nIts administrators:\n{list}\n\nOnly those whom you choose can sign in at first, for a passkey or a password that was lost since then works again. Choose people who still have theirs, {password}."
+        "\nIts administrators:\n{list}\n\nOnly those whom you choose can sign in at first, for a passkey or a password that was lost since then works again. Choose people who are still to be administrators and still have theirs, {password}.\n\nOne is enough. Everybody else is held, the other administrators too, until one who can sign in opens their account on the page People. Then they sign in with what they had when the backup was made."
     ));
     loop {
-        let question =
-            "\nWho can sign in? Type usernames with a space between them (Enter alone stops):";
+        let question = "\nWho can sign in at first? Type one username, or several with a space between them (Enter alone stops):";
         let answer = machine.ask(question).unwrap_or_default().to_lowercase();
         let given: BTreeSet<_> = answer.split_whitespace().collect();
         if given.is_empty() {

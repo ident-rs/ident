@@ -1,7 +1,7 @@
 use crate::common;
 
 use common::answer::{location, refused, unstored as bare};
-use common::passkey::{Authenticator, logged_in, login, run};
+use common::passkey::{Authenticator, login, run, staff_in};
 use common::ring::{full, loads, with_ring};
 use common::setup::{self, JSON, OWN, sent, served};
 use common::{
@@ -34,7 +34,7 @@ fn fixture(set: &[(&str, &str)]) -> Result<Fixture, String> {
     let mut rig = with_ring(&full()?)?;
     let browser = BrowserToken::generate(&mut seeded(7));
     let mut device = Authenticator::new();
-    let session = logged_in(&rig.mem, &rig.core, &rig.setup, &browser, &mut device, T0)?;
+    let session = staff_in(&rig, &browser, &mut device, T0)?;
     let account = Object::Account(session.context().account().clone());
     rig.mem.seed.set(5);
     let req = authorize_request(set, &[browser_cookie(7)])?;
@@ -128,6 +128,9 @@ fn a_ticket_posted_with_a_session_is_resumed_with_that_sessions_claim() -> Check
     assert_eq!(
         reached(&f),
         vec![
+            (f.account.clone(), "load"),
+            (Object::Provider, "load"),
+            (Object::Provider, "load"),
             (f.account.clone(), "load"),
             (Object::Provider, "load"),
             (Object::Provider, "load"),
@@ -367,6 +370,9 @@ fn a_consent_the_provider_asks_for_sends_the_page_on_with_its_ticket() -> Check 
     assert_eq!(
         reached(&f),
         vec![
+            (f.account.clone(), "load"),
+            (Object::Provider, "load"),
+            (Object::Provider, "load"),
             (f.account.clone(), "load"),
             (Object::Provider, "load"),
             (Object::Provider, "load"),

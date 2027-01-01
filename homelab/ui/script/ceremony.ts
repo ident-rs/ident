@@ -1,4 +1,4 @@
-import { member, refused, unclear } from './api.ts';
+import { member, referred, refused, unclear } from './api.ts';
 import type { Answer, Refusal } from './api.ts';
 
 export type Ports = {
@@ -43,8 +43,8 @@ const pastOf = (older: unknown): Fields => {
 };
 
 /** It is `lost` when it may be done, and with new codes that nobody has seen. */
-export const completed = (answer: Answer): ['done' | 'lost'] | ['codes', Fields] => {
-    if ('refusal' in answer) return ['lost'];
+export const completed = (answer: Answer): ['done' | 'lost'] | ['codes' | 'lost', Fields] => {
+    if ('refusal' in answer) return ['lost', referred(answer.refusal)];
     const codes = member(answer.body, 'codes');
     if (codes === undefined) return ['done'];
     if (!Array.isArray(codes) || codes.length === 0 || !codes.every((code) => typeof code === 'string' && /^[!-~]+$/.test(code))) return ['lost'];

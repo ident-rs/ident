@@ -7,7 +7,7 @@ use ident_accounts::{
 use crate::world;
 
 use world::office::{
-    ADA, CHANGES, DEPUTY, END, NOBODY, Office, Op, Person, acct, due_row, invitee, loose_row,
+    ADA, CHANGES, DEPUTY, END, NOBODY, Office, Op, Person, acct, due_row, invitee, loose_row, shown,
 };
 use world::{Any, Check, NOW, OPENED, World, at, ok};
 
@@ -80,10 +80,11 @@ fn told(w: &mut World, now: u64) -> Any<Vec<Option<u64>>> {
 }
 
 fn set_end(office: &mut Office, end: Option<u64>, now: u64) -> Check {
+    let from = shown(&mut office.w, &office.boss, &acct(ADA)?, now)?.and_then(|view| view.end());
     let step = office
         .w
         .core
-        .set_end(&office.boss, &acct(ADA)?, end.map(at), at(now));
+        .set_end(&office.boss, &acct(ADA)?, from, end.map(at), at(now));
     ok(office.w.drive(step)?.0.into_parts().0)
 }
 
@@ -180,11 +181,14 @@ fn an_account_that_is_disabled_or_gone_has_no_end_to_hand_on() -> Check {
 fn a_sweep_between_the_entry_and_the_end_loses_neither() -> Check {
     let mut office = Office::new()?;
     set_end(&mut office, Some(END + DAY), NOW)?;
-    let step = office
-        .w
-        .core
-        .set_end(&office.boss, &acct(ADA)?, Some(at(END)), at(NOW));
-    drop(office.w.cut(step, 2)?);
+    let step = office.w.core.set_end(
+        &office.boss,
+        &acct(ADA)?,
+        Some(at(END + DAY)),
+        Some(at(END)),
+        at(NOW),
+    );
+    drop(office.w.cut(step, 1)?);
     assert_eq!(sweep(&mut office.w, COME)?, []);
     assert_eq!(sweep(&mut office.w, COME + DAY)?, [acct(ADA)?]);
 
@@ -192,7 +196,7 @@ fn a_sweep_between_the_entry_and_the_end_loses_neither() -> Check {
     let step = office
         .w
         .core
-        .set_end(&office.boss, &acct(ADA)?, Some(at(NOW)), at(NOW));
+        .set_end(&office.boss, &acct(ADA)?, None, Some(at(NOW)), at(NOW));
     let step = {
         let held = office.w.held(step)?;
         let step = office.w.commit(held)?;
@@ -226,7 +230,8 @@ fn an_invitation_with_an_end_is_listed_before_its_account_is_made() -> Check {
     let (w, boss) = (&mut office.w, &office.boss);
     let grace = invitee("grace", "grace", Role::Member)?;
     let grace = grace.until(at(END)).ok_or("an admin")?;
-    let step = w.core.invite(boss, grace, Delivery::Copy, at(NOW));
+    let account = w.newcomer();
+    let step = (w.core).invite(boss, &account, grace, Delivery::Copy, at(NOW));
     let invited = ok(w.drive(step)?.0.into_parts().0)?;
     assert_eq!(sweep(w, COME)?, [invited.account().clone()]);
 

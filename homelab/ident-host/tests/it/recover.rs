@@ -89,11 +89,15 @@ fn a_recovery_is_answered_and_mailed_though_no_reservation_can_be_deleted() -> C
             rig.mem.script(nth, Script::Fail(RpcError::Store));
         }
         let got = jar.send(rig, FINISH, &finish_of("Key", &made), 782)?;
-        let calls = rig.mem.calls();
+        let mut calls = rig.mem.calls();
+        let note = [(Object::Provider, "load"), (Object::Provider, "apply")];
+        assert_eq!(calls.split_off(calls.len().saturating_sub(2)), note);
         if failing.is_none() {
             let home = Object::Account(member.account.clone());
             let of = |object: &Object| [(object.clone(), "load"), (object.clone(), "apply")];
-            let mut want = vec![(home.clone(), "load"), (home.clone(), "load")];
+            let mut want = vec![(home.clone(), "load")];
+            want.extend(note);
+            want.extend([(home.clone(), "load"), (home.clone(), "load")]);
             want.extend(of(&Object::Passkeys));
             want.extend(of(&Object::Directory));
             want.push((home, "apply"));

@@ -4,11 +4,15 @@ use std::io::ErrorKind;
 use hkdf::Hkdf;
 use hmac::{Hmac, KeyInit, Mac};
 use ident_base::{Entropy, b64url_decode, b64url_encode};
-use ident_host::{SecretKind, parse_name};
+use ident_host::{
+    AgeIdentity, AgeRecipient, AgeSealer, SecretKind, age_armor, age_unarmor, parse_name,
+};
 use sha2::Sha256;
 
+use super::guide::Guide;
+use super::operate::when;
 use crate::entropy::source;
-use crate::machine::{Answer, Machine};
+use crate::machine::Machine;
 
 const FILE: &str = "keys-1.age";
 const RECIPIENT: &str = "recipient.txt";
@@ -119,25 +123,25 @@ impl Keys {
     }
 }
 
-pub(super) fn keys(machine: &mut impl Machine, place: &Place, host: &str) -> Result<Keys, String> {
+pub(super) fn keys(
+    machine: &mut impl Machine,
+    place: &Place,
+    host: &str,
+    lost: &str,
+) -> Result<Keys, String> {
     let keys = if place.held() {
-        used(
-            machine,
-            place,
-            host,
-            "If the paper is lost and nobody uses this deployment, take away what is there of it as homelab/DEPLOY.md says, move that folder away and run this again.",
-        )?
-        .0
+        used(machine, place, host, lost)?.0
     } else {
         made(machine, place, host)?
     };
     machine.say(&format!(
         "
-Your line opens the keys file {}. Keep the two sheets of paper, and a copy of the folder {} away from this computer: the one is of no use without the other. They keep the keys and not the accounts: homelab/DEPLOY.md says where those are backed up.
+Your line opens the keys file {}. Keep the two sheets of paper, and a copy of the folder {} away from this computer: the one is of no use without the other. They keep the keys and not the accounts. Where those are backed up: {}.
 The secret line stands further up in this window. When this run is over, close the window, and the tmux or screen session if it is in one.
 ",
         place.file(),
-        place.folder
+        place.folder,
+        Guide::Backup
     ));
     Ok(keys)
 }
@@ -166,25 +170,15 @@ pub(super) fn used(
             }
             return Ok((keys, line));
         }
-        machine.say("That line does not open the file. It is mistyped or of another deployment, or the file is damaged: then take your other copy of it. Or the age program is older than version 1.3, or may not read the file.");
+        machine.say("That line does not open the file. It is mistyped or of another deployment, or the file is damaged: then take your other copy of it.");
     }
 }
 
 fn made(machine: &mut impl Machine, place: &Place, host: &str) -> Result<Keys, String> {
-    let answer = age(machine, "age-keygen", &["-pq"], "")?;
-    if !answer.ok {
-        return Err(format!(
-            "The age program made no key. It has to be version 1.3 or later; ./setup.sh installs it. Nothing was changed. It says:\n\n{}",
-            answer.err.trim()
-        ));
-    }
-    let part = |start: &str| answer.out.lines().find_map(|text| text.strip_prefix(start));
-    let (Some(secret), Some(recipient), Some(date)) =
-        (part(LINE), part("# public key: "), part("# created: "))
-    else {
-        return Err("What age-keygen answered is not a key as age 1.4.0 writes it. ./setup.sh installs that version. Nothing was changed.".to_owned());
-    };
-    let line = format!("{LINE}{secret}");
+    let identity = AgeIdentity::generate(&mut source());
+    let line = identity.line();
+    let line = line.as_str();
+    let recipient = identity.recipient().to_string();
     machine.say(&format!(
         "
 This is the secret line of this deployment. It is shown this once, and this command keeps it nowhere:
@@ -212,23 +206,20 @@ Write it down twice, on two sheets of paper: one stays at home, one goes to a se
     let keys = Keys {
         peppers: [(1, drawn())].into(),
         keks: [(1, drawn())].into(),
-        recipient: recipient.to_owned(),
+        recipient,
         ..Keys::default()
     };
-    let text = written(&keys, host, date, &line);
-    let sealed = age(machine, "age", &["-e", "-a", "-r", recipient], &text)?;
-    if !sealed.ok {
-        return Err(format!(
-            "The age program did not seal the keys file. Nothing was changed. It says:\n\n{}",
-            sealed.err.trim()
-        ));
-    }
+    let date = when(machine.now().secs());
+    let sealed = sealed(&written(&keys, host, &date, line), &keys.recipient)?;
     let part = format!("{}.part-{}", place.folder, std::process::id());
-    let files = [(RECIPIENT, recipient), (FILE, sealed.out.as_str())];
+    let files = [
+        (RECIPIENT, keys.recipient.as_bytes()),
+        (FILE, sealed.as_bytes()),
+    ];
     let proved = machine
         .create(&part, &files)
         .map_err(|e| format!("{part} cannot be written: {e}. Nothing was changed."))
-        .and_then(|()| opened(machine, &format!("{part}/{FILE}"), host, &line))
+        .and_then(|()| opened(machine, &format!("{part}/{FILE}"), host, line))
         .and_then(|keys| {
             keys.ok_or_else(|| {
                 "The keys file does not open again with your line. Nothing was changed.".to_owned()
@@ -272,20 +263,13 @@ pub(super) fn add(
     }
     let newest = place.files.first().and_then(|name| number(name));
     let name = format!("keys-{}.age", newest.unwrap_or_default() + 1);
-    let text = written(&next, host, date, line);
-    let sealed = age(machine, "age", &["-e", "-a", "-r", &next.recipient], &text)?;
-    if !sealed.ok {
-        return Err(format!(
-            "The age program did not seal the keys file. Nothing was changed. It says:\n\n{}",
-            sealed.err.trim()
-        ));
-    }
+    let sealed = sealed(&written(&next, host, date, line), &next.recipient)?;
     let to = format!("{}/{name}", place.folder);
     let part = format!("{to}.part-{}", std::process::id());
     let failed = |e| format!("{to} cannot be written: {e}. Nothing was changed.");
     let made = machine
         .reserve(&part)
-        .and_then(|()| machine.write(&part, &sealed.out))
+        .and_then(|()| machine.write(&part, &sealed))
         .map_err(failed)
         .and_then(|()| opened(machine, &part, host, line))
         .and_then(|read| {
@@ -312,15 +296,16 @@ fn typed(machine: &mut impl Machine, question: &str, lost: &str) -> Result<Strin
     Ok(line.to_ascii_uppercase())
 }
 
-fn age(
-    machine: &mut impl Machine,
-    program: &str,
-    args: &[&str],
-    input: &str,
-) -> Result<Answer, String> {
-    machine.age(program, args, input).map_err(|e| {
-        format!("{program} does not start ({e}). ./setup.sh installs it, and its last line says how to have it on your PATH. Nothing was changed.")
-    })
+fn sealed(text: &str, recipient: &str) -> Result<String, String> {
+    let mut file = Vec::new();
+    AgeRecipient::parse(recipient)
+        .and_then(|to| {
+            let mut sealer = AgeSealer::new(&to, &mut source(), &mut file)?;
+            sealer.write(text.as_bytes(), &mut file)?;
+            sealer.finish(&mut file)
+        })
+        .map_err(|e| format!("The keys file could not be sealed: {e}. Nothing was changed."))?;
+    Ok(age_armor(&file))
 }
 
 fn opened(
@@ -329,16 +314,18 @@ fn opened(
     host: &str,
     line: &str,
 ) -> Result<Option<Keys>, String> {
-    let answer = age(
-        machine,
-        "age",
-        &["-d", "-i", "-", file],
-        &format!("{line}\n"),
-    )?;
-    if !answer.ok {
+    let sealed = machine
+        .bytes(file)
+        .map_err(|e| format!("{file} cannot be read: {e}. Nothing was changed."))?;
+    let clear = str::from_utf8(&sealed)
+        .ok()
+        .and_then(age_unarmor)
+        .zip(AgeIdentity::parse(line).ok())
+        .and_then(|(sealed, identity)| identity.open(&sealed));
+    let Some(clear) = clear else {
         return Ok(None);
-    }
-    read(&answer.out, host, line)
+    };
+    read(str::from_utf8(&clear).unwrap_or_default(), host, line)
         .map(Some)
         .map_err(|wrong| format!("{file} {wrong} Nothing was changed."))
 }

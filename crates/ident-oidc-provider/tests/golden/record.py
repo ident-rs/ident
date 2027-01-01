@@ -51,6 +51,9 @@ TOLD=('https://app.example/bye?from=id',1); ROLE=('app_role',[('staff','Editor')
 INC=bytes(range(0x40,0x50))
 G['client-nobody']=client(None,0,1,0,[URI],admit=0)
 G['client-whole']=client(B,0,0,0,[URI],1,groups=('admin','staff'),name='Fotos für alle',told=TOLD,role=ROLE,post=True,inc=INC)
+# a client that wants one `amr` has a tag of its own, and the value at its end
+def wants(amr,row): return rec(15,row[2:]+text(amr))
+G['client-amr']=wants('pop',G['client-whole'])
 G['code']=code(B,'n-0S6_WzA2Mj',True,sess=SESS)
 G['code-bare']=code(None,None,False,sc=('openid',))
 G['code-resource']=code(B,None,True,sc=('offline_access','openid','read'),res=API[0])
@@ -94,6 +97,9 @@ G['notice']=notice(); G['notice-session']=notice(sid='sid-1'); G['notice-spare']
 bad={}
 bad['bad-offline-flag']=rec(7,A+scopes(['openid'])+u8(2)+u64(T2))
 bad['bad-option-flag']=spent(C,None)[:-9]+u8(2)+u64(T2)
+bad['bad-client-amr-unknown']=wants('password',G['client-whole'])
+bad['bad-client-amr-plain']=G['client-whole']+text('pop')
+bad['bad-client-amr-machine']=wants('pop',G['client-machine'])
 bad['bad-pkce-tag']=client(None,2,1,0,[URI])
 bad['bad-refresh-tag']=client(B,0,2,0,[URI])
 bad['bad-device-grant-tag']=client(B,0,1,0,[URI],device=2)
@@ -215,7 +221,7 @@ PROFB=profile('u'*64,'l'*64+'@'+'d'*63+'.'+'d'*63+'.'+'d'*61,True,'\U0001F600'*6
 HALF=['https://a.example/%d'%i+'a'*1005 for i in range(8)]
 TOLDB=(HALF[7],1); ROLEB=('r'*128,[(g,'v'*64) for g in GRB[:8]])
 bounds=[('tombstone',G['tombstone']),
- ('client',client(B,1,1,1,HALF,device=1,fresh=1,out=HALF[:7],groups=GRB[:32],name='\U0001F600'*64,told=TOLDB,role=ROLEB,post=True,inc=INC,res=[('https://a.example/%d'%i+'a'*2029,SC) for i in range(2)])),
+ ('client',wants('retina',client(B,1,1,1,HALF,device=1,fresh=1,out=HALF[:7],groups=GRB[:32],name='\U0001F600'*64,told=TOLDB,role=ROLEB,post=True,inc=INC,res=[('https://a.example/%d'%i+'a'*2029,SC) for i in range(2)]))),
  ('code',code(B,OPQ,True,sc=SC,sub=SUB,uri=BURI,sess=SESSB,res=BURI)),
  ('code-spent',G['code-spent']),
  ('refresh',refresh(SC,SESSB,2**32-1,SUB,BURI)),

@@ -1,6 +1,6 @@
-import { refused } from './api.ts';
-import type { Refusal } from './api.ts';
-import { confirming, reasonOf } from './confirm.ts';
+import { referred, refused } from './api.ts';
+import type { Answer, Refusal } from './api.ts';
+import { confirming, reasonOf, wantsPasskey } from './confirm.ts';
 import type { Confirmation, Ports as Proving, State as Proof } from './confirm.ts';
 import { count, text } from './own.ts';
 import { meOf } from './people.ts';
@@ -9,11 +9,11 @@ import { isName } from './resume.ts';
 
 export type Question = { ticket: string; client: string; name: string; scope: string; resource: string; started: number; expires: number };
 
-export type State = Proof | 'loading' | 'unread' | 'ready' | 'sending' | 'question' | 'allowed' | 'denied' | 'mistyped' | 'missing' | 'forbidden' | 'over' | 'lost' | 'stranger' | 'signed-out';
+export type State = Proof | 'passkey' | 'no-passkey' | 'loading' | 'unread' | 'ready' | 'sending' | 'question' | 'allowed' | 'denied' | 'mistyped' | 'missing' | 'forbidden' | 'over' | 'lost' | 'stranger' | 'signed-out';
 
 export type Fields = Readonly<Record<string, string>>;
 
-export type Shown = { me: Me | null; question: Question | null; proving: boolean; fields: Fields };
+export type Shown = { me: Me | null; question: Question | null; proving: boolean; passkey: boolean; fields: Fields };
 
 export type Ports = Pick<Proving, 'request' | 'asserted'> & { show: (state: State, shown: Shown) => void; go: (to: string) => void };
 
@@ -23,7 +23,7 @@ type End = [State, Fields?];
 
 const FAILED: End = ['failed'];
 // `rejected` has another meaning at each route
-const REASONS: Partial<Record<Refusal['reason'], State>> = { missing: 'missing', forbidden: 'forbidden', anonymous: 'signed-out', 'step-up': 'unproven' };
+const reasonsOf = (answer: Answer): Partial<Record<Refusal['reason'], State>> => ({ missing: 'missing', forbidden: 'forbidden', anonymous: 'signed-out', 'step-up': wantsPasskey(answer) ? 'no-passkey' : 'unproven' });
 const OPEN: readonly State[] = ['unproven', 'lost', 'busy', 'limited'];
 
 /** Whatever is no letter is dropped. */
@@ -51,8 +51,8 @@ export const typing = ({ request, asserted, show, go }: Ports): Presses => {
     let me: Me | null = null;
     let question: Question | null = null;
     let working = false;
-    const tell = (state: State, fields: Fields = {}): void => show(state, { me, question, proving: waits(), fields });
-    const { ask, prove, no, waits } = confirming({ request, asserted, me: () => me, tell, on: () => tell('sending'), over: () => {} });
+    const tell = (state: State, fields: Fields = {}): void => show(state === 'prove' && passkey() ? 'passkey' : state, { me, question, proving: waits(), passkey: passkey(), fields });
+    const { ask, prove, no, waits, passkey } = confirming({ request, asserted, me: () => me, tell, on: () => tell('sending'), over: () => {} });
 
     const alone = async (work: () => Promise<End>): Promise<void> => {
         if (working) return;
@@ -75,7 +75,7 @@ export const typing = ({ request, asserted, show, go }: Ports): Presses => {
                     return ['signed-out'];
                 }
                 me = 'body' in answer ? meOf(answer.body) : null;
-                return [me === null ? 'unread' : 'ready'];
+                return me !== null ? ['ready'] : ['unread', 'refusal' in answer ? referred(answer.refusal) : {}];
             }),
         type: (typed) =>
             alone(async () => {
@@ -83,7 +83,7 @@ export const typing = ({ request, asserted, show, go }: Ports): Presses => {
                 if (me === null || code === '') return ['mistyped'];
                 tell('sending');
                 const answer = await ask('POST', '/api/v1/device/verify', { user_code: code });
-                if ('refusal' in answer) return refused<State>(answer.refusal, { ...REASONS, rejected: 'stranger', malformed: 'mistyped' });
+                if ('refusal' in answer) return refused<State>(answer.refusal, { ...reasonsOf(answer), rejected: 'stranger', malformed: 'mistyped' });
                 question = questionOf(answer.body);
                 return question === null ? FAILED : ['question'];
             }),
@@ -93,7 +93,7 @@ export const typing = ({ request, asserted, show, go }: Ports): Presses => {
                 const { ticket, client, scope } = question;
                 tell('sending');
                 const answer = await ask('POST', '/api/v1/device/approve', { ticket, ...(allow && { client_id: client, scope }) });
-                if ('refusal' in answer) return refused<State>(answer.refusal, { ...REASONS, rejected: 'over', malformed: 'over', unreachable: 'lost' });
+                if ('refusal' in answer) return refused<State>(answer.refusal, { ...reasonsOf(answer), rejected: 'over', malformed: 'over', unreachable: 'lost' });
                 return [allow ? 'allowed' : 'denied'];
             }),
     };

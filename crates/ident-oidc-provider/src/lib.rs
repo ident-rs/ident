@@ -2,6 +2,7 @@ mod access;
 mod admission;
 mod alg;
 mod as_metadata;
+mod asking;
 mod assertion;
 mod authorize;
 mod client;
@@ -88,6 +89,8 @@ pub use record::{
 pub use refresh::MAX_ROTATIONS;
 pub use resource::{MAX_RESOURCE_GRANTS, Resource, ResourceGrant, ResourceId, ResourceRecord};
 pub use respond::Refused;
-pub use step::{Closed, Commit, Load, NeedConsent, NeedLogin, Outcome, SignRequest, Step, drive};
+pub use step::{
+    Asking, Closed, Commit, Load, NeedConsent, NeedLogin, Outcome, SignRequest, Step, drive,
+};
 pub use subject::{Generation, SubjectState, SubjectWait};
 pub use uri::{BackchannelLogout, RedirectUri};

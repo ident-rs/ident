@@ -1,0 +1,97 @@
+{
+  "main_module": "entry.mjs",
+  "bindings": [
+    {
+      "name": "IDENT_MAIL_FROM",
+      "type": "plain_text",
+      "text": "id@example.org"
+    },
+    {
+      "name": "IDENT_TEST",
+      "type": "plain_text",
+      "text": "text with \"quotes\""
+    },
+    {
+      "name": "MAIL",
+      "type": "send_email"
+    },
+    {
+      "name": "ACCOUNTS",
+      "type": "durable_object_namespace",
+      "class_name": "IdentAccount"
+    },
+    {
+      "name": "PROVIDER",
+      "type": "durable_object_namespace",
+      "class_name": "IdentProvider"
+    },
+    {
+      "type": "queue",
+      "name": "FOLLOWUPS",
+      "queue_name": "ident-followups"
+    },
+    {
+      "type": "queue",
+      "name": "LOGOUTS",
+      "queue_name": "logout-notices"
+    },
+    {
+      "type": "queue",
+      "name": "OPERATOR_ANSWERS",
+      "queue_name": "operator-answers"
+    },
+    {
+      "name": "BACKUPS",
+      "type": "r2_bucket",
+      "bucket_name": "sign-in-backups"
+    },
+    {
+      "name": "LIMIT_LOGIN",
+      "type": "ratelimit",
+      "namespace_id": "942582365",
+      "simple": {
+        "limit": 30,
+        "period": 60
+      }
+    },
+    {
+      "name": "HASHER",
+      "type": "service",
+      "service": "ident-hasher"
+    }
+  ],
+  "compatibility_date": "2026-11-20",
+  "compatibility_flags": [
+    "webcrypto_modern_algorithms",
+    "global_fetch_strictly_public"
+  ],
+  "code_update_strategy": {
+    "mode": "deferred",
+    "max_delay": 300
+  },
+  "exports": {
+    "IdentAccount": {
+      "type": "durable-object",
+      "storage": "sqlite"
+    },
+    "IdentProvider": {
+      "type": "durable-object",
+      "storage": "sqlite"
+    }
+  },
+  "keep_bindings": [
+    "secret_text",
+    "secret_key"
+  ],
+  "observability": {
+    "enabled": true,
+    "redact_query_string": true,
+    "logs": {
+      "enabled": true,
+      "invocation_logs": false
+    },
+    "traces": {
+      "enabled": false
+    }
+  }
+}

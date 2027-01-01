@@ -430,42 +430,42 @@ impl<K: StoreKey + Debug, R: Clone + PartialEq + Debug> Case<'_, K, R> {
     where
         S::Error: Debug,
     {
-        let guards = self.build(|b, c| (0..128).fold(b, |b, n| b.expect_absent(c.k(n))));
-        self.applies(s, &guards, "128 guards apply");
-        let creates = self.build(|b, c| (0..64).fold(b, |b, n| b.create(c.k(n), c.r(n), None)));
-        self.applies(s, &creates, "64 creates apply");
+        let guards = self.build(|b, c| (0..=255).fold(b, |b, n| b.expect_absent(c.k(n))));
+        self.applies(s, &guards, "256 guards apply");
+        let creates = self.build(|b, c| (0..=255).fold(b, |b, n| b.create(c.k(n), c.r(n), None)));
+        self.applies(s, &creates, "256 creates apply");
         let seen = self.all(s);
         let updates = self.build(|b, c| {
             seen.iter()
-                .zip(0..)
-                .fold(b, |b, (row, n)| b.update(c.k(n), row, c.r(n + 64), None))
+                .zip(0..=255)
+                .fold(b, |b, (row, n)| b.update(c.k(n), row, c.r(255 - n), None))
         });
-        self.applies(s, &updates, "64 updates apply");
+        self.applies(s, &updates, "256 updates apply");
         let seen = self.all(s);
         assert!(
             seen.iter()
-                .zip(0..)
-                .all(|(row, n)| row.record() == &self.r(n + 64)),
+                .zip(0..=255)
+                .all(|(row, n)| row.record() == &self.r(255 - n)),
             "{}",
             self.fail("every row updated")
         );
         let deletes = self.build(|b, c| {
             seen.iter()
-                .zip(0..)
+                .zip(0..=255)
                 .fold(b, |b, (row, n)| b.delete(c.k(n), row))
         });
-        self.applies(s, &deletes, "64 deletes apply");
+        self.applies(s, &deletes, "256 deletes apply");
         assert!(
-            (0..64).all(|n| self.row(s, n).is_none()),
+            (0..=255).all(|n| self.row(s, n).is_none()),
             "{}",
             self.fail("every row deleted")
         );
-        let again = self.build(|b, c| (0..64).fold(b, |b, n| b.create(c.k(n), c.r(n), None)));
-        self.applies(s, &again, "64 creates apply over deleted rows");
-        let consumes = self.build(|b, c| (0..64).fold(b, |b, n| b.consume(c.k(n))));
-        self.applies(s, &consumes, "64 consumes apply");
+        let again = self.build(|b, c| (0..=255).fold(b, |b, n| b.create(c.k(n), c.r(n), None)));
+        self.applies(s, &again, "256 creates apply over deleted rows");
+        let consumes = self.build(|b, c| (0..=255).fold(b, |b, n| b.consume(c.k(n))));
+        self.applies(s, &consumes, "256 consumes apply");
         assert!(
-            (0..64).all(|n| self.row(s, n).is_none()),
+            (0..=255).all(|n| self.row(s, n).is_none()),
             "{}",
             self.fail("every row consumed")
         );
@@ -475,7 +475,7 @@ impl<K: StoreKey + Debug, R: Clone + PartialEq + Debug> Case<'_, K, R> {
     where
         S::Error: Debug,
     {
-        (0..64)
+        (0..=255)
             .map(|n| {
                 self.row(s, n)
                     .unwrap_or_else(|| panic!("{}", self.fail("every row written")))

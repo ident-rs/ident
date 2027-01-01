@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { test } from 'node:test';
-import { fixtures, guide, pictured, texts, tiles } from '../fixtures/home.ts';
+import { fixtures, guide, message, pictured, texts, tiles } from '../fixtures/home.ts';
 import { send } from '../script/api.ts';
 import { blocksOf } from '../script/prose.ts';
 import { plain, sizeOf } from '../script/picture.ts';
@@ -22,7 +22,7 @@ const page = (t, answers = {}) => {
     const host = { [ME]: json({ id: 'id-ada', name: 'Ada Lovelace', role: 'admin' }), [LIST]: json({ services: tiles }), [GUIDE]: json(guide), ...answers };
     const seen = { sent: [], shown: [], people: [], went: [], last: null };
     t.mock.method(globalThis, 'fetch', async (path, { method, headers, body }) => {
-        assert.deepEqual([headers, body], [{}, null]);
+        assert.deepEqual([headers, body], [method === 'GET' ? {} : { 'Ident-Account': 'id-ada' }, null]);
         seen.sent.push(`${method} ${path}`);
         return host[`${method} ${path}`]();
     });
@@ -35,11 +35,11 @@ test('each place that is opened is read, with the account', async (t) => {
     const { open, seen } = page(t, { [LIST]: () => json({ services: lists.shift() })() });
     await open('');
     const me = { id: 'id-ada', name: 'Ada Lovelace', admin: true };
-    assert.deepEqual([seen.shown, seen.last], [['loading', 'list'], { me, tiles, texts: NONE, guide: null, fields: {} }]);
+    assert.deepEqual([seen.shown, seen.last], [['loading', 'list'], { me, tiles, texts: NONE, reminders: [], guide: null, kept: false, as: null, fields: {} }]);
     await open(PHOTOS.id);
-    assert.deepEqual(seen.last, { me, tiles, texts: NONE, guide, fields: {} });
+    assert.deepEqual(seen.last, { me, tiles, texts: NONE, reminders: [], guide, kept: false, as: null, fields: {} });
     await open('');
-    assert.deepEqual(seen.last, { me, tiles: [BOOKS], texts: NONE, guide: null, fields: {} });
+    assert.deepEqual(seen.last, { me, tiles: [BOOKS], texts: NONE, reminders: [], guide: null, kept: false, as: null, fields: {} });
     assert.deepEqual([seen.sent, seen.shown.slice(2)], [[ME, LIST, ME, GUIDE, ME, LIST], ['reading', 'guide', 'loading', 'list']]);
 });
 
@@ -269,7 +269,57 @@ test('a write-up of 8,000 characters is read at once, whatever is in it', () => 
 });
 
 test('the page has a text for each state that is not its content, and no script writes HTML', () => {
-    const texts = [...read('pages/home.html').matchAll(/<template id="say-([a-z-]+)">/g)].map((m) => m[1]);
-    assert.deepEqual(['list', 'empty', 'guide', ...texts].sort(), Object.keys(fixtures).sort());
-    for (const name of ['home', 'prose', 'tiles', 'say', 'large']) assert.doesNotMatch(read(`script/${name}.ts`), /innerHTML|outerHTML|insertAdjacentHTML|DOMParser|document\.write/);
+    const texts = [...(read('pages/home.html') + read('parts/proof.html')).matchAll(/<template id="say-([a-z-]+)">/g)].map((m) => m[1]);
+    assert.deepEqual(['list', 'empty', 'guide', 'as', 'seen', 'prove', ...texts].sort(), Object.keys(fixtures).sort());
+    for (const name of ['home', 'prose', 'tiles', 'say', 'large', 'reminders', 'seeing']) assert.doesNotMatch(read(`script/${name}.ts`), /innerHTML|outerHTML|insertAdjacentHTML|DOMParser|document\.write/);
+});
+
+const DISMISS = `DELETE /api/v1/reminders/${message.id}`;
+const done = () => new Response(null, { status: 204 });
+const reminded = (t, answers) => page(t, { [LIST]: json({ services: tiles, reminders: [message, { kind: 'one-passkey' }] }), ...answers });
+
+test('a dismissed message goes once the host confirms it, or has it no more, and not before', async (t) => {
+    for (const answer of [done, problem('missing', 404)]) {
+        const { promise, resolve } = Promise.withResolvers();
+        const { open, dismiss, seen } = reminded(t, { [DISMISS]: () => promise });
+        await open('');
+        const pressed = [dismiss(message.id), dismiss(message.id)];
+        assert.deepEqual([seen.last.reminders.length, seen.shown], [2, ['loading', 'list']]);
+        resolve(answer());
+        await Promise.all(pressed);
+        assert.deepEqual([seen.last.reminders, seen.shown.at(-1), seen.sent], [[{ kind: 'one-passkey' }], 'list', [ME, LIST, DISMISS]]);
+        t.mock.restoreAll();
+    }
+});
+
+test('a dismissal that is refused leaves the message and the list, and can be pressed again', async (t) => {
+    const answers = [problem('busy', 503), problem('limited', 429, { 'Retry-After': '60' }), () => Promise.reject(new TypeError('no network')), problem('server', 500), done];
+    const { open, dismiss, seen } = reminded(t, { [DISMISS]: () => answers.shift()() });
+    await open('');
+    for (const said of ['busy', 'limited 60', 'unreachable', 'failed']) {
+        await dismiss(message.id);
+        assert.deepEqual([seen.shown.at(-1), seen.last.kept, seen.last.tiles, seen.last.reminders.length], [said, true, tiles, 2]);
+    }
+    await dismiss(message.id);
+    assert.deepEqual([seen.shown.at(-1), seen.last.kept, seen.last.reminders.length], ['list', false, 1]);
+});
+
+test('a dismissal under a session that is over or somebody else\'s reads the page again', async (t) => {
+    const people = [{ id: 'id-ada', name: 'Ada Lovelace', role: 'admin' }, { id: 'id-grace', name: 'Grace Hopper', role: 'member' }];
+    const lists = [{ services: tiles, reminders: [message] }, { services: [BOOKS] }];
+    const { open, dismiss, seen } = page(t, { [ME]: () => json(people.shift())(), [LIST]: () => json(lists.shift())(), [DISMISS]: problem('anonymous', 403) });
+    await open('');
+    await dismiss(message.id);
+    assert.deepEqual([seen.last.me.name, seen.last.tiles, seen.last.reminders], ['Grace Hopper', [BOOKS], []]);
+});
+
+test('a dismissal that is answered while a guide shows does not leave the guide', async (t) => {
+    const { promise, resolve } = Promise.withResolvers();
+    const { open, dismiss, seen } = reminded(t, { [DISMISS]: () => promise });
+    await open('');
+    const pressed = dismiss(message.id);
+    await open(PHOTOS.id);
+    resolve(done());
+    await pressed;
+    assert.deepEqual([seen.shown.at(-1), seen.last.guide], ['guide', guide]);
 });

@@ -1,9 +1,9 @@
 use std::collections::BTreeMap;
 
 use ident_accounts::{
-    AccountId, AuditCursor, Config, Core, Delivery, Email, FullName, Group, Groups, Invitee, Key,
-    KeyVersion, PepperVersion, Refusal, Role, RosterPage, Secrets, ServiceName, SessionToken,
-    SetupToken, Step, Username,
+    AccountId, AccountView, AuditCursor, Config, Core, Delivery, Email, FullName, Group, Groups,
+    Invitee, Key, KeyVersion, PepperVersion, Refusal, Role, RosterPage, Secrets, ServiceName,
+    SessionId, SessionToken, SetupToken, Step, Username,
 };
 use ident_base::{Digest, Secret, b64url_decode, b64url_encode};
 use ident_testkit::seeded;
@@ -176,17 +176,6 @@ pub(crate) fn note(rows: &mut Rows, account: &AccountId, event: &[u8], by: By<'_
     Ok(())
 }
 
-pub(crate) fn acted(rows: &mut Rows, target: &AccountId, action: u8) -> Check {
-    let event = [&[24][..], &raw(target)?, &[action]].concat();
-    note(rows, &acct(BOSS)?, &event, BY_BOSS)
-}
-
-pub(crate) fn acted_on(rows: &Rows, at: u64) -> Any<AccountId> {
-    let row = rows.get(&Key::Audit(acct(BOSS)?, at)).ok_or("no entry")?;
-    let named = row.get(11..27).ok_or("no target")?;
-    Ok(AccountId::parse(&b64url_encode(named))?)
-}
-
 pub(crate) struct Office {
     pub(crate) w: World,
     pub(crate) boss: SessionToken,
@@ -262,17 +251,38 @@ pub(crate) fn told<T: 'static>(
     Ok(w.drive(step)?.0.into_parts().0.err())
 }
 
+/// An account as the administrator's page shows it.
+pub(crate) fn shown(
+    w: &mut World,
+    token: &SessionToken,
+    who: &AccountId,
+    now: u64,
+) -> Any<Option<AccountView>> {
+    let step = w.core.user(token, who, at(now));
+    Ok(w.drive(step)?.0.into_parts().0.ok())
+}
+
+pub(crate) fn email_of(
+    w: &mut World,
+    token: &SessionToken,
+    who: &AccountId,
+    now: u64,
+) -> Any<Email> {
+    let view = shown(w, token, who, now)?;
+    view.map_or_else(|| address("ada"), |view| Ok(view.email().clone()))
+}
+
 pub(crate) type Op = fn(&mut World, &SessionToken, &AccountId, u64, Option<usize>) -> Told;
 
-pub(crate) const CHANGES: [(&str, Op, u8, u8); 12] = [
+pub(crate) const CHANGES: [(&str, Op, u8); 12] = [
     (
         "invite",
         |w, t, _, now, cut| {
             let person = invitee("grace", "grace", Role::Member)?;
-            let step = w.core.invite(t, person, Delivery::Copy, at(now));
+            let account = w.newcomer();
+            let step = (w.core).invite(t, &account, person, Delivery::Copy, at(now));
             told(w, step, cut)
         },
-        0,
         6,
     ),
     (
@@ -281,7 +291,6 @@ pub(crate) const CHANGES: [(&str, Op, u8, u8); 12] = [
             let step = w.core.admin_link(t, who, at(now));
             told(w, step, cut)
         },
-        1,
         16,
     ),
     (
@@ -290,7 +299,6 @@ pub(crate) const CHANGES: [(&str, Op, u8, u8); 12] = [
             let step = w.core.disable(t, who, at(now));
             told(w, step, cut)
         },
-        2,
         20,
     ),
     (
@@ -299,7 +307,6 @@ pub(crate) const CHANGES: [(&str, Op, u8, u8); 12] = [
             let step = w.core.enable(t, who, at(now));
             told(w, step, cut)
         },
-        3,
         21,
     ),
     (
@@ -308,7 +315,6 @@ pub(crate) const CHANGES: [(&str, Op, u8, u8); 12] = [
             let step = w.core.delete(t, who, at(now));
             told(w, step, cut)
         },
-        4,
         22,
     ),
     (
@@ -319,18 +325,17 @@ pub(crate) const CHANGES: [(&str, Op, u8, u8); 12] = [
             let step = w.core.set_groups(t, who, none, groups, at(now));
             told(w, step, cut)
         },
-        5,
         19,
     ),
     (
         "change_email",
         |w, t, who, now, cut| {
+            let from = email_of(w, t, who, now)?;
             let step = w
                 .core
-                .change_email(t, who, address("lovelace")?, false, at(now));
+                .change_email(t, who, from, address("lovelace")?, false, at(now));
             told(w, step, cut)
         },
-        6,
         18,
     ),
     (
@@ -339,27 +344,26 @@ pub(crate) const CHANGES: [(&str, Op, u8, u8); 12] = [
             let step = w.core.user_sessions_end(t, who, at(now));
             told(w, step, cut)
         },
-        7,
         5,
     ),
     (
         "set_end",
         |w, t, who, now, cut| {
-            let step = w.core.set_end(t, who, Some(at(END)), at(now));
+            let from = shown(w, t, who, now)?.and_then(|view| view.end());
+            let step = w.core.set_end(t, who, from, Some(at(END)), at(now));
             told(w, step, cut)
         },
-        8,
         25,
     ),
     (
         "change_name",
         |w, t, who, now, cut| {
-            let step = w
-                .core
-                .change_name(t, who, FullName::parse("Ada L")?, at(now));
+            let to = FullName::parse("Ada L")?;
+            let from =
+                shown(w, t, who, now)?.map_or_else(|| to.clone(), |view| view.name().clone());
+            let step = w.core.change_name(t, who, from, to, at(now));
             told(w, step, cut)
         },
-        9,
         27,
     ),
     (
@@ -368,7 +372,6 @@ pub(crate) const CHANGES: [(&str, Op, u8, u8); 12] = [
             let step = w.core.vouch(t, who, address("ada")?, at(now));
             told(w, step, cut)
         },
-        10,
         28,
     ),
     (
@@ -377,7 +380,6 @@ pub(crate) const CHANGES: [(&str, Op, u8, u8); 12] = [
             let step = w.core.open(t, who, at(now));
             told(w, step, cut)
         },
-        11,
         29,
     ),
 ];
@@ -401,25 +403,45 @@ pub(crate) const READS: [(&str, Op); 4] = [
     }),
 ];
 
+const ONES: [(&str, Op); 3] = [
+    ("set_role", |w, t, who, now, cut| {
+        let step = w.core.set_role(t, who, Role::Member, Role::Admin, at(now));
+        told(w, step, cut)
+    }),
+    ("mail_link", |w, t, who, now, cut| {
+        let step = w.core.mail_link(t, who, at(now));
+        told(w, step, cut)
+    }),
+    ("user_session_end", |w, t, who, now, cut| {
+        let session = SessionId::parse(&ident_base::b64url_encode(&[ADA; 16]))?;
+        let step = w.core.user_session_end(t, who, &session, at(now));
+        told(w, step, cut)
+    }),
+];
+
 pub(crate) fn gated() -> impl Iterator<Item = (&'static str, Op)> {
     let changes = CHANGES.into_iter().map(|(name, op, ..)| (name, op));
-    changes.chain(READS)
+    changes.chain(READS).chain(ONES)
 }
 
 pub(crate) fn unfounded() -> Any<(World, SetupToken)> {
     let mut w = World::new()?;
     let token = SetupToken::generate(&mut seeded(30));
+    w.core = with_setup(&token)?;
+    Ok((w, token))
+}
+
+pub(crate) fn with_setup(token: &SetupToken) -> Any<Core> {
     let secrets = Secrets::new(
         KeyVersion::new(2),
         Secret::new([0x51; 32]),
         PepperVersion::new(1),
     );
-    w.core = Core::new(Config::new(
+    Ok(Core::new(Config::new(
         RpId::parse("example.org")?,
         Origin::parse("https://example.org")?,
         ServiceName::parse("Example & Co")?,
         secrets,
         Some(token.digest()),
-    ));
-    Ok((w, token))
+    )))
 }

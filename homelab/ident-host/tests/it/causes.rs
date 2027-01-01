@@ -44,16 +44,17 @@ impl Home {
         let site = Site::new()?;
         let entry = |id: &str, uri: &str, groups: &str| {
             let told = format!(r#""backchannel_logout_uri":"{uri}","groups":{groups}"#);
-            entry_of(id).replace(r#""groups":"everybody""#, &told)
+            entry_of(id).replace(r#""groups":["staff"]"#, &told)
         };
         let list = listing(&format!(
             r#"{{"clients":[{},{}]}}"#,
-            entry("wiki", WIKI, r#""everybody""#),
+            entry("wiki", WIKI, r#"["readers","staff"]"#),
             entry("files", FILES, r#"["staff"]"#)
         ))?;
         let (bob, _, codes) = joined(&site.rig, site.live.token())?;
         let (mem, core) = (&site.rig.mem, &site.rig.core);
         mem.post.open(&[1]);
+        mem.define(&["ops", "readers"])?;
         let staff = ok(Groups::new(vec![ok(Group::parse("staff"))?]))?;
         let none = ok(Groups::new(Vec::new()))?;
         let step = core.set_groups(site.live.token(), &bob, none, staff, mem.clock());
@@ -328,7 +329,13 @@ const CAUSES: [Cause; 15] = [
     ),
     (
         "another email address",
-        |home| home.ada_does("PUT", "/email", r#"{"email":"robert@example.org"}"#),
+        |home| {
+            home.ada_does(
+                "PUT",
+                "/email",
+                r#"{"from":"bob@example.org","email":"robert@example.org"}"#,
+            )
+        },
         || both(false),
     ),
     (
@@ -348,12 +355,24 @@ const CAUSES: [Cause; 15] = [
     ),
     (
         "a last day in the past",
-        |home| home.ada_does("PUT", "/end", &format!(r#"{{"end":{}}}"#, T0 - 1)),
+        |home| {
+            home.ada_does(
+                "PUT",
+                "/end",
+                &format!(r#"{{"from":null,"end":{}}}"#, T0 - 1),
+            )
+        },
         || both(false),
     ),
     (
         "a lost group",
-        |home| home.ada_does("PUT", "/groups", r#"{"from":["staff"],"groups":[]}"#),
+        |home| {
+            home.ada_does(
+                "PUT",
+                "/groups",
+                r#"{"from":["staff"],"groups":["readers"]}"#,
+            )
+        },
         || vec![(FILES.to_owned(), false)],
     ),
     (
@@ -420,7 +439,7 @@ fn a_removed_password_tells_the_applications_of_the_session_it_opened() -> Check
 fn a_last_day_is_told_when_what_began_before_it_is_over() -> Check {
     let home = Home::new()?;
     let end = T0 + 1_000;
-    home.ada_does("PUT", "/end", &format!(r#"{{"end":{end}}}"#))?;
+    home.ada_does("PUT", "/end", &format!(r#"{{"from":null,"end":{end}}}"#))?;
     assert_eq!(home.rest()?, 0);
     let come = end + LAST_DAY_SETTLE_SECS;
     assert_eq!(home.swept(come - 1)?.ended, 0);

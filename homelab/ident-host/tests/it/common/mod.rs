@@ -3,6 +3,7 @@ pub(crate) mod answer;
 pub(crate) mod custody;
 pub(crate) mod enrol;
 pub(crate) mod hash;
+pub(crate) mod log;
 pub(crate) mod login;
 pub(crate) mod member;
 pub(crate) mod pages;
@@ -30,7 +31,8 @@ use http::header::LOCATION;
 use http::header::SET_COOKIE;
 use http::{Request, Response, StatusCode};
 use ident_accounts::{
-    BreachRange, BrowserToken, Core, SESSION_COOKIE, SessionToken, SetupToken, Visit,
+    AccountId, BreachRange, BrowserToken, Core, SESSION_COOKIE, SessionId, SessionToken,
+    SetupToken, Visit,
 };
 use ident_base::{
     BrowserBinding, Codec, Conflict, Effect, EffectId, Entropy, List, Purge, Receipt, Rows,
@@ -44,9 +46,10 @@ use ident_host::{
 };
 use ident_jose::{AnySigner, Kid, SigningAlg};
 use ident_oidc_provider::{
-    Admission, Browser, Client, ClientId, ConsentPolicy, Decision, IssuerUrl, KeyLead, KeyPurpose,
-    Lifetimes, LogoutRequest, Outcome, Pkce, Provider, PublishedKey, Record, RedirectUri, Refresh,
-    Registration, SigningKeys, Step, Ticket, TokenAlg, drive, register,
+    Admission, Browser, Client, ClientId, ConsentPolicy, Decision, Group, IssuerUrl, KeyLead,
+    KeyPurpose, Lifetimes, LogoutRequest, Outcome, Pkce, Provider, PublishedKey, Record,
+    RedirectUri, Refresh, Registration, SigningKeys, Step, SubjectState, SubjectWait, Ticket,
+    TokenAlg, drive, register,
 };
 use ident_testkit::{Framed, MemStore, Seeded, seeded, vector};
 use ident_webauthn_rp::RpId;
@@ -249,6 +252,9 @@ pub(crate) struct Mem {
     pub(crate) minted: RefCell<Vec<EffectId>>,
     pub(crate) named: RefCell<Vec<EffectId>>,
     pub(crate) seed: Cell<u64>,
+    /// The seed of a request that writes to the log, and how often it drew since: its effects
+    /// must not have one id.
+    logging: Cell<Option<(u64, u64)>>,
     pub(crate) draws: Cell<usize>,
     pub(crate) fresh: Cell<bool>,
     pub(crate) now: Cell<u64>,
@@ -262,6 +268,7 @@ pub(crate) struct Mem {
     pub(crate) corpus: RefCell<Result<Vec<u8>, OutboundError>>,
     pub(crate) hasher: hash::Hashing,
     pub(crate) last_backup: Cell<LastBackup>,
+    pub(crate) backup_reads: Cell<usize>,
     pub(crate) later: RefCell<Vec<Later>>,
     refuse: Refuse,
 }
@@ -278,6 +285,7 @@ impl Mem {
             minted: RefCell::new(Vec::new()),
             named: RefCell::new(Vec::new()),
             seed: Cell::new(100),
+            logging: Cell::default(),
             draws: Cell::new(0),
             fresh: Cell::new(false),
             now: Cell::new(T0 + 5),
@@ -291,9 +299,20 @@ impl Mem {
             corpus: RefCell::new(Err(OutboundError::Unavailable)),
             hasher: hash::Hashing::default(),
             last_backup: Cell::new(LastBackup::Off),
+            backup_reads: Cell::new(0),
             later: RefCell::new(Vec::new()),
             refuse: Refuse,
         }
+    }
+
+    pub(crate) fn define(&self, groups: &[&str]) -> Check {
+        let mut row = vec![1];
+        for group in groups {
+            row.extend(u8::try_from(group.len()));
+            row.extend_from_slice(group.as_bytes());
+        }
+        let effect = Effect::created(&mut seeded(99), ProviderKey::Groups, row, None);
+        ok(ok(self.store.borrow_mut().apply(&effect, at(T0)))?).map(|_| ())
     }
 
     pub(crate) fn script(&self, nth: usize, script: Script) {
@@ -422,6 +441,10 @@ impl Mem {
 
 impl ObjectRpc for Mem {
     async fn load(&self, object: &Object, frame: Vec<u8>) -> Result<Vec<u8>, RpcError> {
+        let head = ProviderKey::LogHead.encode();
+        if frame.windows(head.len()).any(|bytes| bytes == head) && self.logging.get().is_none() {
+            self.logging.set(Some((self.seed.get(), 1)));
+        }
         self.call(object, "load", &frame)
     }
 
@@ -529,16 +552,16 @@ impl Shell for Mem {
 
     fn entropy(&self) -> Seeded {
         self.draws.set(self.draws.get().saturating_add(1));
+        let seed = self.seed.get();
+        let logging = self.logging.get().filter(|one| one.0 == seed);
+        let (_, drawn) = logging.unwrap_or_default();
+        self.logging.set((drawn > 0).then_some((seed, drawn + 1)));
         let more = if self.fresh.get() {
-            self.draws.get()
+            u64::try_from(self.draws.get()).unwrap_or(0)
         } else {
-            0
+            drawn.saturating_mul(1_000_000)
         };
-        seeded(
-            self.seed
-                .get()
-                .saturating_add(u64::try_from(more).unwrap_or(0)),
-        )
+        seeded(seed.saturating_add(more))
     }
 
     fn now(&self) -> UnixTime {
@@ -558,6 +581,7 @@ impl Shell for Mem {
     }
 
     async fn last_backup(&self) -> LastBackup {
+        self.backup_reads.set(self.backup_reads.get() + 1);
         self.last_backup.get()
     }
 
@@ -655,6 +679,10 @@ impl<M: Borrow<Mem>, K: Borrow<C>, C: KeyCustody> Shell for Keyed<M, K, C> {
         self.mem.borrow().count(counter);
     }
 
+    fn event(&self, event: Event) {
+        self.mem.borrow().event(event);
+    }
+
     fn after(&self, work: Later) {
         self.mem.borrow().after(work);
     }
@@ -696,6 +724,37 @@ pub(crate) fn provider_at(issuer: &str) -> Result<Provider, String> {
     ))
 }
 
+pub(crate) fn admitted(group: &str) -> Result<Admission, String> {
+    ok(Admission::groups(vec![ok(Group::parse(group))?]))
+}
+
+/// The row of a client of `staff` as an older release wrote one that is open to everybody.
+fn opened(row: &[u8]) -> Result<Vec<u8>, String> {
+    let named = row.windows(5).position(|part| part == b"staff");
+    let named = named.ok_or("no staff in the row")?;
+    let open = |bytes: &Vec<u8>| matches!(Record::decode(bytes), Ok(Record::Client(client)) if *client.admission() == Admission::EVERYBODY);
+    let cuts = (named.saturating_sub(8)..named).flat_map(|from| (0..4).map(move |tag| (from, tag)));
+    let (_, after) = row.split_at(named + 5);
+    cuts.filter_map(|(from, tag)| Some([row.get(..from)?, &[tag], after].concat()))
+        .find(open)
+        .ok_or_else(|| "no such row".to_owned())
+}
+
+pub(crate) fn open_client(mem: &Mem, id: &str) -> Check {
+    let (now, key) = (
+        mem.clock(),
+        ProviderKey::Provider(ident_oidc_provider::Key::Client(digest(id))),
+    );
+    let mut store = mem.store.borrow_mut();
+    let row = store.contents(now).remove(&key).ok_or("no client")?;
+    let gone = ok(Effect::builder(&mut seeded(8_001))
+        .consume(key.clone())
+        .build())?;
+    ok(ok(store.apply(&gone, now))?)?;
+    let open = Effect::created(&mut seeded(8_002), key, opened(&row)?, None);
+    ok(ok(store.apply(&open, now))?).map(|_| ())
+}
+
 pub(crate) fn client_effect() -> Result<Effect<ident_oidc_provider::Key, Record>, String> {
     let mut e = seeded(1);
     let registration = ok(Registration::new(
@@ -703,7 +762,7 @@ pub(crate) fn client_effect() -> Result<Effect<ident_oidc_provider::Key, Record>
         vec![ok(RedirectUri::parse(CB))?],
         Refresh::Denied,
         TokenAlg::Rs256,
-        Admission::EVERYBODY,
+        admitted("staff")?,
     ))?;
     let client = Client::confidential(
         registration,
@@ -793,6 +852,18 @@ pub(crate) fn interop(alg: &str) -> Result<BTreeMap<String, String>, String> {
     let text = include_str!("../../../../../vectors/node-interop/keys.json");
     let mut keys: BTreeMap<String, BTreeMap<String, String>> = ok(serde_json::from_str(text))?;
     keys.remove(alg).ok_or_else(|| format!("no key {alg}"))
+}
+
+/// An answer whose `name` reads 1, where it has one.
+pub(crate) fn counted(text: &str, name: &str) -> String {
+    let member = format!(r#""{name}":"#);
+    match text.split_once(&member) {
+        Some((before, rest)) => {
+            let rest = rest.trim_start_matches(|c: char| c.is_ascii_digit());
+            format!("{before}{member}1{rest}")
+        }
+        None => text.to_owned(),
+    }
 }
 
 pub(crate) fn digest(text: &str) -> ident_base::Digest {
@@ -932,7 +1003,7 @@ impl Rig {
             .provider
             .authorize(request, &Browser::new(binding, claim), now);
         Ok(Answered {
-            outcome: answered(step, provider, now, &mut e)?,
+            outcome: answered(&self.mem, &self.core, step, provider, now, &mut e)?,
             account: account.contents(now),
         })
     }
@@ -960,7 +1031,7 @@ impl Rig {
             now,
         );
         Ok(Answered {
-            outcome: answered(step, provider, now, &mut e)?,
+            outcome: answered(&self.mem, &self.core, step, provider, now, &mut e)?,
             account: account.contents(now),
         })
     }
@@ -1004,8 +1075,11 @@ impl Rig {
             .collect()
     }
 
+    /// All but the log, which every act of an administrator writes to.
     pub(crate) fn object_contents(&self) -> BTreeMap<ProviderKey, Vec<u8>> {
-        self.mem.store.borrow().contents(self.mem.clock())
+        let mut rows = self.mem.store.borrow().contents(self.mem.clock());
+        rows.retain(|key, _| !matches!(key, ProviderKey::Log(_) | ProviderKey::LogHead));
+        rows
     }
 
     pub(crate) fn provider_rows(&self) -> BTreeMap<ProviderKey, Vec<u8>> {
@@ -1031,7 +1105,14 @@ impl Rig {
         let step = self
             .provider
             .authorize(request, &Browser::new(binding, None), now);
-        answered(step, &mut self.oracle, now, &mut seeded(seed))
+        answered(
+            &self.mem,
+            &self.core,
+            step,
+            &mut self.oracle,
+            now,
+            &mut seeded(seed),
+        )
     }
 
     pub(crate) fn oracle_fresh(
@@ -1045,7 +1126,10 @@ impl Rig {
         let step = self
             .provider
             .authorize(request, &Browser::new(token.binding(), None), now);
-        Ok((token, answered(step, &mut self.oracle, now, &mut e)?))
+        Ok((
+            token,
+            answered(&self.mem, &self.core, step, &mut self.oracle, now, &mut e)?,
+        ))
     }
 
     pub(crate) fn same_rows(&self) -> Check {
@@ -1068,27 +1152,52 @@ impl Rig {
 }
 
 fn answered(
+    mem: &Mem,
+    core: &Core,
     step: Step,
     store: &mut MemStore<ident_oidc_provider::Key, Record>,
     now: UnixTime,
     e: &mut Seeded,
 ) -> Result<Outcome, String> {
-    let mut asked = false;
+    let mut failed = None;
     let outcome = ok(drive(
         step,
         store,
         &NoSign,
-        &mut |_| {
-            asked = true;
-            None
+        &mut |wait| {
+            state(mem, core, wait, now).unwrap_or_else(|error| {
+                failed = Some(error);
+                None
+            })
         },
         now,
         e,
     ))?;
-    if asked {
-        return Err("the oracle asked for a subject".to_owned());
+    failed.map_or(Ok(outcome), Err)
+}
+
+pub(crate) fn state(
+    mem: &Mem,
+    core: &Core,
+    wait: &SubjectWait,
+    now: UnixTime,
+) -> Result<Option<SubjectState>, String> {
+    let Ok(id) = AccountId::parse(wait.subject().as_str()) else {
+        return Ok(None);
+    };
+    let session = wait.session().map(|sid| SessionId::parse(sid.as_str()));
+    let session = ok(session.transpose())?;
+    let mut rows = mem.core_store(&Object::Account(id.clone()));
+    let outcome = ok(core.subject(&id, session.as_ref(), now).drive(
+        &mut Framed::new(Lent(&mut rows)),
+        &mut |_: &BreachRange| None,
+        &mut seeded(0),
+    ))?;
+    let (view, followups, _) = outcome.into_parts();
+    if !followups.is_empty() {
+        return Err("the oracle's subject named a followup".to_owned());
     }
-    Ok(outcome)
+    view.map(|view| ok(view.state())).transpose()
 }
 
 pub(crate) fn set_cookie(response: &Response<Vec<u8>>) -> Result<&str, String> {

@@ -96,6 +96,10 @@ const fn first_party(rest: &[&[u8]]) -> Entries {
             post: api(Route::LoginPair),
             ..NONE
         },
+        [b"login", b"application"] => Entries {
+            post: api(Route::LoginApplication),
+            ..NONE
+        },
         [b"step-up", b"passkey"] => Entries {
             post: api(Route::StepUpPasskey),
             ..NONE
@@ -171,10 +175,6 @@ const fn first_party(rest: &[&[u8]]) -> Entries {
             post: api(Route::Invite),
             ..NONE
         },
-        [b"admin", b"users", b"open"] => Entries {
-            post: api(Route::OpenAll),
-            ..NONE
-        },
         [b"admin", b"users", [_, ..]] => Entries {
             get: api(Route::User),
             delete: api(Route::Delete),
@@ -212,6 +212,10 @@ const fn first_party(rest: &[&[u8]]) -> Entries {
             put: api(Route::SetEnd),
             ..NONE
         },
+        [b"admin", b"users", [_, ..], b"role"] => Entries {
+            put: api(Route::SetRole),
+            ..NONE
+        },
         [b"admin", b"users", [_, ..], b"link"] => Entries {
             post: api(Route::AdminLink),
             ..NONE
@@ -219,6 +223,10 @@ const fn first_party(rest: &[&[u8]]) -> Entries {
         [b"admin", b"users", [_, ..], b"sessions"] => Entries {
             get: api(Route::UserSessions),
             delete: api(Route::UserSessionsEnd),
+            ..NONE
+        },
+        [b"admin", b"users", [_, ..], b"sessions", [_, ..]] => Entries {
+            delete: api(Route::UserSessionEnd),
             ..NONE
         },
         [b"admin", b"users", [_, ..], b"audit"] => Entries {
@@ -245,6 +253,27 @@ const fn first_party(rest: &[&[u8]]) -> Entries {
             get: api(Route::Untold),
             ..NONE
         },
+        [b"reminders", [_, ..]] => Entries {
+            delete: api(Route::ReminderDismiss),
+            ..NONE
+        },
+        [b"admin", b"history"] => Entries {
+            get: api(Route::History),
+            ..NONE
+        },
+        [b"admin", b"export"] => Entries {
+            post: api(Route::Export),
+            ..NONE
+        },
+        [b"admin", b"messages"] => Entries {
+            get: api(Route::Messages),
+            post: api(Route::MessageSend),
+            ..NONE
+        },
+        [b"admin", b"messages", [_, ..]] => Entries {
+            delete: api(Route::MessageRemove),
+            ..NONE
+        },
         [b"admin", b"backup"] => Entries {
             get: api(Route::LastBackup),
             ..NONE
@@ -267,6 +296,16 @@ const fn first_party(rest: &[&[u8]]) -> Entries {
             post: api(Route::ApplicationSecret),
             ..NONE
         },
+        [b"admin", b"groups"] => Entries {
+            get: api(Route::Groups),
+            post: api(Route::GroupMake),
+            ..NONE
+        },
+        [b"admin", b"groups", [_, ..]] => Entries {
+            put: api(Route::GroupRename),
+            delete: api(Route::GroupRemove),
+            ..NONE
+        },
         [b"admin", b"services"] => Entries {
             get: api(Route::AdminServices),
             post: api(Route::ServiceAdd),
@@ -285,6 +324,10 @@ const fn first_party(rest: &[&[u8]]) -> Entries {
         },
         [b"admin", b"services", [_, ..], b"picture"] => Entries {
             put: api(Route::PictureAdd),
+            ..NONE
+        },
+        [b"admin", b"services", [_, ..], b"nobody"] => Entries {
+            post: api(Route::ServiceHide),
             ..NONE
         },
         [b"device", b"verify"] => Entries {
@@ -341,12 +384,20 @@ const fn elsewhere(segments: &[&[u8]]) -> Entries {
             get: page(Page::Admin),
             ..NONE
         },
+        [b"", b"groups"] => Entries {
+            get: page(Page::Groups),
+            ..NONE
+        },
         [b"", b"services"] => Entries {
             get: page(Page::Services),
             ..NONE
         },
         [b"", b"applications"] => Entries {
             get: page(Page::Applications),
+            ..NONE
+        },
+        [b"", b"history"] => Entries {
+            get: page(Page::History),
             ..NONE
         },
         [b"", b"health"] => Entries {

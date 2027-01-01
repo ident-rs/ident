@@ -14,7 +14,7 @@ const B: [u8; 32] = [
     0xb0, 0xb1, 0xb2, 0xb3, 0xb4, 0xb5, 0xb6, 0xb7, 0xb8, 0xb9, 0xba, 0xbb, 0xbc, 0xbd, 0xbe, 0xbf,
 ];
 
-const KINDS: [(&str, &str); 35] = [
+const KINDS: [(&str, &str); 36] = [
     ("tombstone", "Tombstone"),
     ("client-public", "Client"),
     ("client-confidential", "Client"),
@@ -22,6 +22,7 @@ const KINDS: [(&str, &str); 35] = [
     ("client-groups", "Client"),
     ("client-nobody", "Client"),
     ("client-whole", "Client"),
+    ("client-amr", "Client"),
     ("code", "Code"),
     ("code-bare", "Code"),
     ("code-spent", "CodeSpent"),
@@ -52,7 +53,10 @@ const KINDS: [(&str, &str); 35] = [
     ("reached-mark", "Reached"),
 ];
 
-const BAD: [&str; 109] = [
+const BAD: [&str; 112] = [
+    "bad-client-amr-unknown",
+    "bad-client-amr-plain",
+    "bad-client-amr-machine",
     "bad-secret-method",
     "bad-client-admission",
     "bad-client-groups-none",
@@ -405,7 +409,7 @@ fn a_golden_and_a_changed_byte_of_it_decode_canonically() -> Result {
         }
         lines += 1;
     }
-    assert_eq!(lines, 163);
+    assert_eq!(lines, 167);
     assert_ne!(
         accepted, 0,
         "some changed record decodes, so the property compares it"

@@ -1,7 +1,7 @@
 use crate::common;
 
 use common::answer::{location, unanswered};
-use common::passkey::{Authenticator, logged_in, run};
+use common::passkey::{Authenticator, run, staff_in};
 use common::{
     Check, CoreObject, Rig, Script, T0, at, authorize_request, binding, block_on, browser_cookie,
     deployed, ok,
@@ -23,7 +23,7 @@ fn fixture() -> Result<Fixture, String> {
     let rig = Rig::new()?;
     let browser = BrowserToken::generate(&mut seeded(7));
     let mut device = Authenticator::new();
-    let session = logged_in(&rig.mem, &rig.core, &rig.setup, &browser, &mut device, T0)?;
+    let session = staff_in(&rig, &browser, &mut device, T0)?;
     let account = Object::Account(session.context().account().clone());
     Ok(Fixture {
         rig,
@@ -136,6 +136,9 @@ fn a_session_past_the_touch_bound_is_rewritten_before_the_provider_is_called() -
             (f.account.clone(), "load"),
             (f.account.clone(), "apply"),
             (Object::Provider, "load"),
+            (f.account.clone(), "load"),
+            (Object::Provider, "load"),
+            (Object::Provider, "load"),
             (Object::Provider, "apply"),
         ]
     );
@@ -149,7 +152,7 @@ fn a_session_past_the_touch_bound_is_rewritten_before_the_provider_is_called() -
     Ok(())
 }
 
-fn change_identity(account: AccountId, seed: u64) -> Script {
+pub(crate) fn change_identity(account: AccountId, seed: u64) -> Script {
     Script::CoreHook(Box::new(move |store: &mut CoreObject| {
         let key = Key::Identity(account);
         let now = at(T0 + SESSION_TOUCH_SECS + 1);
@@ -230,7 +233,7 @@ fn a_visit_that_is_not_answered_ends_the_request_unanswered() -> Check {
 
     let f = fixture()?;
     f.rig.mem.now.set(T0 + SESSION_TOUCH_SECS + 1);
-    f.rig.mem.seed.set(5);
+    f.rig.mem.seed.set(905);
     let applies = [(1, 900), (3, 901), (5, 902), (7, 903)];
     let attempts = applies.len();
     assert_eq!(attempts, usize::from(ident_base::REDECIDE) + 1);

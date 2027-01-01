@@ -1,14 +1,15 @@
 use crate::common;
 
-use crate::token::EVERYBODY;
+use crate::token::STAFF;
 use common::custody::held;
-use common::passkey::{Authenticator, logged_in, login, run};
+use common::pair;
+use common::passkey::{Authenticator, login, run, staff_in};
 use common::ring::{access, id_token, seeded_ring};
 use common::setup::{JSON, OWN, post, sent};
 use common::site::json;
 use common::{
-    CB, Check, Rig, Shape, T0, at, block_on, browser_cookie, lent, ok, pages, problem, request,
-    shape, undressed,
+    CB, Check, Rig, Shape, T0, at, block_on, browser_cookie, lent, ok, open_client, pages, problem,
+    request, shape, undressed,
 };
 use http::Request;
 use http::header::CONTENT_TYPE;
@@ -31,6 +32,7 @@ const MISSING: &str =
 const FORBIDDEN: &str =
     r#"{"type":"https://ident.rs/problem/forbidden","title":"Not allowed","status":403}"#;
 const STEP_UP: &str = r#"{"type":"https://ident.rs/problem/step-up","title":"Confirm your sign-in to continue","status":403}"#;
+const PASSKEY: &str = r#"{"type":"https://ident.rs/problem/step-up","title":"Confirm your sign-in to continue","status":403,"reason":"passkey","detail":"This application takes a passkey only."}"#;
 const ANONYMOUS: &str =
     r#"{"type":"https://ident.rs/problem/anonymous","title":"Sign in to continue","status":403}"#;
 const REJECTED: &str = r#"{"type":"https://ident.rs/problem/rejected","title":"The request was rejected","status":400}"#;
@@ -79,7 +81,7 @@ fn list(groups: &str) -> String {
         groups,
         r#","client_name":"The television","device_grant":true"#,
     );
-    format!(r#"{{"clients":[{tv},{}]}}"#, client("web", EVERYBODY, ""))
+    format!(r#"{{"clients":[{tv},{}]}}"#, client("web", STAFF, ""))
 }
 
 impl Site {
@@ -102,7 +104,7 @@ impl Site {
         seeded_ring(&rig.mem, &[access()?, id_token()?, es])?;
         let browser = BrowserToken::generate(&mut seeded(7));
         let mut device = Authenticator::new();
-        let live = logged_in(&rig.mem, &rig.core, &rig.setup, &browser, &mut device, T0)?;
+        let live = staff_in(&rig, &browser, &mut device, T0)?;
         rig.mem.seed.set(1_000);
         let deployment = deployment(OWN, true)?;
         Ok(Self {
@@ -236,7 +238,7 @@ const DONE: u16 = 204;
 
 #[test]
 fn a_person_types_the_code_and_says_yes_and_the_device_is_signed_in() -> Check {
-    let mut site = Site::new(EVERYBODY)?;
+    let mut site = Site::new(STAFF)?;
     let codes = site.start()?;
     assert_eq!(codes.verification_uri, "https://example.org/device");
     assert_eq!((codes.expires_in, codes.interval), (600, 5));
@@ -300,12 +302,12 @@ fn a_person_outside_the_groups_is_told_before_they_say_yes_and_the_gate_holds_af
     let site = Site::new(r#"["screens"]"#)?;
     let codes = site.start()?;
     assert_eq!(site.verify(&codes.user_code)?, problem(403, FORBIDDEN));
-    site.moved(&site.live, &[], &["screens"], 500)?;
+    site.moved(&site.live, &["staff"], &["screens"], 500)?;
     let question = site.asked(&codes)?;
-    site.moved(&site.live, &["screens"], &[], 501)?;
+    site.moved(&site.live, &["screens"], &["staff"], 501)?;
     let allow = yes(&question.ticket, "tv");
     assert_eq!(site.say(APPROVE, &allow)?, problem(403, FORBIDDEN));
-    site.moved(&site.live, &[], &["screens"], 502)?;
+    site.moved(&site.live, &["staff"], &["screens"], 502)?;
     assert_eq!(site.say(APPROVE, &allow)?.0, DONE);
 
     let other = site.start()?;
@@ -314,15 +316,30 @@ fn a_person_outside_the_groups_is_told_before_they_say_yes_and_the_gate_holds_af
     let (status, body) = site.poll(&codes, 10)?;
     assert_eq!(status, 200, "{body}");
     let tokens: Tokens = ok(serde_json::from_str(&body))?;
-    site.moved(&site.live, &["screens"], &[], 503)?;
+    site.moved(&site.live, &["screens"], &["staff"], 503)?;
     assert_eq!(site.poll(&other, 10)?, error("invalid_grant"));
     assert_eq!(site.refresh(&tokens.refresh_token)?, error("invalid_grant"));
     Ok(())
 }
 
 #[test]
+fn a_device_of_an_application_with_passkey_only_is_allowed_after_the_passkey_alone() -> Check {
+    let mut site = Site::new(r#"["staff"],"passkey_only":true"#)?;
+    let codes = site.start()?;
+    let jar = pair::by_password(&site.rig, &site.live, &site.browser, 400)?;
+    let code = typed(&codes.user_code);
+    let asked = post(VERIFY, code.as_bytes(), &jar.lines())?;
+    assert_eq!(site.send(asked)?, problem(403, PASSKEY));
+    site.live = site.again(3)?;
+    let question = site.asked(&codes)?;
+    assert_eq!(site.say(APPROVE, &yes(&question.ticket, "tv"))?.0, DONE);
+    assert_eq!(site.poll(&codes, 60)?.0, 200);
+    Ok(())
+}
+
+#[test]
 fn a_code_that_waits_for_no_answer_is_missing_whatever_became_of_it() -> Check {
-    let site = Site::new(EVERYBODY)?;
+    let site = Site::new(STAFF)?;
     let (allowed, denied) = (site.start()?, site.start()?);
     let question = site.asked(&allowed)?;
     assert_eq!(site.say(APPROVE, &yes(&question.ticket, "tv"))?.0, DONE);
@@ -347,7 +364,7 @@ fn a_code_that_waits_for_no_answer_is_missing_whatever_became_of_it() -> Check {
 
 #[test]
 fn a_code_past_its_time_is_missing_and_its_question_too() -> Check {
-    let mut site = Site::new(EVERYBODY)?;
+    let mut site = Site::new(STAFF)?;
     let codes = site.start()?;
     site.rig.mem.now.set(T + 599);
     site.live = site.again(3)?;
@@ -362,7 +379,7 @@ fn a_code_past_its_time_is_missing_and_its_question_too() -> Check {
 
 #[test]
 fn only_a_deliberate_yes_of_a_person_who_proved_the_login_lately_allows_a_device() -> Check {
-    let mut site = Site::new(EVERYBODY)?;
+    let mut site = Site::new(STAFF)?;
     let codes = site.start()?;
     let question = site.asked(&codes)?;
     let (code, allow) = (typed(&codes.user_code), yes(&question.ticket, "tv"));
@@ -416,7 +433,7 @@ fn only_a_deliberate_yes_of_a_person_who_proved_the_login_lately_allows_a_device
 
 #[test]
 fn guesses_are_counted_for_the_account_whatever_session_makes_them() -> Check {
-    let mut site = Site::new(EVERYBODY)?;
+    let mut site = Site::new(STAFF)?;
     let codes = site.start()?;
     let second = site.again(3)?;
     let account = site.live.token().account().to_string();
@@ -465,7 +482,7 @@ fn guesses_are_counted_for_the_account_whatever_session_makes_them() -> Check {
 
 #[test]
 fn a_client_without_the_permission_starts_nothing() -> Check {
-    let site = Site::new(EVERYBODY)?;
+    let site = Site::new(STAFF)?;
     let set = [("client_id", "web"), ("scope", "openid")];
     let (status, _, body) = site.form("/device_authorization", &set)?;
     let body = ok(String::from_utf8(body))?;
@@ -475,12 +492,12 @@ fn a_client_without_the_permission_starts_nothing() -> Check {
 
 #[test]
 fn the_grant_is_in_discovery_with_its_page_and_the_page_is_at_the_own_origin() -> Check {
-    let mut site = Site::new(EVERYBODY)?;
+    let mut site = Site::new(STAFF)?;
     let endpoint =
         r#""device_authorization_endpoint":"https://example.org/id/device_authorization""#;
     for page in [false, true] {
         site.deployment =
-            ok(deployment("https://example.org/id", page)?.with_clients(&list(EVERYBODY)))?;
+            ok(deployment("https://example.org/id", page)?.with_clients(&list(STAFF)))?;
         let document = format!("{OWN}/id/.well-known/openid-configuration");
         let (_, _, body) = site.send(request("GET", &document, &[])?)?;
         let body = ok(String::from_utf8(body))?;
@@ -492,5 +509,23 @@ fn the_grant_is_in_discovery_with_its_page_and_the_page_is_at_the_own_origin() -
     let codes: Codes = ok(serde_json::from_slice(&body))?;
     assert_eq!(codes.verification_uri, "https://example.org/device");
     assert_eq!(site.rig.mem.clock(), at(T));
+    Ok(())
+}
+
+#[test]
+fn a_program_that_an_older_release_opened_to_everybody_gets_nobody_in() -> Check {
+    let site = Site::new(STAFF)?;
+    let (codes, other) = (site.start()?, site.start()?);
+    let question = site.asked(&codes)?;
+    assert_eq!(site.say(APPROVE, &yes(&question.ticket, "tv"))?.0, DONE);
+
+    open_client(&site.rig.mem, "tv")?;
+    assert_eq!(site.poll(&codes, 10)?.0, 500);
+    assert_ne!(site.verify(&other.user_code)?.0, 200);
+    assert_eq!(
+        site.form("/device_authorization", &[("client_id", "tv")])?
+            .0,
+        500
+    );
     Ok(())
 }

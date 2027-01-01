@@ -1,6 +1,7 @@
 <title>Sign in</title>
 <div id="login">
-<p>Use your account at <strong data-service>this service</strong>.</p>
+<p><span data-named="no">Use</span><span data-named="yes" hidden>Sign in to <bdi><strong data-field="client"></strong></bdi> with</span> your account at <strong data-service>this service</strong>.</p>
+<p id="only" hidden><span data-named="no">This application</span><bdi data-named="yes" hidden><strong data-field="client"></strong></bdi> takes a passkey only.</p>
 <div id="by-passkey">
 <button id="start" type="button">Sign in with a passkey</button>
 <p class="far">Passkey on your phone or another device? Choose that device when asked, and scan the code.</p>
@@ -18,11 +19,13 @@
 <button id="enter" class="plain" type="submit">Sign in with a password</button>
 </form>
 </details>
+<p id="none-yet" data-password hidden>No passkey yet? Add one under <a href="/account">Your account</a>, then start again from the application.</p>
 <p><a class="quiet" href="/recover"><span>I lost my device<span data-password> or password</span></span></a></p>
 </div>
 <template id="say-out">Signed out.</template>
 <template id="say-new">Now sign in.</template>
 <template id="say-device">Sign in first. Then type the code of your device.</template>
+<template id="say-passkey">You are signed in. Now use your passkey to go on.</template>
 <template id="say-waiting">Waiting for your passkey.</template>
 <template id="say-checking">Checking.</template>
 <template id="say-signed-in">You are signed in.</template>
@@ -38,4 +41,4 @@
 <template id="say-inside"><p>Passkeys may not work inside another app. Open this page in your usual browser. If an application sent you here, open the application there instead.</p></template>
 <template id="say-password-only"><p>This browser cannot use passkeys. Use a password, or open this page in another browser. If an application sent you here, open the application there instead.</p></template>
 <template id="say-unsupported"><p>This browser cannot use passkeys. Open this page in another browser. If an application sent you here, open the application there instead.</p></template>
-<template id="say-failed"><p>Something went wrong here. Try again later, or tell the person who runs this service.</p></template>
+<template id="say-failed"><p>Something went wrong here. Try again later, or tell the person who runs this service.</p><p data-reference>Reference: <strong data-field="reference"></strong></p></template>

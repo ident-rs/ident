@@ -1,4 +1,4 @@
-import { refused } from './api.ts';
+import { refused } from './answer.ts';
 import type { Answer, Refusal } from './api.ts';
 
 export type Ports = {

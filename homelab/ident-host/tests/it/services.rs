@@ -1,16 +1,17 @@
 use crate::common;
 
 use common::member::Member;
-use common::passkey::{Authenticator, login};
+use common::passkey::{Authenticator, join, login};
 use common::setup::{JSON, OWN, sent};
 use common::site::json;
 use common::table::TABLE;
-use common::{Check, Script, Shape, T0, bare, ok, problem, shape};
+use common::{Check, Script, Shape, T0, bare, counted, ok, problem, shape};
 use ident_accounts::FRESH_SECS;
 use ident_base::{Effect, Store, b64url_encode};
 use ident_host::{API_PREFIX, LastBackup, Object, ProviderKey, Route, RpcError};
 use ident_testkit::seeded;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
+use serde_json::value::RawValue;
 use sha2::{Digest as _, Sha256};
 
 const ANONYMOUS: &str =
@@ -33,23 +34,31 @@ const NOTES: &str = concat!(
     r#"{"name":"Notes","devices":["iphone","android"],"link":"https://apps.example.org/notes","recommended":true},"#,
     r#"{"name":"Quill","devices":["mac","windows","linux"],"link":"https://quill.example.org","recommended":false}]}"#
 );
-const WIKI: &str = r#"{"name":"Wiki","address":"https://wiki.example.org","description":"","heading":"","groups":[],"write_up":"","apps":[]}"#;
+pub(crate) const WIKI: &str = r#"{"name":"Wiki","address":"https://wiki.example.org","description":"","heading":"","groups":["readers"],"write_up":"","apps":[]}"#;
 const NOBODY: &str = "AAAAAAAAAAAAAAAAAAAAAA";
+
+/// Each person here has one passkey and nothing else.
+pub(crate) const LONE: &str = r#","reminders":[{"kind":"one-passkey"}]}"#;
+
+fn reminded(body: &str) -> Shape {
+    json([body.strip_suffix('}').unwrap_or(body), LONE].concat())
+}
 
 fn administered(path: &str) -> bool {
     path == "/admin/backup" || path.starts_with("/admin/services")
 }
 
-struct Home {
-    member: Member,
-    ada: Vec<String>,
-    bob: Vec<String>,
+pub(crate) struct Home {
+    pub(crate) member: Member,
+    pub(crate) ada: Vec<String>,
+    pub(crate) bob: Vec<String>,
     seed: std::cell::Cell<u64>,
 }
 
 #[derive(Deserialize)]
-struct Read {
-    version: Option<u64>,
+pub(crate) struct Read {
+    pub(crate) version: Option<u64>,
+    since: u64,
     services: Vec<Entry>,
 }
 
@@ -59,7 +68,7 @@ struct Entry {
 }
 
 impl Home {
-    fn new() -> Result<Self, String> {
+    pub(crate) fn new() -> Result<Self, String> {
         let member = Member::new()?;
         let mut device = Authenticator::named(b"the-members-credential");
         let (site, now) = (&member.site, member.mem().now.get());
@@ -73,6 +82,10 @@ impl Home {
             9,
             now,
         )?;
+        let admin = site.first.token();
+        for (account, seed) in [(admin.account(), 10), (&member.account, 11)] {
+            join(&site.rig, admin, account, "readers", seed)?;
+        }
         let (ada, bob) = (site.cookies(&site.first), site.cookies(&bob));
         Ok(Self {
             member,
@@ -82,7 +95,7 @@ impl Home {
         })
     }
 
-    fn ask(
+    pub(crate) fn ask(
         &self,
         cookies: &[String],
         route: Route,
@@ -107,24 +120,30 @@ impl Home {
         Ok(shape(&self.member.site.send(request, self.seed.get())?))
     }
 
-    fn admin(&self, route: Route, rest: &str, body: &str) -> Result<Shape, String> {
+    pub(crate) fn admin(&self, route: Route, rest: &str, body: &str) -> Result<Shape, String> {
         self.ask(&self.ada, route, rest, body)
     }
 
-    fn list(&self) -> Result<Read, String> {
+    pub(crate) fn list(&self) -> Result<Read, String> {
         ok(serde_json::from_slice(
             &self.admin(Route::AdminServices, "", "")?.2,
         ))
     }
 
-    fn form(&self, service: &str) -> Result<String, String> {
+    pub(crate) fn form(&self, service: &str) -> Result<String, String> {
         Ok(match self.list()?.version {
             Some(version) => format!(r#"{{"version":{version},"service":{service}}}"#),
             None => format!(r#"{{"service":{service}}}"#),
         })
     }
 
-    fn add(&self, service: &str) -> Result<String, String> {
+    /// A service as an administrator reads it.
+    fn whole(&self, service: &str) -> Result<String, String> {
+        let since = format!(r#","since":{},"service""#, self.list()?.since);
+        Ok(self.form(service)?.replacen(r#","service""#, &since, 1))
+    }
+
+    pub(crate) fn add(&self, service: &str) -> Result<String, String> {
         let got = self.admin(Route::ServiceAdd, "", &self.form(service)?)?;
         let entry: Entry = ok(serde_json::from_slice(&got.2))?;
         assert_eq!(got, json(format!(r#"{{"id":"{}"}}"#, entry.id)));
@@ -135,11 +154,11 @@ impl Home {
         Ok(self.list()?.services.into_iter().map(|e| e.id).collect())
     }
 
-    fn rows(&self) -> std::collections::BTreeMap<ProviderKey, Vec<u8>> {
+    pub(crate) fn rows(&self) -> std::collections::BTreeMap<ProviderKey, Vec<u8>> {
         self.member.site.rig.object_contents()
     }
 
-    fn dress(&self, id: &str, png: &[u8]) -> Result<Shape, String> {
+    pub(crate) fn dress(&self, id: &str, png: &[u8]) -> Result<Shape, String> {
         let version = self.list()?.version.ok_or("no version")?;
         self.admin(Route::LogoReplace, id, &logo_form(version, png))
     }
@@ -155,12 +174,10 @@ impl Home {
         Ok(shape(&self.member.site.send(request, 79)?))
     }
 
-    fn recorded(&self) -> Result<usize, String> {
-        let own = self.member.site.first.context().account().to_string();
-        let log = self.admin(Route::Audit, &own, "")?;
-        Ok(String::from_utf8_lossy(&log.2)
-            .matches(r#""event":"services-changed""#)
-            .count())
+    pub(crate) fn recorded(&self) -> Result<usize, String> {
+        let on = ["service", "services", "message"];
+        let log = common::log::log(self.member.mem())?.into_iter();
+        Ok(log.filter(|one| on.contains(&one.on.kind.as_str())).count())
     }
 }
 
@@ -175,7 +192,7 @@ fn png_of(chunks: &[Vec<u8>]) -> Vec<u8> {
 
 const HEADER: &[u8] = &[0, 0, 0, 192, 0, 0, 0, 192, 8, 6, 0, 0, 0];
 
-fn png(data: &[u8]) -> Vec<u8> {
+pub(crate) fn png(data: &[u8]) -> Vec<u8> {
     let data = if data.is_empty() { b"x" } else { data };
     png_of(&[
         chunk(b"IHDR", HEADER),
@@ -184,17 +201,17 @@ fn png(data: &[u8]) -> Vec<u8> {
     ])
 }
 
-fn logo_form(version: u64, png: &[u8]) -> String {
+pub(crate) fn logo_form(version: u64, png: &[u8]) -> String {
     let logo = b64url_encode(png);
     format!(r#"{{"version":{version},"logo":"{logo}"}}"#)
 }
 
-fn picture_form(version: u64, bytes: &[u8]) -> String {
+pub(crate) fn picture_form(version: u64, bytes: &[u8]) -> String {
     let pieces: Vec<String> = bytes.chunks(40_000).map(b64url_encode).collect();
     format!(r#"{{"version":{version},"picture":{pieces:?}}}"#)
 }
 
-fn sections(version: u64, sections: &[(&str, &[&str])]) -> String {
+pub(crate) fn sections(version: u64, sections: &[(&str, &[&str])]) -> String {
     let one = |(heading, ids): &(&str, &[&str])| {
         format!(r#"{{"heading":"{heading}","services":{ids:?}}}"#)
     };
@@ -213,7 +230,7 @@ fn texts(version: u64, page: &str, sections: &[(&str, &str, &[&str])]) -> String
     format!(r#"{{"version":{version},"sections":[{all}]{page}}}"#)
 }
 
-fn illustrated(pictures: &[&[u8]]) -> String {
+pub(crate) fn illustrated(pictures: &[&[u8]]) -> String {
     let named = |bytes: &&[u8]| format!(r"![A plan](picture:{})\n", mark(bytes));
     let text: String = pictures.iter().map(named).collect();
     let write_up = format!(r#""write_up":"{text}""#);
@@ -240,6 +257,10 @@ fn segments() -> [Vec<u8>; 4] {
         segment(0xc4, &[0; 20]),
         segment(0xda, SCAN),
     ]
+}
+
+pub(crate) fn jpeg(data: &[u8]) -> Vec<u8> {
+    jpeg_of(&segments(), data)
 }
 
 fn mark(png: &[u8]) -> String {
@@ -277,6 +298,7 @@ fn only_an_admin_with_a_fresh_login_reaches_the_services_as_one() -> Check {
             Route::ServicesOrder => &order,
             Route::LogoReplace => &logo,
             Route::PictureAdd => &picture,
+            Route::ServiceHide => "{}",
             _ => "",
         };
         let got = home.ask(&home.bob, route, &rest, body)?;
@@ -292,7 +314,7 @@ fn only_an_admin_with_a_fresh_login_reaches_the_services_as_one() -> Check {
         assert_eq!(home.member.mem().calls(), [(own.clone(), "load")]);
         walked += 1;
     }
-    assert_eq!(walked, 9);
+    assert_eq!(walked, 10);
     for route in [
         Route::Services,
         Route::Service,
@@ -351,10 +373,10 @@ fn an_administrator_sees_when_the_last_backup_was_made() -> Check {
 #[test]
 fn a_person_sees_the_services_of_their_groups_and_no_sign_of_others() -> Check {
     let home = Home::new()?;
-    let none = json(r#"{"services":[]}"#.to_owned());
+    let none = reminded(r#"{"services":[]}"#);
     assert_eq!(home.ask(&home.bob, Route::Services, "", "")?, none);
     let (notes, wiki) = (home.add(NOTES)?, home.add(WIKI)?);
-    let unseen = json(format!(r#"{{"services":[{}]}}"#, tile(&wiki, WIKI, "")?));
+    let unseen = reminded(&format!(r#"{{"services":[{}]}}"#, tile(&wiki, WIKI, "")?));
     for who in [&home.bob, &home.ada] {
         assert_eq!(home.ask(who, Route::Services, "", "")?, unseen);
         for id in [notes.as_str(), NOBODY] {
@@ -365,12 +387,13 @@ fn a_person_sees_the_services_of_their_groups_and_no_sign_of_others() -> Check {
         let want = tile(&wiki, WIKI, r#","write_up":"","apps":[]"#)?;
         assert_eq!(got, json(want));
     }
-    let staff = r#"{"from":[],"groups":["ops","staff"]}"#;
+    home.member.mem().define(&["ops"])?;
+    let staff = r#"{"from":["readers"],"groups":["ops","readers","staff"]}"#;
     let bob = home.member.account.to_string();
     assert_eq!(home.admin(Route::SetGroups, &bob, staff)?, bare(204));
     let both = [tile(&notes, NOTES, "")?, tile(&wiki, WIKI, "")?].join(",");
     let got = home.ask(&home.bob, Route::Services, "", "")?;
-    assert_eq!(got, json(format!(r#"{{"services":[{both}]}}"#)));
+    assert_eq!(got, reminded(&format!(r#"{{"services":[{both}]}}"#)));
     let (_, guide) = NOTES.split_once(r#"["staff"]"#).ok_or("no groups")?;
     let guide = guide.strip_suffix('}').ok_or("no end")?;
     let got = home.ask(&home.bob, Route::Service, &notes, "")?;
@@ -379,6 +402,64 @@ fn a_person_sees_the_services_of_their_groups_and_no_sign_of_others() -> Check {
         let got = home.ask(&home.bob, Route::Service, id, "")?;
         assert_eq!(got, problem(400, MALFORMED), "{id}");
         assert_eq!(home.member.mem().calls(), []);
+    }
+    Ok(())
+}
+
+#[test]
+fn an_admin_reads_what_somebody_in_some_groups_sees_and_nobody_else_does() -> Check {
+    let home = Home::new()?;
+    let (notes, wiki) = (home.add(NOTES)?, home.add(WIKI)?);
+    let attic = WIKI.replace("Wiki", "Attic");
+    let attic = home.add(&attic.replace(r#"["readers"]"#, "[]"))?;
+    let body = texts(
+        home.list()?.version.ok_or("no version")?,
+        "Welcome",
+        &[
+            ("Work", "Tools", &[&notes]),
+            ("", "All else", &[&wiki, &attic]),
+        ],
+    );
+    assert_eq!(home.admin(Route::ServicesOrder, "", &body)?, bare(204));
+    let see = |who: &[String], query: &str| {
+        let path = format!("{API_PREFIX}/admin/services?{query}");
+        let request = sent("GET", &path, &[], &[], b"", who)?;
+        Ok::<_, String>(shape(&home.member.site.send(request, 7)?))
+    };
+    home.member.mem().define(&["ops"])?;
+    let bob = home.member.account.to_string();
+    let mut from = r#"["readers"]"#;
+    for (query, held, names) in [
+        ("groups=", "[]", &[][..]),
+        ("groups=ops,staff", r#"["ops","staff"]"#, &["Notes"]),
+        (
+            "groups=ops,readers,staff",
+            r#"["ops","readers","staff"]"#,
+            &["Notes", "Wiki"],
+        ),
+    ] {
+        let seen = see(&home.ada, query)?;
+        let text = String::from_utf8_lossy(&seen.2);
+        let all = ["Notes", "Wiki", "Attic"].into_iter();
+        let told: Vec<_> = all
+            .filter(|name| text.contains(&format!(r#""name":"{name}""#)))
+            .collect();
+        assert_eq!(told, names, "{query}");
+        let change = format!(r#"{{"from":{from},"groups":{held}}}"#);
+        assert_eq!(home.admin(Route::SetGroups, &bob, &change)?, bare(204));
+        from = held;
+        let own = home.ask(&home.bob, Route::Services, "", "")?;
+        assert_eq!(own, reminded(&String::from_utf8_lossy(&seen.2)), "{query}");
+        assert_eq!(see(&home.bob, query)?, problem(403, FORBIDDEN));
+    }
+    for query in [
+        "",
+        "groups",
+        "groups=Staff",
+        "group=staff",
+        "groups=staff&x",
+    ] {
+        assert_eq!(see(&home.ada, query)?, problem(400, MALFORMED), "{query}");
     }
     Ok(())
 }
@@ -413,16 +494,16 @@ fn an_admin_makes_orders_replaces_and_removes_services() -> Check {
     let home = Home::new()?;
     let before = home.rows();
     let empty = home.admin(Route::AdminServices, "", "")?;
-    assert_eq!(empty, json(r#"{"services":[]}"#.to_owned()));
+    assert_eq!(empty, json(r#"{"since":0,"services":[]}"#.to_owned()));
     let (notes, wiki) = (home.add(NOTES)?, home.add(WIKI)?);
     assert_ne!(notes, wiki);
     let version = home.list()?.version.ok_or("no version")?;
     let tiles = [
         tile(&notes, NOTES, r#","groups":["staff"]"#)?,
-        tile(&wiki, WIKI, r#","groups":[]"#)?,
+        tile(&wiki, WIKI, r#","groups":["readers"]"#)?,
     ];
     let want = format!(
-        r#"{{"version":{version},"services":[{}]}}"#,
+        r#"{{"version":{version},"since":2,"services":[{}]}}"#,
         tiles.join(",")
     );
     assert_eq!(home.admin(Route::AdminServices, "", "")?, json(want));
@@ -435,9 +516,9 @@ fn an_admin_makes_orders_replaces_and_removes_services() -> Check {
     let got = home.admin(Route::ServiceReplace, &wiki, &home.form(&named)?)?;
     assert_eq!(got, bare(204));
     let got = home.admin(Route::AdminService, &wiki, "")?;
-    assert_eq!(got, json(home.form(&named)?));
+    assert_eq!(got, json(home.whole(&named)?));
     let got = home.admin(Route::AdminService, &notes, "")?;
-    assert_eq!(got, json(home.form(NOTES)?));
+    assert_eq!(got, json(home.whole(NOTES)?));
     assert_eq!(home.ids()?, [wiki.clone(), notes.clone()]);
 
     for id in [&wiki, &notes] {
@@ -481,7 +562,7 @@ fn sections_are_ordered_named_and_filled_in_one_change() -> Check {
         (&notes, office),
     ] {
         let got = home.admin(Route::AdminService, id, "")?;
-        assert_eq!(got, json(home.form(&want)?));
+        assert_eq!(got, json(home.whole(&want)?));
     }
     let version = home.list()?.version.ok_or("no version")?;
     let back = [("Work", &[&*notes][..]), ("", &[&wiki]), ("Fun", &[&radio])];
@@ -497,7 +578,7 @@ fn a_person_sees_the_texts_of_the_page_and_of_the_sections_they_see() -> Check {
     let home = Home::new()?;
     let first = r#"{"sections":[],"write_up":"Welcome"}"#;
     assert_eq!(home.admin(Route::ServicesOrder, "", first)?, bare(204));
-    let alone = json(r#"{"services":[],"write_up":"Welcome"}"#.to_owned());
+    let alone = reminded(r#"{"services":[],"write_up":"Welcome"}"#);
     assert_eq!(home.ask(&home.bob, Route::Services, "", "")?, alone);
 
     let notes = home.add(NOTES)?;
@@ -530,7 +611,7 @@ fn a_person_sees_the_texts_of_the_page_and_of_the_sections_they_see() -> Check {
         said(&open.join(","))
     );
     for who in [&home.bob, &home.ada] {
-        assert_eq!(home.ask(who, Route::Services, "", "")?, json(want.clone()));
+        assert_eq!(home.ask(who, Route::Services, "", "")?, reminded(&want));
     }
     let got = home.ask(&[], Route::Services, "", "")?;
     assert_eq!(got, problem(403, ANONYMOUS));
@@ -544,7 +625,7 @@ fn a_person_sees_the_texts_of_the_page_and_of_the_sections_they_see() -> Check {
     assert!(text.ends_with(&said(&every.join(","))), "{text}");
 
     let bob = home.member.account.to_string();
-    let groups = r#"{"from":[],"groups":["staff"]}"#;
+    let groups = r#"{"from":["readers"],"groups":["readers","staff"]}"#;
     assert_eq!(home.admin(Route::SetGroups, &bob, groups)?, bare(204));
     let all = [&[tile(&notes, &staff, "")?], &tiles[..]].concat();
     let want = format!(
@@ -552,7 +633,10 @@ fn a_person_sees_the_texts_of_the_page_and_of_the_sections_they_see() -> Check {
         all.join(","),
         said(&every.join(","))
     );
-    assert_eq!(home.ask(&home.bob, Route::Services, "", "")?, json(want));
+    assert_eq!(
+        home.ask(&home.bob, Route::Services, "", "")?,
+        reminded(&want)
+    );
     Ok(())
 }
 
@@ -609,7 +693,7 @@ fn the_text_of_a_section_stays_while_a_service_stands_in_it() -> Check {
     let all: [&str; 2] = [&one, &two];
     put("Hi", &[("Fun", "", &all), ("Work", "w", &[&three])])?;
     assert_eq!(end(Route::AdminServices)?, work);
-    assert_eq!(end(Route::Services)?, work);
+    assert_eq!(end(Route::Services)?, work.replace("]}", "]") + LONE);
     replace(&three, &under("Three", "Play"))?;
     assert_eq!(end(Route::AdminServices)?, r#""Hi"}"#);
     put("", &[("Work", "", &all), ("Fun", "", &[&three])])?;
@@ -885,7 +969,7 @@ fn a_change_that_another_overtakes_is_told_so() -> Check {
         .mem()
         .script(2, Script::Hook(Box::new(again(20))));
     let got = home.ask(&home.bob, Route::Services, "", "")?;
-    assert_eq!(got, json(r#"{"services":[]}"#.to_owned()));
+    assert_eq!(got, reminded(r#"{"services":[]}"#));
     let loads = home.member.mem().calls().len();
     assert_eq!(loads, 5);
     Ok(())
@@ -1028,7 +1112,7 @@ fn a_service_at_its_bounds_is_kept_as_written() -> Check {
     let widest = service(&"\u{e4}".repeat(8_000));
     let id = home.add(&widest)?;
     let got = home.admin(Route::AdminService, &id, "")?;
-    assert_eq!(got, json(home.form(&widest)?));
+    assert_eq!(got, json(home.whole(&widest)?));
 
     let rows = home.rows();
     let form = home.form(&service(&"\u{1f600}".repeat(8_000)))?;
@@ -1129,7 +1213,7 @@ fn a_logo_is_seen_with_its_service_and_goes_with_it() -> Check {
     let marked = |more: &str| format!(r#","logo":"{}"{more}"#, mark(&two));
     let seen = home.ask(&home.bob, Route::Services, "", "")?;
     let want = tile(&wiki, WIKI, &marked(""))?;
-    assert_eq!(seen, json(format!(r#"{{"services":[{want}]}}"#)));
+    assert_eq!(seen, reminded(&format!(r#"{{"services":[{want}]}}"#)));
     let guide = home.ask(&home.bob, Route::Service, &wiki, "")?;
     let want = tile(&wiki, WIKI, &marked(r#","write_up":"","apps":[]"#))?;
     assert_eq!(guide, json(want));
@@ -1167,7 +1251,7 @@ fn a_logo_is_seen_with_its_service_and_goes_with_it() -> Check {
     assert_eq!(home.dress(&wiki, &[])?, bare(204));
     assert_eq!(logo(&home.bob, &wiki, &named(&two))?, missing);
     let got = home.admin(Route::AdminService, &wiki, "")?;
-    let named_anew = home.form(&WIKI.replace("Wiki", "Handbook"))?;
+    let named_anew = home.whole(&WIKI.replace("Wiki", "Handbook"))?;
     assert_eq!(got, json(named_anew));
 
     for id in [&wiki, &notes] {
@@ -1302,7 +1386,9 @@ fn a_picture_is_seen_with_its_guide_and_goes_when_it_is_named_no_more() -> Check
     let service = illustrated(&[&plan, &photo]);
     let id = home.add(&service)?;
     let guide = |pictures: &str| {
-        let (_, more) = service.split_once(r#""groups":[],"#).ok_or("no groups")?;
+        let (_, more) = service
+            .split_once(r#""groups":["readers"],"#)
+            .ok_or("no groups")?;
         let more = more.strip_suffix('}').ok_or("no end")?;
         tile(&id, &service, &format!(",{more}{pictures}")).map(json)
     };
@@ -1323,7 +1409,7 @@ fn a_picture_is_seen_with_its_guide_and_goes_when_it_is_named_no_more() -> Check
     );
     assert_eq!(read()?, guide(&both)?);
     let got = home.admin(Route::AdminService, &id, "")?;
-    let form = home.form(&service)?;
+    let form = home.whole(&service)?;
     let form = form.strip_suffix('}').ok_or("no end")?;
     assert_eq!(got, json(format!("{form}{both}}}")));
 
@@ -1349,7 +1435,7 @@ fn a_picture_is_seen_with_its_guide_and_goes_when_it_is_named_no_more() -> Check
         assert_eq!(home.image(&home.bob, &rest)?, missing, "{rest}");
     }
 
-    let staff = service.replace(r#""groups":[]"#, r#""groups":["staff"]"#);
+    let staff = service.replace(r#""groups":["readers"]"#, r#""groups":["staff"]"#);
     let got = home.admin(Route::ServiceReplace, &id, &home.form(&staff)?)?;
     assert_eq!(got, bare(204));
     assert_eq!(home.image(&home.bob, &at(&one))?, missing);
@@ -1382,7 +1468,7 @@ fn dressed(first: &str, second: &str, banner: &str) -> String {
     };
     let end = |id: &str| format!("{}}}", member("logo", id));
     NOTES
-        .replace(r#"["staff"]"#, "[]")
+        .replace(r#"["staff"]"#, r#"["readers"]"#)
         .replace(
             r#""recommended":true}"#,
             &format!(r#""recommended":true{}"#, end(first)),
@@ -1417,11 +1503,13 @@ fn the_logo_of_an_app_and_a_banner_are_pictures_that_go_when_named_no_more() -> 
             [] => all,
             _ => format!(r#","pictures":[{all}]"#),
         };
-        let (_, more) = service.split_once(r#""groups":[]"#).ok_or("no groups")?;
+        let (_, more) = service
+            .split_once(r#""groups":["readers"]"#)
+            .ok_or("no groups")?;
         let more = more.strip_suffix('}').ok_or("no end")?;
         let got = home.ask(&home.bob, Route::Service, &id, "")?;
         assert_eq!(got, json(tile(&id, service, &format!("{more}{all}"))?));
-        let form = home.form(service)?;
+        let form = home.whole(service)?;
         let form = form.strip_suffix('}').ok_or("no end")?;
         let got = home.admin(Route::AdminService, &id, "")?;
         assert_eq!(got, json(format!("{form}{all}}}")));
@@ -1576,5 +1664,259 @@ fn a_picture_is_a_png_or_a_jpeg_as_a_canvas_writes_one() -> Check {
         assert_eq!(home.picture(&id, bytes)?, bare(204));
     }
     assert_eq!(home.picture(NOBODY, &whole)?, problem(404, MISSING));
+    Ok(())
+}
+
+const HIDDEN: u16 = 204;
+
+fn unseen(named: &[(&str, &str)]) -> String {
+    let one = |(id, name): &(&str, &str)| format!(r#"{{"id":"{id}","name":"{name}"}}"#);
+    let all: Vec<String> = named.iter().map(one).collect();
+    format!(
+        r#"{{"kind":"unseen-services","services":[{}]}}"#,
+        all.join(",")
+    )
+}
+
+fn ungrouped(name: &str) -> String {
+    WIKI.replace("Wiki", name).replace(r#"["readers"]"#, "[]")
+}
+
+impl Home {
+    fn reminder(&self, who: &[String]) -> Result<Option<String>, String> {
+        let got = self.ask(who, Route::Services, "", "")?;
+        assert_eq!(got.0, 200);
+        let text = ok(String::from_utf8(got.2))?;
+        let from = text.find(r#"{"kind":"unseen-services""#);
+        Ok(from.map(|at| text[at..].trim_end_matches("]}").to_owned() + "]}"))
+    }
+
+    fn hide(&self, id: &str) -> Result<u16, String> {
+        Ok(self.admin(Route::ServiceHide, id, "{}")?.0)
+    }
+}
+
+#[test]
+fn a_service_in_no_group_is_seen_by_nobody() -> Check {
+    let home = Home::new()?;
+    let (bytes, plan) = (png(b"one"), png(b"two"));
+    let guide = illustrated(&[&plan]).replace(r#"["readers"]"#, "[]");
+    let id = home.add(&guide)?;
+    assert_eq!(home.dress(&id, &bytes)?, bare(204));
+    assert_eq!(home.picture(&id, &plan)?, bare(204));
+    let missing = problem(404, MISSING);
+    for who in [&home.bob, &home.ada] {
+        let got = home.ask(who, Route::Services, "", "")?;
+        let text = String::from_utf8_lossy(&got.2).into_owned();
+        assert!(text.starts_with(r#"{"services":[],"#), "{text}");
+        assert_eq!(home.ask(who, Route::Service, &id, "")?, missing);
+    }
+    let logo = format!("{id}/logo?v={}", mark(&bytes));
+    let picture = format!("{id}/picture?v={}", mark(&plan));
+    for rest in [&logo, &picture] {
+        assert_eq!(home.image(&home.bob, rest)?, missing, "{rest}");
+        assert_eq!(home.image(&home.ada, rest)?.0, 200, "{rest}");
+    }
+    let shown = guide.replace(r#""groups":[]"#, r#""groups":["readers"]"#);
+    let form = home.form(&shown)?;
+    assert_eq!(home.admin(Route::ServiceReplace, &id, &form)?, bare(204));
+    for rest in [&logo, &picture] {
+        assert_eq!(home.image(&home.bob, rest)?.0, 200, "{rest}");
+    }
+    Ok(())
+}
+
+#[test]
+fn the_administrators_are_reminded_of_what_nobody_sees_until_it_has_a_group_or_they_say_so() -> Check
+{
+    let home = Home::new()?;
+    let one = home.add(&ungrouped("One"))?;
+    let two = home.add(&ungrouped("Two"))?;
+    home.add(WIKI)?;
+    assert_eq!(home.reminder(&home.bob)?, None);
+    let both = unseen(&[(&one, "One"), (&two, "Two")]);
+    assert_eq!(home.reminder(&home.ada)?, Some(both));
+
+    let form = home.form(&WIKI.replace("Wiki", "One"))?;
+    assert_eq!(home.admin(Route::ServiceReplace, &one, &form)?, bare(204));
+    let second = Some(unseen(&[(&two, "Two")]));
+    assert_eq!(home.reminder(&home.ada)?, second);
+
+    let before = home.recorded()?;
+    assert_eq!(home.hide(&two)?, HIDDEN);
+    assert_eq!(home.reminder(&home.ada)?, None);
+    let rows = home.rows();
+    assert_eq!(home.hide(&two)?, HIDDEN);
+    assert!(home.rows() == rows);
+    assert_eq!(home.recorded()?, before + 2);
+    crate::restore::restorable(home.member.mem())?;
+
+    let form = home.form(&ungrouped("Two"))?;
+    assert_eq!(home.admin(Route::ServiceReplace, &two, &form)?, bare(204));
+    assert_eq!(
+        home.reminder(&home.ada)?,
+        second,
+        "said before it was saved"
+    );
+    Ok(())
+}
+
+#[test]
+fn the_word_that_nobody_shall_see_a_service_is_taken_only_while_that_is_so() -> Check {
+    let home = Home::new()?;
+    let (bare_one, wiki) = (home.add(&ungrouped("One"))?, home.add(WIKI)?);
+    let rows = home.rows();
+    assert_eq!(
+        home.admin(Route::ServiceHide, &wiki, "{}")?,
+        problem(409, CHANGED)
+    );
+    assert_eq!(
+        home.admin(Route::ServiceHide, NOBODY, "{}")?,
+        problem(404, MISSING)
+    );
+    for body in ["", r#"{"a":1}"#, "[]"] {
+        let got = home.admin(Route::ServiceHide, &bare_one, body)?;
+        assert_eq!(got, problem(400, MALFORMED), "{body}");
+    }
+    assert!(home.rows() == rows);
+
+    let grouped = {
+        let key = ProviderKey::Service(
+            ok(ident_base::b64url_decode(&wiki))?
+                .try_into()
+                .map_err(|_| "an id")?,
+        );
+        home.rows().remove(&key).ok_or("no row")?
+    };
+    let key = ProviderKey::Service(
+        ok(ident_base::b64url_decode(&bare_one))?
+            .try_into()
+            .map_err(|_| "an id")?,
+    );
+    let overtake = move |store: &mut common::Object0| {
+        let now = common::at(T0);
+        let gone = Effect::builder(&mut seeded(8)).consume(key.clone());
+        ok(ok(store.apply(&ok(gone.build())?, now))?)?;
+        let effect = Effect::created(&mut seeded(9), key, grouped, None);
+        ok(ok(store.apply(&effect, now))?).map(|_| ())
+    };
+    let mem = home.member.mem();
+    mem.script(4, Script::Hook(Box::new(overtake)));
+    assert_eq!(
+        home.admin(Route::ServiceHide, &bare_one, "{}")?,
+        problem(409, CHANGED)
+    );
+    assert!(!home.rows().contains_key(&ProviderKey::Hidden));
+    Ok(())
+}
+
+#[test]
+fn a_service_that_goes_takes_the_word_about_it_along() -> Check {
+    let home = Home::new()?;
+    let (one, two) = (home.add(&ungrouped("One"))?, home.add(&ungrouped("Two"))?);
+    assert_eq!((home.hide(&one)?, home.hide(&two)?), (HIDDEN, HIDDEN));
+    for id in [&one, &two] {
+        let held = home.rows().remove(&ProviderKey::Hidden).ok_or("no row")?;
+        let version = home.list()?.version.ok_or("no version")?;
+        let rest = format!("{id}?version={version}");
+        assert_eq!(home.admin(Route::ServiceRemove, &rest, "")?, bare(204));
+        let left = home.rows().remove(&ProviderKey::Hidden).ok_or("no row")?;
+        assert_eq!(left.len(), held.len() - 16);
+    }
+    Ok(())
+}
+
+/// A service is called by its name, `@wiki` for its id, and both numbers of a list read 1. `on` is
+/// the version that the change was made on, if not the one of now.
+#[derive(Deserialize, Serialize)]
+struct Told {
+    ask: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    on: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    with: Option<Box<RawValue>>,
+    status: u16,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    body: Option<Box<RawValue>>,
+}
+
+fn route_of(ask: &str) -> Result<(Route, &str), String> {
+    Ok(match ask.split(' ').collect::<Vec<_>>().as_slice() {
+        ["GET"] => (Route::AdminServices, ""),
+        ["GET", "home"] => (Route::Services, ""),
+        ["GET", name] => (Route::AdminService, name),
+        ["POST"] => (Route::ServiceAdd, ""),
+        ["POST", name, "nobody"] => (Route::ServiceHide, name),
+        ["PUT"] => (Route::ServicesOrder, ""),
+        ["PUT", name] => (Route::ServiceReplace, name),
+        ["PUT", name, "logo"] => (Route::LogoReplace, name),
+        ["PUT", name, "picture"] => (Route::PictureAdd, name),
+        ["DELETE", name] => (Route::ServiceRemove, name),
+        _ => return Err(ask.to_owned()),
+    })
+}
+
+/// The tests of the page have a host of their own, which has to answer the same.
+#[test]
+fn the_host_that_the_page_is_tested_with_answers_as_this_one() -> Check {
+    #[derive(Deserialize)]
+    struct Made {
+        id: String,
+    }
+    #[derive(Deserialize)]
+    struct Sent {
+        service: Name,
+    }
+    #[derive(Deserialize)]
+    struct Name {
+        name: String,
+    }
+    let home = Home::new()?;
+    let want = include_str!("../services.json");
+    let asked: Vec<Told> = ok(serde_json::from_str(want))?;
+    let (mut got, mut ids) = (Vec::new(), Vec::<(String, String)>::new());
+    for told in asked {
+        let named = |text: &str| {
+            ids.iter().fold(text.to_owned(), |text, (id, name)| {
+                text.replace(&format!("@{name}"), id)
+            })
+        };
+        let (route, name) = route_of(&told.ask)?;
+        let on = told.on.or(home.list()?.version);
+        let with = told.with.as_ref().map_or("{}", |with| with.get());
+        let body = match on {
+            _ if matches!(route.method(), "GET" | "DELETE") => String::new(),
+            Some(on) if route != Route::ServiceHide => {
+                with.replacen('{', &format!(r#"{{"version":{on},"#), 1)
+            }
+            _ => with.to_owned(),
+        };
+        let rest = match (route, on) {
+            (Route::ServiceRemove, Some(on)) => format!("{}?version={on}", named(name)),
+            _ => named(name),
+        };
+        let (status, _, text) = home.admin(route, &rest, &named(&body))?;
+        let text = ok(String::from_utf8(text))?;
+        if let (Route::ServiceAdd, Ok(made)) = (route, serde_json::from_str::<Made>(&text)) {
+            let sent: Sent = ok(serde_json::from_str(with))?;
+            ids.push((made.id, sent.service.name.to_lowercase()));
+        }
+        let text = counted(&counted(&text, "version"), "since");
+        let text = ids.iter().fold(text, |text, (id, name)| {
+            text.replace(id, &format!("@{name}"))
+        });
+        let body = match text.as_str() {
+            "" => None,
+            _ => Some(ok(RawValue::from_string(text))?),
+        };
+        let told = Told {
+            status,
+            body,
+            ..told
+        };
+        got.push(ok(serde_json::to_string(&told))?);
+    }
+    let got = format!("[\n{}\n]\n", got.join(",\n"));
+    assert!(got == want, "tests/services.json has to be:\n{got}");
     Ok(())
 }

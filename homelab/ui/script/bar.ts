@@ -1,4 +1,4 @@
-import { send } from './api.ts';
+import { referred, send } from './api.ts';
 import type { Answer } from './api.ts';
 import { list } from './own.ts';
 import { all, byId, copied, marked, only, say } from './say.ts';
@@ -9,7 +9,7 @@ export type Me = { id: string; admin: boolean; name: string };
 
 export type Ports = {
     request: (method: string, path: string, body: unknown, account: string) => Promise<Answer>;
-    show: (region: 'status' | 'alert', state: 'going-out' | 'out' | 'not-out' | 'signed-out') => void;
+    show: (region: 'status' | 'alert', state: 'going-out' | 'out' | 'not-out' | 'signed-out', fields?: { reference?: string }) => void;
     go: (to: string) => void;
     again: () => void;
 };
@@ -25,7 +25,7 @@ export const signingOut = ({ request, show, go, again }: Ports): ((account: stri
         working = false;
         if ('refusal' in answer) {
             const over = answer.refusal.reason === 'anonymous';
-            show('alert', over ? 'signed-out' : 'not-out');
+            show('alert', over ? 'signed-out' : 'not-out', referred(answer.refusal));
             if (over) again();
             return;
         }
@@ -34,7 +34,7 @@ export const signingOut = ({ request, show, go, again }: Ports): ((account: stri
     };
 };
 
-const press = signingOut({ request: send, show: (region, state) => say(region, state, {}), go: (to) => location.replace(to), again: () => location.reload() });
+const press = signingOut({ request: send, show: (region, state, fields = {}) => say(region, state, fields), go: (to) => location.replace(to), again: () => location.reload() });
 
 let whose = '';
 let drawn = '[]';

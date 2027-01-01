@@ -9,7 +9,7 @@ use common::passkey::{Authenticator, login, run, started, twin};
 use common::setup::{JSON, OWN, post, sent};
 use common::site::{Site, json};
 use common::{
-    Check, Script, Shape, T0, at, bare, browser_cookie, browser_line, ok, problem, shape,
+    Check, Script, Shape, T0, at, bare, block_on, browser_cookie, browser_line, ok, problem, shape,
 };
 use http::header::SET_COOKIE;
 use http::{Request, Response};
@@ -18,7 +18,7 @@ use ident_accounts::{
     LinkToken, LoggedIn, MailTemplate, RECOVERY_CODES, Refusal, Step,
 };
 use ident_base::b64url_encode;
-use ident_host::{Object, RpcError};
+use ident_host::{Object, RpcError, serve};
 use ident_testkit::seeded;
 use serde::Deserialize;
 
@@ -246,7 +246,11 @@ fn a_recovery_removes_the_older_ways_unless_its_finish_keeps_them() -> Check {
             let left = usize::from(kept) + usize::from(by_passkey);
             assert_eq!(ways(&site), (left, kept || !by_passkey), "{what}");
             let last = (Object::Passkeys, "apply");
-            assert_eq!(site.rig.mem.calls().last() == Some(&last), !kept, "{what}");
+            assert_eq!(
+                site.rig.mem.calls().iter().rev().nth(2) == Some(&last),
+                !kept,
+                "{what}"
+            );
         }
     }
     Ok(())
@@ -373,6 +377,50 @@ fn a_person_changes_the_own_name_alone() -> Check {
     assert!(shown.contains(names), "{shown}");
     let shown = overview(&site, &theirs, 346)?;
     assert!(!shown.contains("Countess"), "{shown}");
+    Ok(())
+}
+
+#[test]
+fn only_somebody_whose_one_way_to_sign_in_is_one_passkey_is_asked_for_a_second() -> Check {
+    let site = Site::new()?;
+    let cookies = site.cookies(&site.first);
+    let asked = |passwords: bool| {
+        let deployed = common::deployed()?;
+        let deployed = if passwords {
+            deployed.with_passwords()
+        } else {
+            deployed
+        };
+        let request = sent("GET", "/api/v1/services", &[], &[], b"", &cookies)?;
+        let got = block_on(serve(&site.rig.mem, &site.rig.core, &deployed, request))?;
+        assert_eq!(got.status().as_u16(), 200);
+        Ok::<_, String>(String::from_utf8_lossy(got.body()).contains("one-passkey"))
+    };
+    let gone = |path: &str, seed: u64| {
+        let got = site.send(remove(path, &cookies)?, seed)?;
+        assert_eq!(shape(&got), bare(204), "{path}");
+        Ok::<_, String>(())
+    };
+    assert_eq!((asked(true)?, asked(false)?), (true, true));
+    paired(&site, 900)?;
+    assert_eq!((asked(true)?, asked(false)?), (false, true));
+
+    let got = site.send(post(ENROL, b"{}", &cookies)?, 901)?;
+    let mut jar = Jar::default();
+    jar.set(BROWSER_COOKIE, &site.browser.display().to_string());
+    jar.keep(&got)?;
+    let second = Authenticator::named(b"second-credential");
+    let made = second.register(&challenged(&site.rig, &mut jar, 902)?);
+    let got = jar.send(&site.rig, FINISH, &finish_of("Key", &made), 903)?;
+    assert_eq!(got.status().as_u16(), 200);
+    assert_eq!((asked(true)?, asked(false)?), (false, false));
+    gone(PAIR, 904)?;
+    assert_eq!((asked(true)?, asked(false)?), (false, false));
+
+    paired(&site, 905)?;
+    gone(&passkey(b"second-credential"), 906)?;
+    gone(&own_passkey(), 907)?;
+    assert_eq!((asked(true)?, asked(false)?), (false, false));
     Ok(())
 }
 

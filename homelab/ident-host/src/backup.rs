@@ -319,6 +319,7 @@ async fn written<S: Shell<Rpc: RowRpc>, B: BackupStore>(
     to: &AgeRecipient,
     now: UnixTime,
 ) -> Result<Made, BackupError> {
+    let grouped = versions(shell, &GROUPS, now).await?;
     let accounts = listed(shell, now).await?;
     let mut file = File::begin(shell, place, upload, to, now).await?;
     let rpc = shell.rpc();
@@ -329,11 +330,13 @@ async fn written<S: Shell<Rpc: RowRpc>, B: BackupStore>(
         file.object(rpc, &object, core, now).await?;
     }
     file.object(rpc, &Object::Passkeys, core, now).await?;
-    let before = heads(shell, now).await?;
+    let before = versions(shell, &HEADS, now).await?;
     let provider = Object::Provider;
     file.object(rpc, &provider, ProviderKey::lasting, now)
         .await?;
-    if heads(shell, now).await? != before {
+    if versions(shell, &HEADS, now).await? != before
+        || versions(shell, &GROUPS, now).await? != grouped
+    {
         return Err(BackupError::Moved);
     }
     let accounts = u64::try_from(accounts.len()).map_err(|_| BackupError::Length)?;
@@ -354,14 +357,22 @@ async fn listed<S: Shell>(shell: &S, now: UnixTime) -> Result<Vec<AccountId>, Ba
     Ok(accounts)
 }
 
-async fn heads<S: Shell>(shell: &S, now: UnixTime) -> Result<Vec<Option<u64>>, BackupError> {
-    let keys = [
-        ProviderKey::Ring(RingKey::Head),
-        ProviderKey::Listed,
-        ProviderKey::Services,
-        ProviderKey::Applications,
-    ];
-    let rows = rpc::load::<S, ProviderKey, Vec<u8>>(shell, &Object::Provider, &keys, now)
+const HEADS: [ProviderKey; 4] = [
+    ProviderKey::Ring(RingKey::Head),
+    ProviderKey::Listed,
+    ProviderKey::Services,
+    ProviderKey::Applications,
+];
+
+/// The accounts are read before the services, and a group may be renamed in between.
+const GROUPS: [ProviderKey; 2] = [ProviderKey::Groups, ProviderKey::Regroup];
+
+async fn versions<S: Shell>(
+    shell: &S,
+    keys: &[ProviderKey],
+    now: UnixTime,
+) -> Result<Vec<Option<u64>>, BackupError> {
+    let rows = rpc::load::<S, ProviderKey, Vec<u8>>(shell, &Object::Provider, keys, now)
         .await
         .map_err(|_| BackupError::Provider)?;
     let version = |key| match rows.get(key) {

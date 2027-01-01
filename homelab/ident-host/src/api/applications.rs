@@ -2,9 +2,9 @@ use ident_base::Digest;
 use ident_oidc_provider::ClientSecret;
 use serde::{Deserialize, Serialize};
 
-use crate::client::{Declared, Enters, Entry, given};
+use crate::client::{Entry, given, id_digest};
 use crate::manage::told;
-use crate::{Application, ApplicationEntry, ApplicationError};
+use crate::{Application, ApplicationEntry, ApplicationError, Deployment};
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct Why {
@@ -28,7 +28,7 @@ impl Why {
 #[serde(untagged)]
 enum Written<'a> {
     Stored(Box<ApplicationEntry>),
-    Declared(&'a Entry<Declared>),
+    Declared(&'a Entry),
 }
 
 #[derive(Serialize)]
@@ -44,11 +44,7 @@ pub(crate) struct Applied<'a> {
 }
 
 impl<'a> Applied<'a> {
-    pub(crate) fn declared(
-        id: &Digest,
-        entry: &'a Entry<Declared>,
-        fault: Option<ApplicationError>,
-    ) -> Self {
+    pub(crate) fn declared(id: &Digest, entry: &'a Entry, fault: Option<ApplicationError>) -> Self {
         Self {
             id: id.to_b64url(),
             declared: true,
@@ -63,7 +59,9 @@ impl<'a> Applied<'a> {
             id: one.id.to_b64url(),
             declared: false,
             enters: one.entry.as_ref().map(ApplicationEntry::enters),
-            application: one.entry.map(|entry| Written::Stored(Box::new(entry))),
+            application: one
+                .entry
+                .map(|entry| Written::Stored(Box::new(entry.shut()))),
             fault: one.fault.map(Why::of),
         }
     }
@@ -73,10 +71,34 @@ impl<'a> Applied<'a> {
 pub(crate) struct ApplicationList<'a> {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) version: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) since: Option<u64>,
     pub(crate) applications: Vec<Applied<'a>>,
     pub(crate) algorithms: Vec<&'static str>,
+    /// Only while no key signs, and only once one is published.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) signs_from: Option<u64>,
     pub(crate) device_grant: bool,
     pub(crate) issuer: &'a str,
+}
+
+impl<'a> ApplicationList<'a> {
+    /// Before the first keys are made. None can have been added by then.
+    pub(crate) fn keyless(deployment: &'a Deployment) -> Self {
+        let fault = Some(ApplicationError::Preparing);
+        let declared = deployment.clients.entries();
+        Self {
+            version: None,
+            since: None,
+            applications: declared
+                .map(|(entry, _)| Applied::declared(&id_digest(&entry.client_id), entry, fault))
+                .collect(),
+            algorithms: Vec::new(),
+            signs_from: None,
+            device_grant: deployment.has_device_page(),
+            issuer: deployment.issuer(),
+        }
+    }
 }
 
 #[derive(Deserialize)]

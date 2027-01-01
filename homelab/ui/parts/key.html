@@ -1,0 +1,20 @@
+<form id="confirming" data-part="key" hidden novalidate method="post" aria-labelledby="key-heading">
+<h2 id="key-heading" tabindex="-1">Add this key to your authenticator app</h2>
+<div class="note" data-says aria-live="polite"></div>
+<p>If the app is on another device, scan the QR code with it. You see the key only now. The app then shows a new code every 30 seconds.</p>
+<div id="key-ways">
+<div id="qr" role="img" aria-label="QR code of the key" hidden></div>
+<p id="key"></p>
+<p><a id="open" class="button plain">Open in an app on this device</a></p>
+<p class="tools"><button id="copy-key" class="plain" type="button">Copy the key</button></p>
+</div>
+<div class="one">
+<label for="otp">Code from the app</label>
+<input id="otp" type="text" inputmode="numeric" autocomplete="one-time-code" required data-secret aria-describedby="otp-rule">
+<p id="otp-rule" class="rule">Six digits.</p>
+</div>
+<div class="choice"><button id="no-key" class="plain" type="button">Back</button><button id="confirm" type="submit">Finish</button></div>
+</form>
+<template id="say-key-copied">Key copied.</template>
+<template id="say-key-uncopied"><p>Copying did not work. Type the key into your app.</p></template>
+<template id="say-miscoded"><p>This code does not fit. Type the newest one, and check the clock of the device it is on.</p></template>

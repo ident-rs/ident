@@ -1,14 +1,19 @@
 use ident_accounts::{
     AccountId, BreachRange, BrowserToken, Config, Core, CredentialLabel, Domain, Email, EnrolToken,
-    Followup, Founder, FullName, Key, KeyVersion, LoggedIn, MailTemplate, Older, PepperVersion,
-    Record, Secrets, ServiceName, SessionBounds, SetupToken, Step, Username,
+    Followup, Founder, FullName, Group, Groups, Key, KeyVersion, LoggedIn, MailTemplate, Older,
+    PepperVersion, Record, Secrets, ServiceName, SessionBounds, SessionToken, SetupToken, Step,
+    Username,
 };
 use ident_base::{Entropy, Rows, UnixTime};
 use ident_host::Object;
-use ident_testkit::{Fixed, Framed, seeded};
+use ident_testkit::{Fixed, Framed, Seeded, seeded};
 use ident_webauthn_rp::{AuthenticationResponse, Origin, RegistrationResponse, RpId, Transport};
 
-use super::{Lent, Mem, at, ok};
+use rand_core::{TryCryptoRng, TryRng};
+use rsa::traits::PublicKeyParts as _;
+use sha2::{Digest as _, Sha256};
+
+use super::{Lent, Mem, Rig, at, ok};
 
 const CREDENTIAL: &[u8] = b"virtual-credential";
 const CREATED: [u8; 32] = [0x42; 32];
@@ -36,7 +41,24 @@ pub(crate) fn core_turned() -> Result<Core, String> {
 }
 
 fn core_of(secrets: Secrets, bounds: SessionBounds) -> Result<(Core, SetupToken), String> {
-    let token = SetupToken::generate(&mut seeded(11));
+    linked(SetupToken::generate(&mut seeded(11)), secrets, bounds)
+}
+
+/// The same deployment with another setup link, which founds another account.
+pub(crate) fn relinked() -> Result<(Core, SetupToken), String> {
+    let bounds = ok(SessionBounds::builder().build())?;
+    linked(
+        SetupToken::generate(&mut seeded(13)),
+        first_secrets(),
+        bounds,
+    )
+}
+
+fn linked(
+    token: SetupToken,
+    secrets: Secrets,
+    bounds: SessionBounds,
+) -> Result<(Core, SetupToken), String> {
     let config = Config::new(
         ok(RpId::parse("example.org"))?,
         ok(Origin::parse("https://example.org"))?,
@@ -47,7 +69,33 @@ fn core_of(secrets: Secrets, bounds: SessionBounds) -> Result<(Core, SetupToken)
     Ok((Core::new(config.session_bounds(bounds)), token))
 }
 
-pub(crate) struct Authenticator(ident_testkit::Authenticator);
+struct Draws(Seeded);
+
+impl TryRng for Draws {
+    type Error = core::convert::Infallible;
+
+    fn try_next_u32(&mut self) -> Result<u32, Self::Error> {
+        let mut bytes = [0; 4];
+        self.0.fill(&mut bytes);
+        Ok(u32::from_le_bytes(bytes))
+    }
+
+    fn try_next_u64(&mut self) -> Result<u64, Self::Error> {
+        let mut bytes = [0; 8];
+        self.0.fill(&mut bytes);
+        Ok(u64::from_le_bytes(bytes))
+    }
+
+    fn try_fill_bytes(&mut self, out: &mut [u8]) -> Result<(), Self::Error> {
+        self.0.fill(out);
+        Ok(())
+    }
+}
+
+impl TryCryptoRng for Draws {}
+
+/// With an RSA key, it has that in the place of its own.
+pub(crate) struct Authenticator(ident_testkit::Authenticator, Option<rsa::PrivateKey>);
 
 impl Authenticator {
     pub(crate) fn new() -> Self {
@@ -55,16 +103,25 @@ impl Authenticator {
     }
 
     pub(crate) fn named(id: &[u8]) -> Self {
-        Self(ident_testkit::Authenticator::new(
-            "example.org",
-            "https://example.org",
-            id,
-            &[3; 32],
-        ))
+        let own =
+            ident_testkit::Authenticator::new("example.org", "https://example.org", id, &[3; 32]);
+        Self(own, None)
+    }
+
+    pub(crate) fn rsa() -> Result<Self, String> {
+        let key = ok(rsa::PrivateKey::new(&mut Draws(seeded(77)), 2_048))?;
+        Ok(Self(Self::new().0, Some(key)))
     }
 
     pub(crate) fn assert(&mut self, challenge: &[u8], account: &AccountId) -> Assertion {
-        let signed = self.0.get(challenge, true);
+        let mut signed = self.0.get(challenge, true);
+        if let Some(key) = &self.1 {
+            let data = &signed.authenticator_data[..];
+            let message = [data, &Sha256::digest(&signed.client_data)].concat();
+            let padding = rsa::Pkcs1v15Sign::new::<Sha256>();
+            let made = key.sign(padding, &Sha256::digest(&message));
+            signed.signature = made.unwrap_or_default();
+        }
         Assertion {
             id: self.0.id().to_vec(),
             json: signed.client_data,
@@ -75,7 +132,22 @@ impl Authenticator {
     }
 
     pub(crate) fn register(&self, challenge: &[u8]) -> Registration {
-        let made = self.0.create(challenge, true);
+        let mut made = self.0.create(challenge, true);
+        if let Some(key) = &self.1 {
+            // `fmt`, `attStmt` and the name `authData`, then its length in one byte
+            let (head, rest) = made.attestation_object.split_at(28);
+            let data = rest.get(2..).unwrap_or_default();
+            let data = data.strip_suffix(&self.0.cose()[..]).unwrap_or_default();
+            // RFC 8230 4: kty 3, alg -257, n and e
+            let cose = [
+                &[0xa4, 1, 3, 3, 0x39, 1, 0, 0x20, 0x59, 1, 0][..],
+                &key.n().as_ref().to_be_bytes_trimmed_vartime(),
+                &[0x21, 0x43, 1, 0, 1],
+            ]
+            .concat();
+            let length = u16::try_from(data.len() + cose.len()).unwrap_or(0);
+            made.attestation_object = [head, &[0x59], &length.to_be_bytes(), data, &cose].concat();
+        }
         Registration {
             id: self.0.id().to_vec(),
             json: made.client_data,
@@ -178,6 +250,34 @@ pub(crate) fn logged_in(
     )?)?;
     let account = enrolled(mem, core, opened.token(), browser, device, t)??;
     login(mem, core, browser, device, &account, 2, t)
+}
+
+/// As `logged_in`, for somebody in `staff`, whom the clients of these tests let in.
+pub(crate) fn staff_in(
+    rig: &Rig,
+    browser: &BrowserToken,
+    device: &mut Authenticator,
+    t: u64,
+) -> Result<LoggedIn, String> {
+    let live = logged_in(&rig.mem, &rig.core, &rig.setup, browser, device, t)?;
+    join(rig, live.token(), live.token().account(), "staff", 4_090)?;
+    Ok(live)
+}
+
+/// From no group into this one.
+pub(crate) fn join(
+    rig: &Rig,
+    admin: &SessionToken,
+    account: &AccountId,
+    group: &str,
+    seed: u64,
+) -> Result<(), String> {
+    let none = ok(Groups::new(Vec::new()))?;
+    let groups = ok(Groups::new(vec![ok(Group::parse(group))?]))?;
+    let now = rig.mem.clock();
+    let step = rig.core.set_groups(admin, account, none, groups, now);
+    ok(run(&rig.mem, step, &mut seeded(seed))?)?;
+    Ok(())
 }
 
 pub(crate) fn founder(name: &str) -> Result<Founder, String> {

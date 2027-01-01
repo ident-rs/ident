@@ -31,7 +31,7 @@ struct Birth {
     email: Digest,
 }
 
-fn capped() -> Outcome<Verdict<Invited>> {
+pub(super) fn capped<T>() -> Outcome<Verdict<T>> {
     Outcome::new(Err(Refusal::Full), Vec::new(), vec![Signal::MailCapped])
 }
 
@@ -186,10 +186,12 @@ fn creating(birth: Arc<Birth>) -> Load<Verdict<Invited>> {
             mailed,
         });
         let end = Some(now.saturating_add(INVITE_SECS));
+        let newest = Record::from_row(Row::AdminLink(link.digest()));
         let builder = Effect::builder(&mut e)
             .create(owner.clone(), Record::from_row(identity), None)
             .delete(loose.clone(), announced)
-            .create(link.key(), Record::from_row(row), end);
+            .create(link.key(), Record::from_row(row), end)
+            .create(Key::AdminLink(account.clone()), newest, None);
         let builder = append_all(builder, rows, account, &deed.by, now, events);
         let (account, to) = (account.clone(), invitee.email.clone());
         let username = invitee.username.clone();

@@ -2,7 +2,7 @@ use crate::common;
 
 use common::ring::{access as ra, es, id_token as ri, jwk, jwk_text, rsa_jwk, wrapped};
 use common::ring::{head_key, loads, row_of};
-use common::{Check, Mem, Object0, Script, T0, address, at, block_on, keyed, ok};
+use common::{Check, Keyed, Mem, Object0, Script, T0, address, at, block_on, keyed, ok};
 use ident_accounts::KeyVersion;
 use ident_base::{Effect, Entropy, Failure, Guard, MAX_RECORD_BYTES, Slot, Store, Version};
 use ident_host::{
@@ -10,13 +10,13 @@ use ident_host::{
     ROTATE_SECS, Ring, RingEntry, RingError, RingKey, RpcError, Run, RunError, Shell, SoftCustody,
     WrappedKey, public_metadata, run_schedule,
 };
-use ident_jose::{Jwk, Kid};
+use ident_jose::{AnyVerifyKey, ErrorKind as Refused, Jwk, JwkEntry, JwkSet, Jws, Kid};
 use ident_oidc_provider::{
-    EMERGENCY_LEAD_SECS, ErrorKind, IssuerUrl, KeyLead, KeyPurpose, Lifetimes, Provider,
-    STANDARD_LEAD_SECS, SigningKeys, TokenAlg,
+    EMERGENCY_LEAD_SECS, ErrorKind, IssuerUrl, KeyLead, KeyPurpose, Lifetimes, LogoutNotice,
+    Outcome, Provider, STANDARD_LEAD_SECS, SigningKeys, TokenAlg, drive,
 };
 use ident_testkit::vectors::Vector;
-use ident_testkit::{seeded, vector};
+use ident_testkit::{MemStore, seeded, vector};
 use serde::Deserialize;
 
 fn entry_key(entry: &RingEntry) -> ProviderKey {
@@ -414,14 +414,18 @@ struct Published {
     kid: String,
 }
 
-fn jwks_kids(provider: &Provider) -> Result<Vec<String>, String> {
+fn jwks(provider: &Provider) -> Result<Vec<u8>, String> {
     let request = ok(http::Request::builder()
         .method("GET")
         .uri("https://example.org/jwks.json")
         .body(Vec::new()))?;
     let got = public_metadata(provider, &request);
     assert_eq!(got.status(), http::StatusCode::OK);
-    let body: Jwks = ok(serde_json::from_slice(got.body()))?;
+    Ok(got.into_body())
+}
+
+fn jwks_kids(provider: &Provider) -> Result<Vec<String>, String> {
+    let body: Jwks = ok(serde_json::from_slice(&jwks(provider)?))?;
     let kids = body.keys.into_iter().map(|key| key.kid).collect();
     Ok(kids)
 }
@@ -1303,6 +1307,114 @@ fn an_ml_dsa_65_key_is_made_while_it_is_asked_for_and_leaves_by_the_schedule() -
     assert_eq!(change.removed(), [kid(&key)]);
     assert_eq!(change.published(), [ID_ES, ID_RS, AT_ES, AT_RS]);
     assert!(slot_is_absent(&shell.mem, &key)?);
+    Ok(())
+}
+
+/// A sign-out to tell in each algorithm that a stored one can name, so a new algorithm is among them.
+fn notices() -> Vec<LogoutNotice> {
+    let text = |text: &str| [&[0, u8::try_from(text.len()).unwrap_or(0)], text.as_bytes()].concat();
+    let before = [vec![1], text("app"), text("https://app.example.org/bye")].concat();
+    let after = [text("joe"), vec![0, 0]].concat();
+    (0..=u8::MAX)
+        .filter_map(|alg| LogoutNotice::decode(&[&before[..], &[alg], &after].concat()).ok())
+        .collect()
+}
+
+fn signed(shell: &Keyed<Mem, SoftCustody>, now: u64) -> Result<Vec<String>, String> {
+    let ring = current(&shell.mem)?;
+    let provider = provider_of(&ring)?;
+    let mut tokens = Vec::new();
+    for notice in notices() {
+        let outcome = ok(drive(
+            provider.logout_request(&notice, at(now), &mut seeded(now)),
+            &mut MemStore::new(),
+            &shell.custody().signer(&ring),
+            &mut |_| None,
+            at(now),
+            &mut seeded(now),
+        ))?;
+        let Outcome::LogoutRequest(request) = outcome else {
+            return Err(format!("no token at {now}: {outcome:?}"));
+        };
+        let body = ok(String::from_utf8(request.body().to_vec()))?;
+        let token = body.strip_prefix("logout_token=").ok_or("another form")?;
+        tokens.push(token.to_owned());
+    }
+    Ok(tokens)
+}
+
+/// The key of the published list by which each token verifies.
+fn verified(
+    shell: &Keyed<Mem, SoftCustody>,
+    tokens: &[String],
+) -> Result<Vec<Option<Kid>>, String> {
+    let list = jwks(&provider_of(&current(&shell.mem)?)?)?;
+    let set = ok(JwkSet::decode_public(&list))?;
+    let by = |token: &String| -> Result<Option<Kid>, String> {
+        let mut found = None;
+        for entry in set.entries() {
+            let JwkEntry::Public(jwk) = entry else {
+                return Err("a secret key is published".to_owned());
+            };
+            let (key, jws) = (ok(AnyVerifyKey::from_jwk(jwk))?, ok(Jws::parse(token))?);
+            let named = jws.kids().first().cloned();
+            match jws.verify_any(&key).map_err(|e| e.kind()) {
+                Ok(_) => {
+                    assert_eq!(named.as_ref(), jwk.kid());
+                    found = named;
+                }
+                Err(Refused::AlgMismatch | Refused::BadSignature) => {}
+                Err(other) => return Err(format!("{other:?}")),
+            }
+        }
+        Ok(found)
+    };
+    tokens.iter().map(by).collect()
+}
+
+#[test]
+fn a_token_of_each_algorithm_outlives_the_rotation_of_its_key_and_not_its_retirement() -> Check {
+    let shell = keyed(Mem::new(), soft()?);
+    let asked = asking("ML-DSA-65", "ML-DSA-65")?;
+    let run = |seed, secs| {
+        shell.mem.seed.set(seed);
+        changed(&shell, &asked, secs)
+    };
+    run(100, T0)?;
+    let first = T0 + EMERGENCY_LEAD_SECS;
+    let before = signed(&shell, first)?;
+    let old = verified(&shell, &before)?;
+    assert!(old.iter().all(Option::is_some), "{old:?}");
+    let ring = current(&shell.mem)?;
+    let mut algs = Vec::new();
+    for kid in old.iter().flatten() {
+        let entry = ring.entries().iter().find(|entry| entry.kid() == kid);
+        algs.push(entry.ok_or("no such key")?.alg());
+    }
+    assert_eq!(algs, [TokenAlg::Es256, TokenAlg::Rs256, TokenAlg::MlDsa65]);
+
+    let second = first + ROTATE_SECS;
+    run(200, second - STANDARD_LEAD_SECS)?;
+    assert_eq!(verified(&shell, &signed(&shell, second - 1)?)?, old);
+    let after = signed(&shell, second)?;
+    let new = verified(&shell, &after)?;
+    assert!(
+        new.iter().all(|kid| kid.is_some() && !old.contains(kid)),
+        "{new:?}"
+    );
+
+    let retired = second + RETIRE_AFTER_SECS;
+    run(300, retired - 1)?;
+    assert_eq!(verified(&shell, &before)?, old);
+    assert_eq!(run(400, retired)?.removed().len(), 6);
+    assert_eq!(verified(&shell, &before)?, vec![None; old.len()]);
+    assert_eq!(verified(&shell, &after)?, new);
+    let left = jwks_kids(&provider_of(&current(&shell.mem)?)?)?;
+    assert!(
+        old.iter()
+            .flatten()
+            .all(|kid| !left.contains(&kid.as_str().to_owned()))
+    );
     Ok(())
 }
 

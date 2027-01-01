@@ -7,8 +7,8 @@ use sha2::{Digest as _, Sha256};
 
 use crate::backup::{ACCOUNT, DIRECTORY, END, PASSKEYS, PROVIDER, ROW, TITLE};
 use crate::{
-    Address, BackupMac, ProviderKey, RingEntry, RingKey, SecretKind, applications, backup_key,
-    client, ring, services, untold,
+    Address, BackupMac, ProviderKey, RingEntry, RingKey, SecretKind, applications, audit,
+    backup_key, client, groups, ring, services, untold,
 };
 
 #[non_exhaustive]
@@ -50,7 +50,6 @@ pub struct BackupFile {
 }
 
 impl BackupFile {
-    /// `clear` is what the age program gave out, and only if it ended without an error.
     /// If a record gets another meaning and keeps its bytes, refuse the older backups here: no test would fail.
     pub fn read(
         clear: &[u8],
@@ -85,6 +84,9 @@ impl BackupFile {
         let made = derived(&provider);
         for line in &provider {
             wanted.extend(kind(line, &made).ok_or(FileError::Row)?);
+        }
+        if !counted(&provider) {
+            return Err(FileError::Row);
         }
         if let Some(lost) = wanted.iter().find(|one| !keks.contains_key(one)) {
             return Err(FileError::Version(SecretKind::Kek, *lost));
@@ -283,6 +285,21 @@ fn derived(provider: &[Line]) -> BTreeSet<Vec<u8>> {
     made
 }
 
+/// Whether the head of the log is above every entry, so that the next number is free.
+fn counted(provider: &[Line]) -> bool {
+    let (mut next, mut entries) = (None, None);
+    for line in provider {
+        match ProviderKey::decode(&line.key) {
+            Some(ProviderKey::Log(number)) => entries = entries.max(Some(number)),
+            Some(ProviderKey::LogHead) => {
+                next = audit::Head::read(&line.record).map(|head| head.next());
+            }
+            _ => {}
+        }
+    }
+    entries.is_none_or(|last| next.is_some_and(|next| next > last))
+}
+
 fn kind(line: &Line, made: &BTreeSet<Vec<u8>>) -> Option<Option<u32>> {
     let key = ProviderKey::decode(&line.key).filter(|key| key.encode() == line.key)?;
     let bytes = line.record.as_slice();
@@ -291,6 +308,7 @@ fn kind(line: &Line, made: &BTreeSet<Vec<u8>>) -> Option<Option<u32>> {
             ProviderKey::Core(_)
             | ProviderKey::Restore
             | ProviderKey::Command(_)
+            | ProviderKey::Message(_)
             | ProviderKey::Turned => false,
             ProviderKey::Provider(Key::Client(_) | Key::Resource(_))
                 if made.contains(&line.key) =>
@@ -322,6 +340,11 @@ fn kind(line: &Line, made: &BTreeSet<Vec<u8>>) -> Option<Option<u32>> {
             ProviderKey::Applications => applications::is_index(bytes),
             ProviderKey::Application(_) => applications::is_application(bytes),
             ProviderKey::Untold => untold::is_row(bytes),
+            ProviderKey::Groups => groups::is_names(bytes),
+            ProviderKey::Regroup => groups::is_moving(bytes),
+            ProviderKey::Hidden => services::is_hidden(bytes),
+            ProviderKey::Log(_) => audit::is_entry(bytes),
+            ProviderKey::LogHead => audit::Head::read(bytes).is_some(),
         };
     whole.then_some(None)
 }

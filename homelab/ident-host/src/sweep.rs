@@ -1,6 +1,7 @@
 use ident_accounts::{Core, Looked};
 use ident_base::UnixTime;
 
+use crate::groups::{Most, follow};
 use crate::logouts::hand_on;
 use crate::rpc::{Halt, carried, operate};
 use crate::{Deployment, Shell};
@@ -44,6 +45,10 @@ pub async fn run_sweep<S: Shell>(
             sweep.failed += usize::from(handed != Ok(()));
         }
         all.push(looked);
+    }
+    if let Err(Halt::Undecided | Halt::Failed(_) | Halt::Unsent) = follow(shell, Most::BESIDE).await
+    {
+        sweep.failed += 1;
     }
     let settled = operate(shell, Core::settle_due(due, all, now), now, e).await?;
     settled.map(|()| sweep).map_err(|_| Halt::Undecided)

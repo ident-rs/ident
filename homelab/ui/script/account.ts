@@ -3,49 +3,69 @@ import { bar } from './bar.ts';
 import { created, supported } from './ceremony.ts';
 import { changing } from './change.ts';
 import { keeping, list } from './codes.ts';
+import { neverKept } from './kept.ts';
 import { carrying, holding, pictured } from './key.ts';
 import { asking } from './asking.ts';
 import { called as appOf } from './resume.ts';
-import { calledOf, CALM, clock, day, GOING, lastOf, openedBy, SILENT, usedHere, viewOf } from './own.ts';
-import type { Action, Own, Shown, State } from './own.ts';
+import { calledOf, CALM, clock, day, GOING, lastOf, openedBy, OVER, SILENT, usedHere, viewOf } from './own.ts';
+import type { Action, Own, Shown, State, View } from './own.ts';
+import { over } from './over.ts';
 import { asserted } from './proof.ts';
+import { proving, ready, ways } from './proving.ts';
 import { renaming } from './rename.ts';
-import { byId, copied, emptied, filled, focused, hush, only, say } from './say.ts';
+import { all, byId, copied, emptied, filled, focused, hush, only, say } from './say.ts';
 import { meOf } from './tiles.ts';
 
 const field = (id: string): HTMLInputElement => byId(id) as HTMLInputElement;
 const able = supported(globalThis.PublicKeyCredential);
 let pressed = '';
+let last: View = 'none';
 const ABOUT: Partial<Record<State, string>> = { breached: 'password', miscoded: 'otp', unmatched: 'own-password' };
 
 export const show = (state: State, { own, asked, fields }: Shown): void => {
     const view = viewOf(state, { own, asked });
-    const last = byId('own').dataset['view'] ?? 'none';
-    byId('own').dataset['view'] = view;
-    for (const part of document.querySelectorAll<HTMLElement>('[data-part]')) part.hidden = part.dataset['part'] !== view;
+    const before = last;
+    last = view;
+    const above = OVER.includes(view);
+    // what somebody reads or copies there is told without the account, which stays as it is
+    const under = !above ? view : own !== null ? 'account' : (byId('own').dataset['view'] ?? 'none');
+    byId('own').dataset['view'] = under;
+    for (const part of all('#own > [data-part]')) part.hidden = part.dataset['part'] !== under;
+    for (const part of all('#over > [data-part]')) part.hidden = part.dataset['part'] !== view;
+    for (const part of all('section[data-view="proof"]')) part.hidden = view !== 'proof';
     if (own !== null || state === 'signed-out' || state === 'left') bar(own, '/account');
-    if (own !== null && view === 'account') account(own);
+    if (own !== null && under === 'account') account(own);
     if (state === 'named') saved();
     if (state === 'added') field('label').value = '';
-    if (asked !== null && view === 'ask') ask(asked, own, state === 'ask');
+    if (asked !== null && view === 'ask') ask(asked.action, own, state === 'ask');
+    if (view === 'proof') ways(own && { passkey: own.passkeys.length > 0, pair: own.pair });
+    lay(above);
+    if (above) byId('over').setAttribute('aria-label', [...all('#over h2')].find((one) => one.checkVisibility())?.textContent ?? '');
     if (!GOING.includes(state) && state !== 'check') emptied();
     if (state === 'key') holding(fields);
     else if (view !== 'key') holding({});
     if (state === 'device') handing(fields['link'] ?? '');
     else if (view !== 'device') handing('');
     if (state === 'codes') list(fields['codes'] ?? '', own?.username ?? '');
-    for (const button of document.querySelectorAll('#own button')) button.setAttribute('aria-disabled', String(GOING.includes(state)));
+    for (const button of all('main button')) button.setAttribute('aria-disabled', String(GOING.includes(state)));
     const wrong = state === 'check' ? (fields['at'] ?? (view === 'ask' ? 'to' : 'label')) : ABOUT[state];
     for (const id of ['name', 'label', 'to', 'password', 'otp', 'own-password', 'own-code']) field(id).setAttribute('aria-invalid', String(id === wrong));
-    byId('own').classList.toggle('broken', state === 'check');
+    if (state !== 'left') question(above && view !== 'codes');
     const silent = SILENT.includes(state);
     if (silent) hush();
     else say(CALM.includes(state) ? 'status' : 'alert', state, fields);
     if (wrong !== undefined) field(wrong).focus();
     else if (state === 'named') byId('rename').focus();
-    else if (state === 'ready' && last !== 'none' && pressed !== '' && focused(document.querySelector(pressed))) pressed = '';
-    else if (state === 'prove' || (view !== last && last !== 'none' && (silent || CALM.includes(state)))) document.querySelector<HTMLElement>(`[data-part="${view}"] h2`)?.focus();
-    if (state !== 'left') question(view === 'ask' || view === 'key' || view === 'device');
+    else if (view === 'proof') {
+        if (before !== view) ready();
+    } else if (above) {
+        if (before === view) return;
+        if (!focused(byId('to'))) document.querySelector<HTMLElement>(`[data-part="${view}"] h2`)?.focus();
+    } else if (view === 'account' && pressed !== '' && !GOING.includes(state) && (silent || CALM.includes(state))) {
+        // what was pressed may be gone with what it was for
+        if (!focused(document.querySelector(pressed))) byId('passkeys-heading').focus({ preventScroll: true });
+        pressed = '';
+    }
 };
 
 // whoever sees the link can use it, so it is in the page only while its part shows
@@ -59,9 +79,11 @@ const { called, saved } = renaming((name) => void presses.open({ does: 'name', n
 const presses = changing({ request: send, created, asserted, able, met: (body) => bar(meOf(body), '/account'), show, go: (to) => location.replace(to) });
 
 const question = asking(() => presses.no());
+// what is shown only once goes by its own button
+const lay = over(() => void ((last === 'ask' || last === 'proof') && presses.no()));
 
 const open = (action: Action): void => {
-    pressed = 'id' in action ? `[data-does="${action.does}"][data-id="${action.id}"]` : `#${{ add: 'label', pair: 'password' }[action.does as string] ?? action.does}`;
+    pressed = 'id' in action ? `[data-does="${action.does}"][data-id="${action.id}"]` : `#${{ add: 'add button', pair: 'set-pair [type="submit"]' }[action.does as string] ?? action.does}`;
     void presses.open(action);
 };
 
@@ -118,16 +140,13 @@ const account = (own: Own): void => {
     byId('others').hidden = own.sessions.length < 2;
 };
 
-const ask = ({ action, proof }: NonNullable<Shown['asked']>, own: Own | null, fresh: boolean): void => {
+const ask = (action: Action, own: Own | null, fresh: boolean): void => {
     byId('question').replaceChildren(copied(`ask-${action.does}`, { label: 'label' in action ? action.label : '', client: 'client' in action ? action.client : '', beside: 'beside' in action && action.beside !== '' ? ` ${action.beside}` : '', since: 'since' in action ? action.since : '' }));
     only(byId('question'), 'where', action.does === 'remove' && usedHere(own, action.id) ? 'here' : 'there');
     byId('renaming').hidden = action.does !== 'rename';
     if (fresh && action.does === 'rename') field('to').value = own?.passkeys.find(({ id }) => id === action.id)?.label ?? action.label;
-    byId('prove').hidden = !proof || !able || own?.passkeys.length === 0;
-    byId('prove-pair').hidden = !proof || own?.pair !== true;
-    byId('yes').hidden = proof;
     byId('yes').textContent = byId('question').querySelector<HTMLElement>('h2')?.dataset['act'] ?? '';
-    for (const id of ['yes', 'prove', 'use-pair']) byId(id).classList.toggle('away', byId('question').querySelector('.away') !== null);
+    byId('yes').classList.toggle('away', byId('question').querySelector('.away') !== null);
 };
 
 byId('add').addEventListener('submit', (event) => {
@@ -146,11 +165,9 @@ byId('confirming').addEventListener('submit', (event) => {
     event.preventDefault();
     void presses.confirm(field('otp').value);
 });
-byId('prove-pair').addEventListener('submit', (event) => {
-    event.preventDefault();
-    void presses.prove(field('own-password').value, field('own-code').value);
-});
-for (const id of ['no', 'no-key']) byId(id).addEventListener('click', () => presses.no());
+proving(presses);
+byId('no-key').textContent = 'Cancel';
+for (const id of ['keep', 'no-key']) byId(id).addEventListener('click', () => presses.no());
 byId('again').addEventListener('click', () => void presses.load());
 for (const does of ['device', 'unpair', 'codes', 'others', 'all'] as const) byId(does).addEventListener('click', () => open({ does }));
 carrying((state) => show(state, { own: null, asked: null, fields: {} }));
@@ -161,7 +178,6 @@ byId('copy-link').addEventListener('click', () => {
 });
 byId('handed').addEventListener('click', () => void presses.load());
 addEventListener('pagehide', () => handing(''));
-// a page that the browser kept may be of a session that is over
-addEventListener('pageshow', (event) => event.persisted && location.reload());
+neverKept();
 bar(null, '/account');
 void presses.load();

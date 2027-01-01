@@ -1,8 +1,8 @@
 use http::Uri;
-use ident_accounts::{AccountId, Core};
+use ident_accounts::{AccountId, Core, Regroup};
 use ident_base::{Entropy as _, UnixTime};
 use ident_oidc_provider::{
-    Delivery, Ended, LogoutNotice, LogoutRequest, Outcome, Provider, Step, Subject,
+    Delivery, Ended, Group, LogoutNotice, LogoutRequest, Outcome, Provider, Step, Subject,
 };
 use zeroize::Zeroizing;
 
@@ -13,7 +13,7 @@ use crate::token::signature;
 use crate::untold::{self, Why};
 use crate::{
     Counter, Deployment, Halt, Outbound as _, Outbox as _, OutboxError, Ring, SecretKind,
-    SecretSource as _, Shell, rpc,
+    SecretSource as _, Shell, groups, rpc,
 };
 
 pub const LOGOUT_AAD_LABEL: &[u8] = b"logout-notice/v1";
@@ -82,7 +82,7 @@ impl Queued {
     }
 }
 
-fn wait(attempts: u32) -> u32 {
+pub(crate) fn wait(attempts: u32) -> u32 {
     let doubled = 2_u32.saturating_pow(attempts.saturating_sub(1));
     FIRST_WAIT_SECS
         .saturating_mul(doubled)
@@ -146,16 +146,40 @@ pub(crate) async fn hand_on<S: Shell>(
     let Some(untold) = untold.map_err(|_| Halt::Undecided)? else {
         return Ok(());
     };
+    let regroup = groups::regroup(shell).await.map_err(|_| Halt::Undecided)?;
     for ended in untold.ended() {
         let after = match ended {
             Ended::Groups(_) => SignIn::Shut,
             _ if untold.open() => SignIn::Open,
             _ => SignIn::Shut,
         };
-        tell(shell, deployment, account, (ended.clone(), after), e).await?;
+        tell(
+            shell,
+            deployment,
+            account,
+            (told_as(ended, regroup.as_ref())?, after),
+            e,
+        )
+        .await?;
     }
     let told = rpc::operate(shell, Core::told(untold, now), now, e).await?;
     told.map_err(|_| Halt::Undecided)
+}
+
+fn told_as(ended: &Ended, regroup: Option<&Regroup>) -> Result<Ended, Halt> {
+    let (Ended::Groups(groups), Some(regroup)) = (ended, regroup) else {
+        return Ok(ended.clone());
+    };
+    let to = regroup.to().map(|to| Group::parse(to.as_str()));
+    let to = to.transpose().map_err(|_| Halt::Undecided)?;
+    let now = groups.iter().filter_map(|group| {
+        if group.as_str() == regroup.from().as_str() {
+            to.clone()
+        } else {
+            Some(group.clone())
+        }
+    });
+    Ok(Ended::Groups(now.collect()))
 }
 
 pub(crate) async fn forgotten<S: Shell>(

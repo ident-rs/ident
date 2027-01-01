@@ -1,4 +1,4 @@
-"""What each Cargo.toml says of features: every one, for the tests, and those of the Worker that ships, as cargo resolves them."""
+"""What each Cargo.toml says of features: every one, for the tests, and those of the Worker that ships, as cargo resolves them; and the version of all."""
 
 load("@toml.bzl", "toml")
 
@@ -35,7 +35,8 @@ def _features_impl(ctx):
                 fail("%s has no BUILD.bazel, so nothing would test it" % crate)
             home[crate.basename] = "//%s/%s" % (group, crate.basename)
             manifests[crate.basename] = toml.decode(ctx.read(crate.get_child("Cargo.toml")))
-    shared = toml.decode(ctx.read(ctx.workspace_root.get_child("Cargo.toml")))["workspace"]["dependencies"]
+    workspace = toml.decode(ctx.read(ctx.workspace_root.get_child("Cargo.toml")))["workspace"]
+    shared = workspace["dependencies"]
     features = {name: sorted(manifest.get("features", {})) for name, manifest in manifests.items()}
     optional = {
         name: {
@@ -46,9 +47,9 @@ def _features_impl(ctx):
         for name, manifest in manifests.items()
     }
     ctx.file("BUILD.bazel")
-    ctx.file("defs.bzl", "FEATURES = %s\nOPTIONAL = %s\nSHIPPED = %s\n" % tuple([
+    ctx.file("defs.bzl", "FEATURES = %s\nOPTIONAL = %s\nSHIPPED = %s\nVERSION = %s\n" % tuple([
         json.encode_indent(said)
-        for said in [features, optional, _shipped(manifests, shared, "ident-worker")]
+        for said in [features, optional, _shipped(manifests, shared, "ident-worker"), workspace["package"]["version"]]
     ]))
 
 features = repository_rule(implementation = _features_impl)

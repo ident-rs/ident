@@ -16,6 +16,7 @@ use crate::store::{
 
 struct Move {
     deed: Arc<Deed>,
+    from: Email,
     email: Email,
     vouched: bool,
     was: Identity,
@@ -48,8 +49,8 @@ struct Spare {
 }
 
 fn again(change: &Move) -> Then {
-    let (deed, email) = (Arc::clone(&change.deed), change.email.clone());
-    Ok(start(deed, email, change.vouched, false))
+    let (deed, from, email) = (&change.deed, change.from.clone(), change.email.clone());
+    Ok(start(Arc::clone(deed), from, email, change.vouched, false))
 }
 
 fn ended(change: &Move) -> Then {
@@ -74,7 +75,13 @@ fn taken(_: &Move) -> Then {
     Err(finished(Err(Refusal::Taken)))
 }
 
-pub(super) fn start(deed: Arc<Deed>, email: Email, vouches: bool, resumes: bool) -> Load<Unit> {
+pub(super) fn start(
+    deed: Arc<Deed>,
+    from: Email,
+    email: Email,
+    vouches: bool,
+    resumes: bool,
+) -> Load<Unit> {
     let owner = Key::Identity(deed.target.clone());
     let loose = Key::Loose(deed.target.clone());
     let keys = vec![owner.clone(), loose.clone()];
@@ -86,8 +93,12 @@ pub(super) fn start(deed: Arc<Deed>, email: Email, vouches: bool, resumes: bool)
             Read::Unreadable => return done(Err(Refusal::Busy)),
         };
         let (moves, new) = (was.email != email, email_digest(&email));
+        if moves && was.email != from {
+            return done(Err(Refusal::Changed));
+        }
         let change = Arc::new(Move {
             deed: Arc::clone(&deed),
+            from: from.clone(),
             email: email.clone(),
             vouched: vouches,
             was,
@@ -97,7 +108,7 @@ pub(super) fn start(deed: Arc<Deed>, email: Email, vouches: bool, resumes: bool)
             Read::Absent if !moves && vouches => {
                 let (deed, email) = (Arc::clone(&deed), email.clone());
                 let next = Arc::new(move |identity: &Identity, _: &_| vouched(identity, &email));
-                return Next::Load(changing(deed, AuditEvent::EmailVouched, next, None));
+                return Next::Load(changing(deed, Some(AuditEvent::EmailVouched), next, None));
             }
             Read::Absent if !moves => return done(Ok(())),
             Read::Absent if email_digest(&change.was.email) == new => {

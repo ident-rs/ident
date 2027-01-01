@@ -4,8 +4,8 @@ use hkdf::Hkdf;
 use ident_accounts::MailTemplate;
 use ident_base::{Digest, Secret};
 use ident_host::{
-    BACKUP_INFO, Mailer, OPERATOR_INFO, Outbox, OutboxError, QUEUE_INFO, QueuedMail, SecretKind,
-    SecretSource, SecretsError,
+    BACKUP_INFO, DEPLOY_KEY, Mailer, OPERATOR_INFO, Outbox, OutboxError, QUEUE_INFO, QueuedMail,
+    SecretKind, SecretSource, SecretsError,
 };
 use sha2::Sha256;
 
@@ -16,6 +16,8 @@ pub(crate) type Mailed = (MailTemplate, String, String, String, Option<String>);
 #[derive(Default)]
 pub(crate) struct Post {
     pub(crate) keks: RefCell<Vec<u32>>,
+    /// The key that a deploy set.
+    pub(crate) deploys: Cell<Option<[u8; 32]>>,
     pub(crate) takes: Cell<bool>,
     pub(crate) fails: Cell<Option<usize>>,
     pub(crate) sent: RefCell<Vec<(Vec<u8>, usize)>>,
@@ -125,6 +127,9 @@ impl SecretSource for Mem {
     }
 
     async fn operator(&self, version: u32) -> Result<Option<Secret<32>>, SecretsError> {
+        if version == DEPLOY_KEY {
+            return Ok(self.post.deploys.get().map(Secret::new));
+        }
         self.post.derived(version, OPERATOR_INFO)
     }
 

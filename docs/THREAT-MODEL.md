@@ -2,7 +2,7 @@
 
 Each entry names an attack, what stops it, and what stays **open**. Links lead to a test, or to the source where no test holds the claim. Report a way around one as [SECURITY.md](../SECURITY.md) says.
 
-A trial deployment has carried real sign-ins. No household depends on one yet, and nobody from outside has reviewed the code.
+There has been no independent review of the code.
 
 Two gaps touch several entries:
 
@@ -27,7 +27,7 @@ A ceremony is for [one browser, 300 seconds and one use](../homelab/ident-accoun
 
 A password counts [only with a code](../crates/ident-factor/tests/it/row_tag.rs), which [logs in once](../homelab/ident-accounts/tests/it/pair.rs). After wrong guesses the account's wait doubles, up to an hour.
 
-**Open:** accounts never lock: [about 8,800 guesses a year](../crates/ident-factor/src/throttle.rs), plus about ten after each owner login. Across accounts, only the address is counted, 30 tries a minute. Nobody is told of continued guessing; a log line names no account.
+**Open:** accounts never lock: [about 8,800 guesses a year](../crates/ident-factor/src/throttle.rs), plus about ten after each owner login or recovery. Across accounts, only the address is counted, 30 tries a minute. Nobody is told of continued guessing; a log line names no account.
 
 ### Use stolen credentials
 
@@ -43,7 +43,7 @@ A recovery code [works once](../homelab/ident-accounts/tests/it/recovery.rs) and
 
 ### Found the first administrator
 
-[A secret token and a single founding](../homelab/ident-host/tests/it/setup.rs).
+[A secret token and a single founding](../homelab/ident-host/tests/it/setup.rs). A new setup link replaces [only a founder who never finished](../homelab/ident-accounts/src/enrol/tests.rs).
 
 **Open:** only the address bounds guesses, against 256 bits.
 
@@ -57,7 +57,7 @@ A recovery code [works once](../homelab/ident-accounts/tests/it/recovery.rs) and
 
 [No address carries the code](../crates/ident-oidc-provider/tests/it/row_device.rs). A yes needs [a login in the last five minutes](../homelab/ident-host/tests/it/device.rs) and covers only the application named. [The page](../homelab/ui/pages/device.html) says when to refuse.
 
-**Open:** a person talked into it signs the device in until they end all sessions. The page cannot say where the device is. A client open to everybody exposes every account.
+**Open:** a person talked into it signs the device in until they end all sessions. The page cannot say where the device is. Everybody in the groups of the application can be talked into it.
 
 ### Guess a device's code
 
@@ -90,6 +90,8 @@ Only a recent login can look codes up, [five a minute per account](../homelab/id
 
 [Every administration route](../homelab/ident-host/tests/it/admin.rs) needs an administrator with a fresh login.
 
+**Open:** the Services page tells an administrator without a fresh login that the backup is overdue, as `/health/backup` tells anybody.
+
 ### Become another person at an application
 
 The subject is a random id; [no client id can look like one](../homelab/ident-host/tests/it/client.rs).
@@ -102,15 +104,15 @@ The username [never changes](../homelab/ident-accounts/tests/it/admin.rs) and sh
 
 ### Enter another group's application
 
-Each code and token needs [current membership in a client's group](../homelab/ident-host/tests/it/token.rs). Without groups a client [lets nobody in](../homelab/ident-host/tests/it/applications.rs), unless the deployment's list opens it to everybody.
+Each code and token needs [current membership in a client's group](../homelab/ident-host/tests/it/token.rs). Without groups a client [lets nobody in](../homelab/ident-host/tests/it/applications.rs), and [a service is seen by nobody](../homelab/ident-host/tests/it/services.rs). None can be open to everybody. A group is [renamed or removed for everybody at once or not at all](../homelab/ident-host/tests/it/groups.rs), wherever it breaks off. An account that cannot be read may keep the old name, and the log says that there is one.
 
-**Open:** issued access tokens and the application's own session live on.
+**Open:** issued access tokens and the application's own session live on. Whoever already holds the name of a group that is made is in it.
 
 ### Finish another's enrolment
 
 An enrolment is for [one browser](../homelab/ident-accounts/src/enrol.rs) and [completes once](../homelab/ident-accounts/src/enrol/grant.rs). Only administrators invite, for [an unused username and address](../homelab/ident-accounts/tests/it/admin.rs).
 
-**Open:** whoever opens an invitation first can use it, for 7 days, until an enrolment completes or a newer one is made. It stays in its message and [the browser's address and history](../homelab/ui/tests/link.test.mjs). A one-time code from a newer page's key also works in the older page.
+**Open:** whoever opens an invitation first can use it, for 7 days, until an enrolment completes or a newer one is made. It gives the role that the account has on that day, an administrator's too. It stays in its message and [the browser's address and history](../homelab/ui/tests/link.test.mjs). A one-time code from a newer page's key also works in the older page.
 
 ### Use an owner's link for another device
 
@@ -120,18 +122,25 @@ Making one needs [a fresh login](../homelab/ident-accounts/tests/it/stepup.rs). 
 
 ### Misuse the administrator role
 
-Account changes are [logged in both accounts](../homelab/ident-accounts/tests/it/audit.rs), service changes in the administrator's own. Pictures are [bounded PNG or JPEG](../homelab/ident-host/tests/it/services.rs).
+Each act of an administrator is [one entry in the log of the deployment](../homelab/ident-host/tests/it/log.rs), written before the act. A change to an account is in the history of that account too, but for a change of role, which is in the log alone. Pictures are [bounded PNG or JPEG](../homelab/ident-host/tests/it/services.rs).
+
+A message to people is [text within bounds](../homelab/ident-host/tests/it/messages.rs) that the page marks as from an administrator. Its [few marks are drawn and markup stays text](../homelab/ui/tests/reminders.test.mjs). It can hold a link, only to an `https` address and with that whole address as its text, so a link cannot pretend to lead elsewhere. The words around it can, and an address can resemble another. It tells a person nothing about its group or its other readers, and any administrator sees and takes back what stands.
+
+A role changes only after [a fresh login with a passkey](../homelab/ident-accounts/tests/it/admin.rs). Whoever becomes an administrator signs in anew, and no link or begun enrolment from before opens the account, but for an invitation that nobody has used yet, if the last day has not passed. Whoever loses the role stays signed in as a member, and the next request for an administrator's page is refused. An act that had begun is finished.
 
 **Open:** an administrator can
 
 - take over an account with a new link;
+- make anybody an administrator, which outlasts their own role;
 - put any account in any group;
 - vouch for any address, which opens the matching account at applications that join accounts by confirmed address;
 - add an application, or change one, so that it sends sign-ins to any `https` address;
 - point a service at any `https` address;
+- put words before one person, several or everybody, for example with a link to a false address, and so can whoever has such a session with a fresh login;
+- read every message that stands, also one to a single person;
 - let any group into an application and have it ask nobody.
 
-The log names the application but not the change, and never which service. Bytes packed in a picture are unchecked and may attack a browser's reader. No log covers the deployment, and deleting an account deletes its log.
+The log says what was changed, with the old and the new value of a name, groups, a role or a last day. Of a text, an address or a picture it says only that it was changed, and of a message only to whom it went. [An export](../homelab/ident-host/tests/it/log.rs) is one entry too, asked for before the file is made, but reading the same lists or the log leaves none. Bytes packed in a picture are unchecked and may attack a browser's reader. Deleting an account deletes its own history, not what the log says of it, which stays for a year. One administrator can make 1,000 entries a day, then no more changes until the next, so a stolen session can use that up. Once 1,500 accounts have an entry in a day, no other account gets one until the next, and so can neither change anything as an administrator nor recover. Whoever holds the hosting account can change or delete the log.
 
 ## An application registered as a client
 
@@ -289,7 +298,7 @@ Its feature is [off by default](../homelab/ident-worker/Cargo.toml).
 
 ### Leaked signing key
 
-`ident replace-key --leaked` [takes it out at once](../homelab/ident-worker/workerd/operator.mjs).
+`ident cloudflare replace-key --leaked` [takes it out at once](../homelab/ident-worker/workerd/operator.mjs).
 
 **Open:** its holder signs in as anybody at an application with the older key set, up to five minutes if it heeds the time given. Nothing notices a leak. Restoring an older backup brings the key back.
 
@@ -301,9 +310,9 @@ Its feature is [off by default](../homelab/ident-worker/Cargo.toml).
 
 ### Last administrator locked out
 
-[The last login method stays](../homelab/ident-accounts/src/account.rs), and the last administrator is [neither disabled nor deleted](../homelab/ident-accounts/tests/it/admin.rs).
+[The last login method stays](../homelab/ident-accounts/src/account.rs), and the last administrator is [neither disabled nor deleted nor made a member](../homelab/ident-accounts/tests/it/admin.rs), also when two take each other's role at once.
 
-**Open:** an only administrator who loses every device and code needs the operator's [`ident link`](../homelab/ident-host/tests/it/operator.rs).
+**Open:** an only administrator who loses every device and code needs the operator's [`ident cloudflare link`](../homelab/ident-host/tests/it/operator.rs).
 
 ## The platform, and someone who reads its storage
 
@@ -313,7 +322,7 @@ Nothing defends against whoever controls the hosting account or the running code
 
 [Sessions, links](../homelab/ident-host/tests/it/cookie.rs), codes and refresh tokens are digests. Signing keys are [wrapped under a key the store lacks](../homelab/ident-host/tests/it/custody.rs), password hashes need the pepper, and [one-time-code keys](../homelab/ident-accounts/tests/it/row_seal.rs) and queued mails are sealed.
 
-**Open:** names, addresses, groups and login history, with each session's browser and passkey, are readable.
+**Open:** names, addresses, groups and login history, with each session's browser and passkey, are readable. So is the log of what administrators did, for a year, with the usernames of accounts that are deleted since.
 
 ### Writes the store
 
@@ -329,7 +338,7 @@ A backup is [sealed to a key only the paper has](../homelab/ident-host/tests/bac
 
 ### Restores an old copy
 
-`ident restore` fills only [an empty deployment](../homelab/ident-host/tests/it/restore.rs) of the same address. [Only administrators the operator picks](../homelab/ident-accounts/src/restore.rs) can sign in until they open the others.
+`ident cloudflare restore` fills only [an empty deployment](../homelab/ident-host/tests/it/restore.rs) of the same address. [Only administrators the operator picks](../homelab/ident-accounts/src/restore.rs) can sign in until they open the others.
 
 **Open:** what was taken away since comes back: removed passkeys and applications, spent recovery codes, disabled people, replaced leaked secrets and keys. Nothing shows which. Whoever holds the platform can put back old storage without this command.
 
@@ -349,7 +358,7 @@ Commands and answers are [sealed](../homelab/ident-host/tests/it/operator.rs), a
 
 Mails, purges and sign-out notices are [sealed under a key the deployment holds](../homelab/ident-host/tests/it/followup.rs).
 
-**Open:** until the replaced key is deleted, about a day or until the operator runs `ident rotate kek` again, the attacker can send a mail or sign-out notice, or have an account purged.
+**Open:** until the replaced key is deleted, about a day or until the operator runs `ident cloudflare rotate kek` again, the attacker can send a mail or sign-out notice, or have an account purged.
 
 ### Controls the password hasher
 
@@ -379,7 +388,7 @@ AES-256-GCM, with no public-key step to break.
 
 A deployment [signs with ML-DSA-65](../homelab/ident-worker/workerd/ship.mjs) for each client that asks.
 
-**Open:** other clients' ES256 or RS256 tokens can be forged. Passkeys are ES256; the deployment offers no ML-DSA ones.
+**Open:** other clients' ES256 or RS256 tokens can be forged. Passkeys are ES256, or RS256 where a device makes no other; the deployment offers no ML-DSA ones.
 
 ### Operator replies, keys file and backup
 

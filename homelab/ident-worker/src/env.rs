@@ -1,9 +1,9 @@
 use ident_accounts::KeyVersion;
 use ident_base::{Digest, Secret};
 use ident_host::{
-    BACKUP_INFO, KEK_PREFIX, OPERATOR_INFO, PEPPERS, QUEUE_INFO, RESTORE_KEY, RESTORE_NOTE_KEY,
-    RestoreKeys, SEAL_INFO, SETUP_DIGEST, SecretKind, SecretSource, SecretsError, WRAP_INFO,
-    parse_name,
+    BACKUP_INFO, DEPLOY_KEY, KEK_PREFIX, OPERATOR_INFO, PEPPERS, QUEUE_INFO, RESTORE_KEY,
+    RESTORE_NOTE_KEY, RestoreKeys, SEAL_INFO, SETUP_DIGEST, SecretKind, SecretSource, SecretsError,
+    WRAP_INFO, parse_name,
 };
 use js_sys::{Array, JsString, Object, Reflect, Uint8Array};
 use wasm_bindgen::{JsCast, JsValue};
@@ -11,6 +11,7 @@ use wasm_bindgen_futures::JsFuture;
 use web_sys::CryptoKey;
 
 use crate::config::peppers;
+use crate::operator::QUESTION_KEY;
 use crate::webcrypto::{handle, object, subtle};
 use crate::{WebCryptoCustody, js};
 
@@ -143,6 +144,9 @@ impl SecretSource for EnvSecrets {
     }
 
     async fn operator(&self, version: u32) -> Result<Option<Secret<32>>, SecretsError> {
+        if version == DEPLOY_KEY {
+            return Ok(self.copied(QUESTION_KEY)?.map(Secret::new));
+        }
         self.derive(version, OPERATOR_INFO).await
     }
 

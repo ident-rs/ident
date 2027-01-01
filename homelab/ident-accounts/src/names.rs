@@ -204,6 +204,13 @@ impl Groups {
     pub fn iter(&self) -> impl Iterator<Item = &Group> {
         self.0.iter()
     }
+
+    pub(crate) fn each(&self, next: impl Fn(&Group) -> Option<Group>) -> Self {
+        let mut groups: Vec<Group> = self.0.iter().filter_map(next).collect();
+        groups.sort();
+        groups.dedup();
+        Self(groups)
+    }
 }
 
 #[derive(Clone, Debug)]

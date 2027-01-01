@@ -1,0 +1,10 @@
+{
+    "extends": "../tsconfig.json",
+    "compilerOptions": {
+        "jsx": "react-jsx",
+        "jsxImportSource": "#ui",
+        "paths": { "#ui/jsx-runtime": ["../components/jsx-runtime.ts"] },
+        "skipLibCheck": true
+    },
+    "include": ["*.tsx", "../components/*", "../tests/refused.tsx"]
+}

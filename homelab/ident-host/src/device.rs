@@ -9,7 +9,7 @@ use crate::authorize::{bare, claimed, unavailable, unsupported};
 use crate::limits::{LimitKey, past};
 use crate::pair::body;
 use crate::posted::Posted;
-use crate::problem::refused;
+use crate::problem::{application_wants_passkey, refused};
 use crate::resume::carried;
 use crate::sessions::{held, holder, run};
 use crate::start::{known, offered};
@@ -36,6 +36,7 @@ fn told_of(outcome: &Outcome) -> Response<Vec<u8>> {
         Outcome::Device(DeviceEnd::Closed) => refused(ProblemType::Forbidden),
         Outcome::Device(DeviceEnd::Unknown) => refused(ProblemType::Missing),
         Outcome::NeedLogin(_) => refused(ProblemType::StepUp),
+        Outcome::NeedAmr(_) => application_wants_passkey(),
         Outcome::Respond(response) => match told(response.status().as_u16(), 0) {
             Told::Refused(kind) => refused(kind),
             Told::Go => unsupported(),

@@ -8,7 +8,7 @@ Say which crate and commit, what an attacker gains, and how to reproduce it. We 
 
 ## State
 
-Pre-release and not audited. Do not use it in production. No version is supported; fixes go to `main` only.
+Use ident at your own risk. It comes without a guarantee of any kind, no version is supported, and there has been no independent audit. Fixes go to `main` only.
 
 ## What is defended
 

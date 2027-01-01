@@ -44,6 +44,8 @@ impl core::error::Error for Error {}
 pub enum Refusal {
     Anonymous,
     StepUp,
+    /// A fresh login with a passkey is asked for, and this is none.
+    NoPasskey,
     Forbidden,
     /// The credentials did not log in; a host says no more than that.
     Rejected,

@@ -1,16 +1,21 @@
-<section class="only" data-view="proof" hidden aria-labelledby="proof-heading">
+<section data-view="proof" hidden aria-labelledby="proof-heading">
 <h2 id="proof-heading" tabindex="-1">Confirm that it is you</h2>
+<div class="note" data-says aria-live="polite"></div>
 <p id="no-proof">This browser cannot use passkeys. Open this page in another one.</p>
-<p><button id="prove-passkey" type="button">Use my passkey</button></p>
+<div class="choice"><button id="prove-passkey" type="button">Use my passkey</button></div>
 <form id="prove-pair" novalidate method="post">
+<div class="one">
 <label for="own-password">Password</label>
 <input id="own-password" type="password" autocomplete="current-password" required data-secret data-checked>
-<label for="own-code">One-time code</label>
+</div>
+<div class="one">
+<label for="own-code">Code from your authenticator app</label>
 <input id="own-code" type="text" inputmode="numeric" autocomplete="one-time-code" required data-secret data-checked aria-describedby="own-code-rule">
-<p id="own-code-rule" class="rule">The six digits your authenticator app shows now.</p>
-<button class="plain" type="submit">Use my password and code</button>
+<p id="own-code-rule" class="rule">Six digits.</p>
+</div>
+<div class="choice"><button class="plain" type="submit">Use my password and code</button></div>
 </form>
-<p><button id="no" class="plain" type="button">Go back</button></p>
+<div class="choice"><button id="no" class="plain" type="button">Cancel</button></div>
 </section>
 <template id="say-waiting">Waiting for your passkey.</template>
 <template id="say-checking">Checking.</template>

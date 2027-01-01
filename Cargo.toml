@@ -4,7 +4,7 @@ members = ["crates/ident-*", "homelab/ident-*"]
 
 [workspace.package]
 authors = ["Andrew Dunn", "Joshua Meekhof"]
-version = "0.1.1"
+version = "0.1.2"
 edition = "2024"
 rust-version = "1.89"
 license = "MIT OR Apache-2.0"
@@ -15,15 +15,15 @@ readme = "README.md"
 include = ["/src/**/*.rs", "/README.md", "/LICENSE*", "/NOTICES.md"]
 
 [workspace.dependencies]
-ident-base = { path = "crates/ident-base", version = "0.1.1" }
-ident-jose = { path = "crates/ident-jose", version = "0.1.1" }
-ident-expose = { path = "crates/ident-expose", version = "0.1.1" }
-ident-factor = { path = "crates/ident-factor", version = "0.1.1" }
-ident-webauthn-rp = { path = "crates/ident-webauthn-rp", version = "0.1.1" }
-ident-oidc-provider = { path = "crates/ident-oidc-provider", version = "0.1.1" }
-ident-accounts = { path = "homelab/ident-accounts", version = "0.1.1" }
-ident-host = { path = "homelab/ident-host", version = "0.1.1" }
-ident-store-memory = { path = "crates/ident-store-memory", version = "0.1.1" }
+ident-base = { path = "crates/ident-base", version = "0.1.2" }
+ident-jose = { path = "crates/ident-jose", version = "0.1.2" }
+ident-expose = { path = "crates/ident-expose", version = "0.1.2" }
+ident-factor = { path = "crates/ident-factor", version = "0.1.2" }
+ident-webauthn-rp = { path = "crates/ident-webauthn-rp", version = "0.1.2" }
+ident-oidc-provider = { path = "crates/ident-oidc-provider", version = "0.1.2" }
+ident-accounts = { path = "homelab/ident-accounts", version = "0.1.2" }
+ident-host = { path = "homelab/ident-host", version = "0.1.2" }
+ident-store-memory = { path = "crates/ident-store-memory", version = "0.1.2" }
 ident-testkit = { path = "crates/ident-testkit" } # no version: it and `ident-base` need each other in tests, and cargo leaves such a dependency out of the package
 sha2 = { version = "0.11", default-features = false, features = ["zeroize"] }
 base64ct = { version = "1.8", default-features = false, features = ["alloc"] }

@@ -1,7 +1,7 @@
 use http::header::{CONTENT_TYPE, COOKIE, ORIGIN};
 use http::{Request, Response};
 use ident_accounts::{Core, SetupToken};
-use ident_host::{Deployment, serve};
+use ident_host::{Deployment, Shell, serve};
 
 use super::{Mem, address, block_on, ok, pages, provider, undressed};
 
@@ -48,7 +48,7 @@ pub(crate) fn sent(
 }
 
 pub(crate) fn dressed(
-    mem: &Mem,
+    mem: &impl Shell,
     core: &Core,
     request: Request<Vec<u8>>,
 ) -> Result<Response<Vec<u8>>, String> {

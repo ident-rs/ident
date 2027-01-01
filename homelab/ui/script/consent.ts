@@ -1,6 +1,7 @@
 import { member, post, send } from './api.ts';
 import { deciding, described, questionOf } from './decision.ts';
 import type { Fields, State } from './decision.ts';
+import { neverKept } from './kept.ts';
 import { called, taken } from './resume.ts';
 import { all, byId, copied, filled, headed, hush, say } from './say.ts';
 
@@ -46,6 +47,5 @@ else {
     const remember = byId('remember') as HTMLInputElement;
     for (const id of ['back', 'deny']) byId(id).addEventListener('click', () => void press({ allow: false, remember: false }));
     byId('allow').addEventListener('click', () => void press({ allow: true, remember: remember.checked }));
-    // a page that the browser kept would still say that it is on its way
-    addEventListener('pageshow', (event) => event.persisted && location.reload());
 }
+neverKept();

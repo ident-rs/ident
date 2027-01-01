@@ -19,9 +19,12 @@ pub const MAX_KEY_BYTES: usize = 2_048;
 
 pub const MAX_RECORD_BYTES: usize = 32_768;
 
+/// The most rows that one load asks for, and that one answer holds.
+pub const MAX_LOAD_KEYS: usize = 128;
+
 /// The Workers RPC limit is 32 MiB.
 pub const MAX_FRAME_BYTES: usize =
-    4 + MAX_EFFECT_SIZE * (2 + MAX_KEY_BYTES + 1 + 8 + 4 + MAX_RECORD_BYTES);
+    28 + MAX_EFFECT_SIZE / 2 * (2 + MAX_KEY_BYTES + 1 + 8 + 9 + 4 + MAX_RECORD_BYTES);
 
 pub trait Codec: Sized {
     /// The bytes; equal values give equal bytes.
@@ -63,10 +66,10 @@ pub(crate) fn start(kind: u8) -> Vec<u8> {
     alloc::vec![WIRE_VERSION, kind]
 }
 
-fn put_count(out: &mut Vec<u8>, n: usize) -> Result<(), Error> {
+fn put_count(out: &mut Vec<u8>, n: usize, most: usize) -> Result<(), Error> {
     let n = u16::try_from(n)
         .ok()
-        .filter(|n| usize::from(*n) <= MAX_EFFECT_SIZE)
+        .filter(|n| usize::from(*n) <= most)
         .ok_or(too_large())?;
     out.extend_from_slice(&n.to_be_bytes());
     Ok(())
@@ -187,16 +190,16 @@ impl<'a> Reader<'a> {
         }
     }
 
-    fn count(&mut self) -> Result<usize, Error> {
+    fn count(&mut self, most: usize) -> Result<usize, Error> {
         let n = usize::from(self.u16()?);
-        if n > MAX_EFFECT_SIZE {
+        if n > most {
             return Err(too_large());
         }
         Ok(n)
     }
 
-    fn nonempty_count(&mut self) -> Result<usize, Error> {
-        match self.count()? {
+    fn nonempty_count(&mut self, most: usize) -> Result<usize, Error> {
+        match self.count(most)? {
             0 => Err(Error::new(ErrorKind::Empty)),
             n => Ok(n),
         }
@@ -270,7 +273,7 @@ impl<K: StoreKey + Codec> Load<K> {
         if keys.is_empty() {
             return Err(Error::new(ErrorKind::Empty));
         }
-        if keys.len() > MAX_EFFECT_SIZE {
+        if keys.len() > MAX_LOAD_KEYS {
             return Err(too_large());
         }
         Ok(Self { keys, now })
@@ -287,7 +290,7 @@ impl<K: StoreKey + Codec> Load<K> {
     pub fn to_frame(&self) -> Result<Vec<u8>, Error> {
         let mut out = start(KIND_LOAD);
         out.extend_from_slice(&self.now.secs().to_be_bytes());
-        put_count(&mut out, self.keys.len())?;
+        put_count(&mut out, self.keys.len(), MAX_LOAD_KEYS)?;
         for key in &self.keys {
             put_key(&mut out, key)?;
         }
@@ -297,7 +300,7 @@ impl<K: StoreKey + Codec> Load<K> {
     pub(crate) fn from_frame(frame: &[u8]) -> Result<Self, Error> {
         let mut reader = Reader::open(frame, KIND_LOAD)?;
         let now = UnixTime::new(reader.u64()?);
-        let n = reader.nonempty_count()?;
+        let n = reader.nonempty_count(MAX_LOAD_KEYS)?;
         let mut keys: Vec<K> = Vec::with_capacity(n);
         for _ in 0..n {
             let key = reader.key(keys.last())?;
@@ -313,7 +316,7 @@ impl<K: StoreKey + Codec, R: Codec> Effect<K, R> {
         let mut out = start(KIND_APPLY);
         out.extend_from_slice(&now.secs().to_be_bytes());
         out.extend_from_slice(&self.id.0);
-        put_count(&mut out, self.ops.len())?;
+        put_count(&mut out, self.ops.len(), MAX_EFFECT_SIZE)?;
         for (key, op) in &self.ops {
             put_key(&mut out, key)?;
             put_op(&mut out, op)?;
@@ -326,7 +329,7 @@ impl<K: StoreKey + Codec, R: Codec> Effect<K, R> {
         let mut reader = Reader::open(frame, KIND_APPLY)?;
         let now = UnixTime::new(reader.u64()?);
         let id = EffectId(reader.array()?);
-        let n = reader.nonempty_count()?;
+        let n = reader.nonempty_count(MAX_EFFECT_SIZE)?;
         let mut ops: BTreeMap<K, Op<R>> = BTreeMap::new();
         let mut size = 0;
         for _ in 0..n {
@@ -346,7 +349,7 @@ impl<K: StoreKey + Codec, R: Codec> Effect<K, R> {
 impl<K: StoreKey + Codec, R: Codec> Rows<K, R> {
     pub fn to_frame(&self) -> Result<Vec<u8>, Error> {
         let mut out = start(KIND_ROWS);
-        put_count(&mut out, self.slots.len())?;
+        put_count(&mut out, self.slots.len(), MAX_LOAD_KEYS)?;
         for (key, slot) in &self.slots {
             put_key(&mut out, key)?;
             match slot {
@@ -364,7 +367,7 @@ impl<K: StoreKey + Codec, R: Codec> Rows<K, R> {
 
     pub fn from_frame(frame: &[u8]) -> Result<Self, Error> {
         let mut reader = Reader::open(frame, KIND_ROWS)?;
-        let n = reader.count()?;
+        let n = reader.count(MAX_LOAD_KEYS)?;
         let mut rows = Self::new();
         for _ in 0..n {
             let key: K = reader.key(rows.slots.last_key_value().map(|(key, _)| key))?;
@@ -402,7 +405,7 @@ impl<K: StoreKey + Codec> Outcome<K> {
             }
             Self::Conflict(conflict) => {
                 out.push(2);
-                put_count(&mut out, conflict.failures.len())?;
+                put_count(&mut out, conflict.failures.len(), MAX_EFFECT_SIZE)?;
                 let mut failures: Vec<&(K, Failure)> = conflict.failures.iter().collect();
                 failures.sort_by(|a, b| a.0.cmp(&b.0));
                 for (key, failure) in &failures {
@@ -429,7 +432,7 @@ impl<K: StoreKey + Codec> Outcome<K> {
         let outcome = match reader.u8()? {
             1 => Self::Applied(EffectId(reader.array()?)),
             2 => {
-                let n = reader.nonempty_count()?;
+                let n = reader.nonempty_count(MAX_EFFECT_SIZE)?;
                 let mut failures: Vec<(K, Failure)> = Vec::with_capacity(n);
                 for _ in 0..n {
                     let key = reader.key(failures.last().map(|(key, _)| key))?;

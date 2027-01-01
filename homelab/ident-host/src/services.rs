@@ -1,10 +1,11 @@
+use std::collections::BTreeSet;
 use std::future::poll_fn;
 use std::pin::pin;
 use std::task::Poll;
 
 use http::header::CONTENT_TYPE;
 use http::{HeaderValue, Request, Response, StatusCode};
-use ident_accounts::{AccountView, Core, Role, SessionToken};
+use ident_accounts::{AccountView, Core, Groups, PairState, Regroup, Role, SessionToken};
 use ident_base::{
     Builder, Effect, Entropy, MAX_RECORD_BYTES, Row, Rows, Slot, UnixTime, b64url_decode,
     b64url_encode,
@@ -12,29 +13,35 @@ use ident_base::{
 use sha2::{Digest as _, Sha256};
 
 use crate::api::Texts;
+use crate::audit::{self, Act, Acting, Change, Deed, On, settled};
 use crate::authorize::{bare, unavailable};
+use crate::groups::Use;
 use crate::logo::{MAX_LOGO, is_logo};
+use crate::operator::waiting;
 use crate::pair::body;
 use crate::picture::{Kind, MAX_PARTS, MAX_PICTURE, MAX_PICTURES, PART, judged};
 use crate::posted::Posted;
 use crate::problem::refused;
 use crate::sessions::asked;
 use crate::start::offered;
-use crate::{LastBackup, Object, ProblemType, ProviderKey, Shell, api, rpc};
+use crate::{
+    Deployment, LastBackup, Object, ProblemType, ProviderKey, SecretKind, Shell, api, groups,
+    layer, messages, rpc,
+};
 
 const MAX_SERVICES: usize = 64;
 
-const ATTEMPTS: u8 = 3;
+pub(crate) const ATTEMPTS: u8 = 3;
 
 const ROW_FORMAT: u8 = 0x01;
 const WITH_LOGO: u8 = 0x02;
 const WITH_PICTURES: u8 = 0x03;
 const ENTRY: usize = 22;
 
-type Id = [u8; 16];
+pub(crate) type Id = [u8; 16];
 type Mark = [u8; 16];
 pub(crate) type Answer<T> = Result<T, Response<Vec<u8>>>;
-type Held = Rows<ProviderKey, Vec<u8>>;
+pub(crate) type Held = Rows<ProviderKey, Vec<u8>>;
 
 struct Index {
     row: Option<Row<()>>,
@@ -82,6 +89,66 @@ pub(crate) fn is_index(bytes: &[u8]) -> bool {
 
 pub(crate) fn is_service(bytes: &[u8]) -> bool {
     read(bytes).is_some()
+}
+
+/// The services in no group of which an administrator said that nobody shall see them.
+#[derive(Default)]
+struct Hidden<'a> {
+    ids: BTreeSet<Id>,
+    row: Option<&'a Row<Vec<u8>>>,
+}
+
+fn hidden_row(ids: &BTreeSet<Id>) -> Vec<u8> {
+    [ROW_FORMAT]
+        .into_iter()
+        .chain(ids.iter().flatten().copied())
+        .collect()
+}
+
+fn hidden(bytes: &[u8]) -> Option<BTreeSet<Id>> {
+    let ids = bytes.strip_prefix(&[ROW_FORMAT])?.chunks(16);
+    let ids: BTreeSet<Id> = ids.map(|id| id.try_into().ok()).collect::<Option<_>>()?;
+    (ids.len() <= MAX_SERVICES && hidden_row(&ids) == bytes).then_some(ids)
+}
+
+pub(crate) fn is_hidden(bytes: &[u8]) -> bool {
+    hidden(bytes).is_some()
+}
+
+impl<'a> Hidden<'a> {
+    fn of(rows: &'a Held) -> Answer<Self> {
+        let server = || refused(ProblemType::Server);
+        match rows.get(&ProviderKey::Hidden) {
+            Some(Slot::Absent) => Ok(Self::default()),
+            Some(Slot::Row(row)) => Ok(Self {
+                ids: hidden(row.record()).ok_or_else(server)?,
+                row: Some(row),
+            }),
+            _ => Err(server()),
+        }
+    }
+
+    /// The row is always guarded, so that no word is lost or kept beside another change.
+    fn written(
+        &self,
+        builder: Builder<ProviderKey, Vec<u8>>,
+        id: Id,
+        hide: bool,
+    ) -> Builder<ProviderKey, Vec<u8>> {
+        let key = ProviderKey::Hidden;
+        let mut ids = self.ids.clone();
+        let changed = if hide {
+            ids.insert(id)
+        } else {
+            ids.remove(&id)
+        };
+        match self.row {
+            Some(seen) if changed => builder.update(key, seen, hidden_row(&ids), None),
+            Some(seen) => builder.expect(key, seen),
+            None if changed => builder.create(key, hidden_row(&ids), None),
+            None => builder.expect_absent(key),
+        }
+    }
 }
 
 pub(crate) fn is_logo_row(bytes: &[u8]) -> bool {
@@ -225,11 +292,12 @@ fn named(text: &str) -> Option<Id> {
     b64url_decode(text).ok()?.try_into().ok()
 }
 
-fn target(request: &Request<Vec<u8>>) -> Answer<Id> {
+pub(crate) fn target(request: &Request<Vec<u8>>) -> Answer<Id> {
     let path = request.uri().path();
     let last = path
         .strip_suffix("/logo")
         .or_else(|| path.strip_suffix("/picture"))
+        .or_else(|| path.strip_suffix("/nobody"))
         .unwrap_or(path)
         .rsplit('/')
         .next();
@@ -237,10 +305,10 @@ fn target(request: &Request<Vec<u8>>) -> Answer<Id> {
         .ok_or_else(|| refused(ProblemType::Malformed))
 }
 
-async fn load<S: Shell>(shell: &S, keys: &[ProviderKey]) -> Answer<Held> {
+pub(crate) async fn load<S: Shell>(shell: &S, keys: &[ProviderKey]) -> Answer<Held> {
     rpc::load(shell, &Object::Provider, keys, shell.now())
         .await
-        .map_err(|_| unavailable())
+        .map_err(|failed| rpc::lost_to(&failed))
 }
 
 fn index_of(rows: &Held) -> Answer<Index> {
@@ -270,27 +338,37 @@ fn service_of(rows: &Held, id: Id) -> Answer<Kept> {
     }
 }
 
-async fn every<S: Shell>(shell: &S) -> Answer<(Index, Vec<(Id, Kept)>)> {
+/// `more` comes with the list, in the same call.
+async fn every<S: Shell>(
+    shell: &S,
+    more: &[ProviderKey],
+) -> Answer<(Index, Vec<(Id, Kept)>, Held)> {
+    let (index, rows, held) = listing(shell, more).await?;
+    let mut found = Vec::new();
+    for id in &index.ids {
+        let Ok(service) = service_of(&rows, *id) else {
+            return Err(refused(ProblemType::Server));
+        };
+        found.push((*id, service));
+    }
+    Ok((index, found, held))
+}
+
+async fn listing<S: Shell>(shell: &S, more: &[ProviderKey]) -> Answer<(Index, Held, Held)> {
     let list = [ProviderKey::Services];
+    let first = [&list, more].concat();
     for _ in 0..ATTEMPTS {
-        let index = index_of(&load(shell, &list).await?)?;
+        let held = load(shell, &first).await?;
+        let index = index_of(&held)?;
         if index.ids.is_empty() {
-            return Ok((index, Vec::new()));
+            return Ok((index, Rows::new(), held));
         }
         let services = index.ids.iter().copied().map(ProviderKey::Service);
         let keys: Vec<ProviderKey> = list.iter().cloned().chain(services).collect();
         let rows = load(shell, &keys).await?;
-        if index_of(&rows)?.version() != index.version() {
-            continue;
+        if index_of(&rows)?.version() == index.version() {
+            return Ok((index, rows, held));
         }
-        let mut found = Vec::new();
-        for id in &index.ids {
-            let Ok(service) = service_of(&rows, *id) else {
-                return Err(refused(ProblemType::Server));
-            };
-            found.push((*id, service));
-        }
-        return Ok((index, found));
     }
     Err(refused(ProblemType::Busy))
 }
@@ -302,7 +380,7 @@ pub(crate) fn shown<T: serde::Serialize>(outcome: Answer<T>) -> Response<Vec<u8>
     }
 }
 
-async fn person<S: Shell>(
+pub(crate) async fn person<S: Shell>(
     shell: &S,
     core: &Core,
     request: &Request<Vec<u8>>,
@@ -311,7 +389,7 @@ async fn person<S: Shell>(
     asked(shell, request, step).await
 }
 
-async fn beside<P, T>(
+pub(crate) async fn beside<P, T>(
     person: impl Future<Output = Answer<P>>,
     rows: impl Future<Output = Answer<T>>,
 ) -> Answer<(P, T)> {
@@ -342,22 +420,78 @@ async fn beside<P, T>(
     .await
 }
 
+fn one_passkey(person: &AccountView, passwords: bool) -> bool {
+    let another = passwords && person.pair() == PairState::Set;
+    person.passkeys().len() == 1 && !another
+}
+
+fn seen_in(groups: &Groups, texts: Texts, mut all: Vec<(Id, Kept)>) -> api::Services {
+    all.retain(|(_, kept)| kept.service.seen_by(groups));
+    let headings = all.iter().map(|(_, kept)| kept.service.heading.as_str());
+    api::Services {
+        version: None,
+        since: None,
+        texts: texts.among(&headings.collect::<Vec<_>>()),
+        services: all
+            .into_iter()
+            .map(|(id, kept)| api::Tile::of(b64url_encode(&id), kept.logo(), kept.service))
+            .collect(),
+        reminders: Vec::new(),
+    }
+}
+
+fn unseen(all: &[(Id, Kept)], rows: &Held) -> Vec<api::Named> {
+    let hidden = Hidden::of(rows).unwrap_or_default();
+    let unseen = all
+        .iter()
+        .filter(|(id, kept)| kept.service.groups().is_empty() && !hidden.ids.contains(id));
+    unseen
+        .map(|(id, kept)| api::Named {
+            id: b64url_encode(id),
+            name: kept.service.name().to_owned(),
+        })
+        .collect()
+}
+
 pub(crate) async fn own<S: Shell>(
     shell: &S,
     core: &Core,
+    deployment: &Deployment,
     request: &Request<Vec<u8>>,
 ) -> Response<Vec<u8>> {
     let seen = async {
-        let (person, (index, mut own)) = beside(person(shell, core, request), every(shell)).await?;
-        own.retain(|(_, kept)| kept.service.seen_by(person.groups()));
-        let headings = own.iter().map(|(_, kept)| kept.service.heading.as_str());
+        let who = async {
+            let person = person(shell, core, request).await?;
+            let mut kept = Vec::new();
+            if person.role() == Role::Admin {
+                if shell.last_backup().await.overdue(shell.now()) {
+                    kept.push(api::Reminder::BackupOverdue);
+                }
+                kept.extend(waiting(shell).await.into_iter().map(|kind| match kind {
+                    SecretKind::Kek => api::Reminder::RotateKek,
+                    SecretKind::Pepper => api::Reminder::RotatePepper,
+                }));
+            }
+            Ok((person, kept))
+        };
+        let other = vec![ProviderKey::Regroup, ProviderKey::Hidden];
+        let more = [messages::slots(), other].concat();
+        let ((person, kept), (index, own, rows)) = beside(who, every(shell, &more)).await?;
+        let person = groups::through(&rows, person)?;
+        let mut reminders = messages::shown_to(&rows, &person);
+        reminders.extend(kept);
+        if one_passkey(&person, deployment.passwords) {
+            reminders.push(api::Reminder::OnePasskey);
+        }
+        if person.role() == Role::Admin {
+            let services = unseen(&own, &rows);
+            if !services.is_empty() {
+                reminders.push(api::Reminder::UnseenServices { services });
+            }
+        }
         Ok(api::Services {
-            version: None,
-            texts: index.texts.among(&headings.collect::<Vec<_>>()),
-            services: own
-                .into_iter()
-                .map(|(id, kept)| api::Tile::of(b64url_encode(&id), kept.logo(), kept.service))
-                .collect(),
+            reminders,
+            ..seen_in(person.groups(), index.texts, own)
         })
     };
     shown(seen.await)
@@ -370,8 +504,9 @@ pub(crate) async fn guide<S: Shell>(
 ) -> Response<Vec<u8>> {
     let seen = async {
         let id = target(request)?;
-        let row = [ProviderKey::Service(id)];
-        let (person, rows) = beside(person(shell, core, request), load(shell, &row)).await?;
+        let keys = [ProviderKey::Service(id), ProviderKey::Regroup];
+        let (person, rows) = beside(person(shell, core, request), load(shell, &keys)).await?;
+        let person = groups::through(&rows, person)?;
         let kept = service_of(&rows, id)?;
         if !kept.service.seen_by(person.groups()) {
             return Err(refused(ProblemType::Missing));
@@ -400,9 +535,10 @@ async fn seen<S: Shell>(
         .and_then(named)
         .ok_or_else(|| refused(ProblemType::Missing))?;
     let own = own(id, mark);
-    let mut keys = vec![ProviderKey::Service(id)];
+    let mut keys = vec![ProviderKey::Service(id), ProviderKey::Regroup];
     keys.extend_from_slice(&own);
     let rows = load(shell, &keys).await?;
+    let person = groups::through(&rows, person)?;
     let kept = service_of(&rows, id)?;
     if !kept.service.seen_by(person.groups()) && person.role() != Role::Admin {
         return Err(refused(ProblemType::Missing));
@@ -458,8 +594,7 @@ pub(crate) async fn let_through<S: Shell>(
     core: &Core,
     request: &Request<Vec<u8>>,
 ) -> Answer<()> {
-    let step = |token: &SessionToken, now| core.administers(token, now);
-    asked(shell, request, step).await
+    Acting::admin(shell, core, request).await.map(|_| ())
 }
 
 pub(crate) async fn last_backup<S: Shell>(
@@ -484,6 +619,7 @@ pub(crate) async fn last_backup<S: Shell>(
     shown(seen.await)
 }
 
+/// With `groups=` in the query, what somebody in those groups sees.
 pub(crate) async fn all<S: Shell>(
     shell: &S,
     core: &Core,
@@ -491,10 +627,21 @@ pub(crate) async fn all<S: Shell>(
 ) -> Response<Vec<u8>> {
     let seen = async {
         let_through(shell, core, request).await?;
-        let (index, all) = every(shell).await?;
+        let groups = match request.uri().query() {
+            Some(query) => {
+                Some(api::groups_of(query).ok_or_else(|| refused(ProblemType::Malformed))?)
+            }
+            None => None,
+        };
+        let (index, all, rows) = every(shell, &[ProviderKey::LogHead]).await?;
+        if let Some(groups) = groups {
+            return Ok(seen_in(&groups, index.texts, all));
+        }
         Ok(api::Services {
             version: index.version(),
+            since: audit::since(&rows),
             texts: index.texts,
+            reminders: Vec::new(),
             services: all
                 .into_iter()
                 .map(|(id, kept)| {
@@ -514,10 +661,16 @@ pub(crate) async fn whole<S: Shell>(
     let seen = async {
         let id = target(request)?;
         let_through(shell, core, request).await?;
-        let rows = load(shell, &[ProviderKey::Services, ProviderKey::Service(id)]).await?;
+        let keys = [
+            ProviderKey::Services,
+            ProviderKey::Service(id),
+            ProviderKey::LogHead,
+        ];
+        let rows = load(shell, &keys).await?;
         let kept = service_of(&rows, id)?;
         Ok(api::ServiceWhole {
             version: index_of(&rows)?.version(),
+            since: audit::since(&rows),
             pictures: kept.pictures(),
             service: kept.service,
         })
@@ -542,13 +695,9 @@ fn form(posted: &Posted) -> Answer<(Option<u64>, Kept)> {
 
 async fn begun<S: Shell>(
     shell: &S,
-    core: &Core,
-    posted: &Posted,
     version: Option<u64>,
     more: &[ProviderKey],
 ) -> Answer<(Index, Held)> {
-    let step = |token: &SessionToken, now| core.services_change(token, now);
-    asked(shell, posted.request(), step).await?;
     let mut keys = vec![ProviderKey::Services];
     keys.extend_from_slice(more);
     let rows = load(shell, &keys).await?;
@@ -558,6 +707,62 @@ async fn begun<S: Shell>(
     } else {
         Err(refused(ProblemType::Changed))
     }
+}
+
+/// A service as it is before an act on it.
+fn before(seen: &Answer<(Index, Held)>, id: Id) -> Option<Kept> {
+    service_of(&seen.as_ref().ok()?.1, id).ok()
+}
+
+fn on(id: Id, service: Option<&api::Service>) -> On {
+    let name = service.map(api::Service::name);
+    On::one(audit::Kind::Service, b64url_encode(&id), name)
+}
+
+pub(crate) async fn uses<S: Shell>(shell: &S) -> Answer<Vec<Use>> {
+    let (_, all, _) = every(shell, &[]).await?;
+    let used = all.into_iter().map(|(id, kept)| Use {
+        id: b64url_encode(&id),
+        name: kept.service.name().to_owned(),
+        groups: kept.service.groups().to_vec(),
+        roles: Vec::new(),
+    });
+    Ok(used.collect())
+}
+
+/// The list is always written, so that a service saved at the same time is refused.
+pub(crate) async fn regrouped<S: Shell>(
+    shell: &S,
+    mut builder: Builder<ProviderKey, Vec<u8>>,
+    regroup: &Regroup,
+) -> Answer<(Builder<ProviderKey, Vec<u8>>, bool)> {
+    let server = || refused(ProblemType::Server);
+    let (index, rows, _) = listing(shell, &[]).await?;
+    let mut named = false;
+    for id in &index.ids {
+        let kept = service_of(&rows, *id).map_err(|_| server())?;
+        let Some(groups) = groups::turned(kept.service.groups(), regroup)? else {
+            continue;
+        };
+        let kept = Kept {
+            service: kept.service.of_groups(groups),
+            ..kept
+        };
+        let key = ProviderKey::Service(*id);
+        let seen = present(&rows, &key)?;
+        let record = kept.row().ok_or_else(server)?;
+        builder = builder.update(key, seen, record, None);
+        named = true;
+    }
+    let key = ProviderKey::Services;
+    let builder = match &index.row {
+        Some(seen) => {
+            let record = index_row(&index.ids, &index.texts).ok_or_else(server)?;
+            builder.update(key, seen, record, None)
+        }
+        None => builder.expect_absent(key),
+    };
+    Ok((builder, named))
 }
 
 async fn made<S: Shell>(
@@ -580,7 +785,7 @@ async fn made<S: Shell>(
     match rpc::apply(shell, &Object::Provider, &effect, shell.now()).await {
         Ok(Ok(_)) => Ok(()),
         Ok(Err(_)) => Err(refused(ProblemType::Changed)),
-        Err(_) => Err(unavailable()),
+        Err(failed) => Err(rpc::lost_to(&failed)),
     }
 }
 
@@ -619,7 +824,7 @@ async fn left<S: Shell>(shell: &S, index: &Index, id: Id) -> Answer<Texts> {
     Ok(texts.among(&headings.collect::<Vec<_>>()))
 }
 
-fn changed(outcome: Answer<()>) -> Response<Vec<u8>> {
+pub(crate) fn changed(outcome: Answer<()>) -> Response<Vec<u8>> {
     match outcome {
         Ok(()) => bare(StatusCode::NO_CONTENT, true),
         Err(answer) => answer,
@@ -630,15 +835,21 @@ pub(crate) async fn add<S: Shell>(shell: &S, core: &Core, posted: &Posted) -> Re
     let added = async {
         let (version, kept) = form(posted)?;
         let row = kept.row().ok_or_else(|| refused(ProblemType::Server))?;
-        let (index, _) = begun(shell, core, posted, version, &[]).await?;
-        if index.ids.len() >= MAX_SERVICES {
-            return Err(refused(ProblemType::Full));
-        }
+        let acting = Acting::admin(shell, core, posted.request()).await?;
         let mut id: Id = [0; 16];
         shell.entropy().fill(&mut id);
-        let ids = last_of(shell, &index, id, &kept.service.heading).await?;
-        let with = |builder: Builder<_, _>| builder.create(ProviderKey::Service(id), row, None);
-        made(shell, &index, &ids, &index.texts, with).await?;
+        let changes = Change::between(None, Some(&kept.service));
+        let deed = Deed::new(Act::ServiceAdded, on(id, Some(&kept.service)), changes);
+        let act = async {
+            let (index, _) = begun(shell, version, &[]).await?;
+            if index.ids.len() >= MAX_SERVICES {
+                return Err(refused(ProblemType::Full));
+            }
+            let ids = last_of(shell, &index, id, &kept.service.heading).await?;
+            let with = |builder: Builder<_, _>| builder.create(ProviderKey::Service(id), row, None);
+            made(shell, &index, &ids, &index.texts, with).await
+        };
+        acting.recorded(deed, act).await?;
         let id = b64url_encode(&id);
         Ok(api::ServiceAdded { id })
     };
@@ -661,36 +872,49 @@ pub(crate) async fn replace<S: Shell>(
     let replaced = async {
         let id = target(posted.request())?;
         let (version, mut kept) = form(posted)?;
-        let key = ProviderKey::Service(id);
-        let (index, rows) =
-            begun(shell, core, posted, version, core::slice::from_ref(&key)).await?;
-        let seen = present(&rows, &key)?;
-        let mut gone = Vec::new();
-        let mut ids = index.ids.clone();
-        let had = read(seen.record());
-        let stays = |had: &Kept| had.service.heading == kept.service.heading;
-        let stays = had.as_ref().is_some_and(stays);
-        let texts = if stays {
-            index.texts.clone()
-        } else {
-            left(shell, &index, id).await?
+        let keys = [ProviderKey::Service(id), ProviderKey::Hidden];
+        let acting = Acting::admin(shell, core, posted.request()).await?;
+        let seen = settled(begun(shell, version, &keys).await)?;
+        let was = before(&seen, id).map(|had| had.service);
+        let changes = match &was {
+            Some(was) => Change::between(Some(was), Some(&kept.service)),
+            None => Vec::new(),
         };
-        if let Some(had) = had {
-            if !stays {
-                ids = last_of(shell, &index, id, &kept.service.heading).await?;
+        let deed = Deed::new(Act::ServiceChanged, on(id, was.as_ref()), changes);
+        let act = async {
+            let (index, rows) = seen?;
+            let [key, _] = keys;
+            let seen = present(&rows, &key)?;
+            let hidden = Hidden::of(&rows)?;
+            let mut gone = Vec::new();
+            let mut ids = index.ids.clone();
+            let had = read(seen.record());
+            let stays = |had: &Kept| had.service.heading == kept.service.heading;
+            let stays = had.as_ref().is_some_and(stays);
+            let texts = if stays {
+                index.texts.clone()
+            } else {
+                left(shell, &index, id).await?
+            };
+            if let Some(had) = had {
+                if !stays {
+                    ids = last_of(shell, &index, id, &kept.service.heading).await?;
+                }
+                kept.logo = had.logo;
+                let named = |one: &Picture| kept.service.names(&b64url_encode(&one.mark));
+                (kept.pictures, gone) = had.pictures.into_iter().partition(named);
             }
-            kept.logo = had.logo;
-            let named = |one: &Picture| kept.service.names(&b64url_encode(&one.mark));
-            (kept.pictures, gone) = had.pictures.into_iter().partition(named);
-        }
-        let record = kept.row().ok_or_else(|| refused(ProblemType::Server))?;
-        let with = |builder: Builder<_, _>| {
-            let builder = builder.update(key.clone(), seen, record, None);
-            gone.iter()
-                .flat_map(|one| one.keys(id))
-                .fold(builder, Builder::consume)
+            let record = kept.row().ok_or_else(|| refused(ProblemType::Server))?;
+            let with = |builder: Builder<_, _>| {
+                let builder = builder.update(key, seen, record, None);
+                let builder = hidden.written(builder, id, false);
+                gone.iter()
+                    .flat_map(|one| one.keys(id))
+                    .fold(builder, Builder::consume)
+            };
+            made(shell, &index, &ids, &texts, with).await
         };
-        made(shell, &index, &ids, &texts, with).await
+        acting.recorded(deed, act).await
     };
     changed(replaced.await)
 }
@@ -721,30 +945,37 @@ pub(crate) async fn logo_replace<S: Shell>(
         let id = target(posted.request())?;
         let (version, png) = logo_form(posted)?;
         let keys = [ProviderKey::Service(id), ProviderKey::Logo(id)];
-        let (index, rows) = begun(shell, core, posted, Some(version), &keys).await?;
-        let [key, own] = keys;
-        let seen = present(&rows, &key)?;
-        let mut kept = read(seen.record()).ok_or_else(server)?;
-        kept.logo = match &png {
-            Some(png) => Sha256::digest(png).first_chunk().copied(),
-            None => None,
+        let acting = Acting::admin(shell, core, posted.request()).await?;
+        let seen = settled(begun(shell, Some(version), &keys).await)?;
+        let was = before(&seen, id).map(|had| had.service);
+        let deed = Deed::new(Act::LogoChanged, on(id, was.as_ref()), Vec::new());
+        let act = async {
+            let (index, rows) = seen?;
+            let [key, own] = keys;
+            let seen = present(&rows, &key)?;
+            let mut kept = read(seen.record()).ok_or_else(server)?;
+            kept.logo = match &png {
+                Some(png) => Sha256::digest(png).first_chunk().copied(),
+                None => None,
+            };
+            let record = kept.row().ok_or_else(server)?;
+            let had = match rows.get(&own) {
+                Some(Slot::Row(row)) => Some(row),
+                _ => None,
+            };
+            let with = |builder: Builder<_, _>| {
+                let builder = builder.update(key, seen, record, None);
+                let row = png.map(|png| [&[ROW_FORMAT], png.as_slice()].concat());
+                match (had, row) {
+                    (Some(had), Some(row)) => builder.update(own, had, row, None),
+                    (None, Some(row)) => builder.create(own, row, None),
+                    (Some(_), None) => builder.consume(own),
+                    (None, None) => builder,
+                }
+            };
+            made(shell, &index, &index.ids, &index.texts, with).await
         };
-        let record = kept.row().ok_or_else(server)?;
-        let had = match rows.get(&own) {
-            Some(Slot::Row(row)) => Some(row),
-            _ => None,
-        };
-        let with = |builder: Builder<_, _>| {
-            let builder = builder.update(key, seen, record, None);
-            let row = png.map(|png| [&[ROW_FORMAT], png.as_slice()].concat());
-            match (had, row) {
-                (Some(had), Some(row)) => builder.update(own, had, row, None),
-                (None, Some(row)) => builder.create(own, row, None),
-                (Some(_), None) => builder.consume(own),
-                (None, None) => builder,
-            }
-        };
-        made(shell, &index, &index.ids, &index.texts, with).await
+        acting.recorded(deed, act).await
     };
     changed(replaced.await)
 }
@@ -782,34 +1013,41 @@ pub(crate) async fn picture_add<S: Shell>(
         let (version, picture, bytes) = picture_form(posted)?;
         let key = ProviderKey::Service(id);
         let keys = core::slice::from_ref(&key);
-        let (index, rows) = begun(shell, core, posted, Some(version), keys).await?;
-        let seen = present(&rows, &key)?;
-        let mut kept = read(seen.record()).ok_or_else(server)?;
-        if kept.pictures.contains(&picture) {
-            return Ok(());
-        }
-        if !kept.service.names(&b64url_encode(&picture.mark)) {
-            return Err(refused(ProblemType::Malformed));
-        }
-        if kept.pictures.len() >= MAX_PICTURES {
-            return Err(refused(ProblemType::Full));
-        }
-        let parts: Vec<ProviderKey> = picture.keys(id).collect();
-        kept.pictures.push(picture);
-        let record = kept.row().ok_or_else(server)?;
-        let with = |builder: Builder<_, _>| {
-            let builder = builder.update(key.clone(), seen, record, None);
-            let rows = bytes
-                .chunks(PART)
-                .map(|part| [&[ROW_FORMAT], part].concat());
-            parts
-                .into_iter()
-                .zip(rows)
-                .fold(builder, |builder, (key, row)| {
-                    builder.create(key, row, None)
-                })
+        let acting = Acting::admin(shell, core, posted.request()).await?;
+        let seen = settled(begun(shell, Some(version), keys).await)?;
+        let was = before(&seen, id).map(|had| had.service);
+        let deed = Deed::new(Act::PictureAdded, on(id, was.as_ref()), Vec::new());
+        let act = async {
+            let (index, rows) = seen?;
+            let seen = present(&rows, &key)?;
+            let mut kept = read(seen.record()).ok_or_else(server)?;
+            if kept.pictures.contains(&picture) {
+                return Ok(());
+            }
+            if !kept.service.names(&b64url_encode(&picture.mark)) {
+                return Err(refused(ProblemType::Malformed));
+            }
+            if kept.pictures.len() >= MAX_PICTURES {
+                return Err(refused(ProblemType::Full));
+            }
+            let parts: Vec<ProviderKey> = picture.keys(id).collect();
+            kept.pictures.push(picture);
+            let record = kept.row().ok_or_else(server)?;
+            let with = |builder: Builder<_, _>| {
+                let builder = builder.update(key.clone(), seen, record, None);
+                let rows = bytes
+                    .chunks(PART)
+                    .map(|part| [&[ROW_FORMAT], part].concat());
+                parts
+                    .into_iter()
+                    .zip(rows)
+                    .fold(builder, |builder, (key, row)| {
+                        builder.create(key, row, None)
+                    })
+            };
+            made(shell, &index, &index.ids, &index.texts, with).await
         };
-        made(shell, &index, &index.ids, &index.texts, with).await
+        acting.recorded(deed, act).await
     };
     changed(added.await)
 }
@@ -830,31 +1068,87 @@ pub(crate) async fn remove<S: Shell>(shell: &S, core: &Core, posted: &Posted) ->
     let removed = async {
         let id = target(posted.request())?;
         let version = against(posted.request())?;
-        let keys = [ProviderKey::Service(id), ProviderKey::Logo(id)];
-        let (index, rows) = begun(shell, core, posted, Some(version), &keys).await?;
-        let [key, logo] = keys;
-        let rest: Vec<Id> = index.ids.iter().copied().filter(|one| *one != id).collect();
-        if rest.len() == index.ids.len() {
-            return Err(refused(ProblemType::Missing));
-        }
-        let texts = left(shell, &index, id).await?;
-        let pictures = match rows.get(&key) {
-            Some(Slot::Row(row)) => read(row.record()).map_or_else(Vec::new, |kept| kept.pictures),
-            _ => Vec::new(),
-        };
-        let with = |builder: Builder<_, _>| {
-            let builder = pictures
-                .iter()
-                .flat_map(|one| one.keys(id))
-                .fold(builder.consume(key), Builder::consume);
-            match rows.get(&logo) {
-                Some(Slot::Row(_)) => builder.consume(logo.clone()),
-                _ => builder,
+        let keys = [
+            ProviderKey::Service(id),
+            ProviderKey::Logo(id),
+            ProviderKey::Hidden,
+        ];
+        let acting = Acting::admin(shell, core, posted.request()).await?;
+        let seen = settled(begun(shell, Some(version), &keys).await)?;
+        let was = before(&seen, id).map(|had| had.service);
+        let deed = Deed::new(Act::ServiceRemoved, on(id, was.as_ref()), Vec::new());
+        let act = async {
+            let (index, rows) = seen?;
+            let [key, logo, _] = keys;
+            let hidden = Hidden::of(&rows)?;
+            let rest: Vec<Id> = index.ids.iter().copied().filter(|one| *one != id).collect();
+            if rest.len() == index.ids.len() {
+                return Err(refused(ProblemType::Missing));
             }
+            let texts = left(shell, &index, id).await?;
+            let pictures = match rows.get(&key) {
+                Some(Slot::Row(row)) => {
+                    read(row.record()).map_or_else(Vec::new, |kept| kept.pictures)
+                }
+                _ => Vec::new(),
+            };
+            let with = |builder: Builder<_, _>| {
+                let builder = pictures
+                    .iter()
+                    .flat_map(|one| one.keys(id))
+                    .fold(builder.consume(key), Builder::consume);
+                let builder = hidden.written(builder, id, false);
+                match rows.get(&logo) {
+                    Some(Slot::Row(_)) => builder.consume(logo.clone()),
+                    _ => builder,
+                }
+            };
+            made(shell, &index, &rest, &texts, with).await
         };
-        made(shell, &index, &rest, &texts, with).await
+        acting.recorded(deed, act).await
     };
     changed(removed.await)
+}
+
+/// An administrator says that nobody shall see a service that is in no group.
+pub(crate) async fn hide<S: Shell>(shell: &S, core: &Core, posted: &Posted) -> Response<Vec<u8>> {
+    let said = async {
+        let id = target(posted.request())?;
+        if !layer::empty(posted.body()) {
+            return Err(refused(ProblemType::Malformed));
+        }
+        let acting = Acting::admin(shell, core, posted.request()).await?;
+        let rows = load(shell, &[ProviderKey::Service(id)]).await?;
+        let was = service_of(&rows, id).ok().map(|kept| kept.service);
+        let deed = Deed::new(Act::ServiceHidden, on(id, was.as_ref()), Vec::new());
+        acting.recorded(deed, unshown(shell, id)).await
+    };
+    changed(said.await)
+}
+
+async fn unshown<S: Shell>(shell: &S, id: Id) -> Answer<()> {
+    let keys = [ProviderKey::Service(id), ProviderKey::Hidden];
+    for _ in 0..ATTEMPTS {
+        let rows = load(shell, &keys).await?;
+        let seen = present(&rows, &ProviderKey::Service(id))?;
+        if !service_of(&rows, id)?.service.groups().is_empty() {
+            return Err(refused(ProblemType::Changed));
+        }
+        let hidden = Hidden::of(&rows)?;
+        if hidden.ids.contains(&id) {
+            return Ok(());
+        }
+        let builder = Effect::builder(&mut shell.entropy());
+        let builder = builder.expect(ProviderKey::Service(id), seen);
+        let effect = hidden.written(builder, id, true).build();
+        let effect = effect.map_err(|_| refused(ProblemType::Server))?;
+        match rpc::apply(shell, &Object::Provider, &effect, shell.now()).await {
+            Ok(Ok(_)) => return Ok(()),
+            Ok(Err(_)) => {}
+            Err(failed) => return Err(rpc::lost_to(&failed)),
+        }
+    }
+    Err(refused(ProblemType::Busy))
 }
 
 pub(crate) async fn order<S: Shell>(shell: &S, core: &Core, posted: &Posted) -> Response<Vec<u8>> {
@@ -878,38 +1172,48 @@ pub(crate) async fn order<S: Shell>(shell: &S, core: &Core, posted: &Posted) -> 
             return Err(refused(ProblemType::TooLarge));
         }
         let keys: Vec<ProviderKey> = order.iter().copied().map(ProviderKey::Service).collect();
-        let (index, rows) = begun(shell, core, posted, form.version, &keys).await?;
-        let sorted = |ids: &[Id]| {
-            let mut ids = ids.to_vec();
-            ids.sort_unstable();
-            ids
-        };
-        let silent = !index.texts.is_empty() && !form.says_texts();
-        if silent || sorted(&order) != sorted(&index.ids) {
-            return Err(malformed());
-        }
-        let mut moved = Vec::new();
-        for (key, heading) in keys.into_iter().zip(headings) {
-            let server = || refused(ProblemType::Server);
-            let seen = present(&rows, &key)?;
-            let mut kept = read(seen.record()).ok_or_else(server)?;
-            if kept.service.heading == *heading {
-                continue;
+        let acting = Acting::admin(shell, core, posted.request()).await?;
+        let changes = vec![Change::setting("sections")];
+        let deed = Deed::new(
+            Act::ServicesOrdered,
+            On::all(audit::Kind::Services),
+            changes,
+        );
+        let act = async {
+            let (index, rows) = begun(shell, form.version, &keys).await?;
+            let sorted = |ids: &[Id]| {
+                let mut ids = ids.to_vec();
+                ids.sort_unstable();
+                ids
+            };
+            let silent = !index.texts.is_empty() && !form.says_texts();
+            if silent || sorted(&order) != sorted(&index.ids) {
+                return Err(malformed());
             }
-            kept.service.heading.clone_from(heading);
-            if !kept.has_room() {
-                return Err(refused(ProblemType::TooLarge));
+            let mut moved = Vec::new();
+            for (key, heading) in keys.into_iter().zip(headings) {
+                let server = || refused(ProblemType::Server);
+                let seen = present(&rows, &key)?;
+                let mut kept = read(seen.record()).ok_or_else(server)?;
+                if kept.service.heading == *heading {
+                    continue;
+                }
+                kept.service.heading.clone_from(heading);
+                if !kept.has_room() {
+                    return Err(refused(ProblemType::TooLarge));
+                }
+                moved.push((key, seen, kept.row().ok_or_else(server)?));
             }
-            moved.push((key, seen, kept.row().ok_or_else(server)?));
-        }
-        let with = |builder: Builder<_, _>| {
-            moved
-                .into_iter()
-                .fold(builder, |builder, (key, seen, row)| {
-                    builder.update(key, seen, row, None)
-                })
+            let with = |builder: Builder<_, _>| {
+                moved
+                    .into_iter()
+                    .fold(builder, |builder, (key, seen, row)| {
+                        builder.update(key, seen, row, None)
+                    })
+            };
+            made(shell, &index, &order, &texts, with).await
         };
-        made(shell, &index, &order, &texts, with).await
+        acting.recorded(deed, act).await
     };
     changed(ordered.await)
 }

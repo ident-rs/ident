@@ -510,7 +510,7 @@ fn settle(
     if stale(registered, &code.sub, seen, rows)? {
         return Ok(Next::Load(first(ctx, ex)));
     }
-    if !registered.admits(&prepared.groups) {
+    if !registered.admits(&prepared.groups) || registered.unmet(code.session.as_ref()).is_some() {
         return refusal(ctx, ex, rows, e);
     }
     let admitted = ex

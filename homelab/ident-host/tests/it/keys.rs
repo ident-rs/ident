@@ -115,6 +115,40 @@ fn a_row_that_is_alone_of_its_kind_keeps_its_tag() {
     }
 }
 
+#[test]
+fn a_messages_key_is_one_of_eight_ids_that_an_older_version_reads_as_a_commands() {
+    let id = *b"ident/messages/\x03";
+    let bytes = tagged(0x0d, &id);
+    let message = ProviderKey::Message(3);
+    assert_eq!(Codec::encode(&message), bytes);
+    assert_eq!(<ProviderKey as Codec>::decode(&bytes), Some(message));
+    // what 0.1.1 writes and lists for these bytes
+    let older = ProviderKey::Command(id);
+    assert_eq!(Codec::encode(&older), bytes);
+    assert!(!older.lasting() && !ProviderKey::Message(3).lasting());
+    assert_eq!(older.scope(), ProviderKey::Message(3).scope());
+    for slot in 0..8 {
+        let key = ProviderKey::Message(slot);
+        assert_eq!(<ProviderKey as Codec>::decode(&key.encode()), Some(key));
+    }
+    for other in [
+        *b"ident/messages/\x08",
+        *b"ident/messages/\xff",
+        *b"ident/message//\x03",
+        [0; 16],
+    ] {
+        let command = ProviderKey::Command(other);
+        assert_eq!(
+            <ProviderKey as Codec>::decode(&command.encode()),
+            Some(command)
+        );
+    }
+    assert_eq!(
+        <ProviderKey as Codec>::decode(&tagged(0x0d, &id[..15])),
+        None
+    );
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 struct Raw(Vec<u8>);
 

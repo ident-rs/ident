@@ -4,21 +4,20 @@ use common::{digest, interop};
 use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
 
-use common::enrol::Jar;
 use common::member::joined;
 use common::pair;
-use common::passkey::{Authenticator, logged_in, login, run};
+use common::passkey::{Authenticator, join, login, run, staff_in};
 use common::ring::rs;
 use common::{
-    CB, Check, CoreObject, Keyed, Lent, Mem, Object0, Rig, Script, Shape, T0, address, at,
+    CB, Check, CoreObject, Keyed, Mem, Object0, Rig, Script, Shape, T0, address, admitted, at,
     authorize_request, bare, binding, block_on, browser_cookie, lent, ok, pages, provider, request,
-    respond, resume_request, resumed_to, shape, undressed,
+    respond, resume_request, resumed_to, shape, state, undressed,
 };
 use http::header::{AUTHORIZATION, CONTENT_TYPE, LOCATION};
 use http::{Request, Response};
 use ident_accounts::{
-    AccountId, BreachRange, BrowserToken, Core, FullName, Group, Groups, LoggedIn, Refusal,
-    SESSION_COOKIE, SessionId, SessionToken, Step, Visit,
+    AccountId, BrowserToken, Core, FullName, Group, Groups, LoggedIn, Refusal, SESSION_COOKIE,
+    SessionToken, Step, Visit,
 };
 use ident_base::{
     Conflict, Effect, Receipt, Row, Rows, Slot, Store, UnixTime, b64url_decode, b64url_encode,
@@ -32,12 +31,12 @@ use ident_jose::{
     AnySigner as _, AnySigningKey, AnyVerifyKey, JwkEntry, JwkSet, Jws, SecretJwk, SigningAlg,
 };
 use ident_oidc_provider::{
-    Admission, AuthnClaim, BackchannelLogout, Browser, Client, ClientId, ConsentPolicy,
-    EMERGENCY_LEAD_SECS, Generation, IssuerUrl, Key, KeyLead, KeyPurpose, MAX_TARGET, Pkce,
-    Provider, Record, RedirectUri, Refresh, Registration, Subject, SubjectState, SubjectWait,
-    TokenAlg, drive, register,
+    AuthnClaim, BackchannelLogout, Browser, Client, ClientId, ConsentPolicy, EMERGENCY_LEAD_SECS,
+    Email, Generation, IssuerUrl, Key, KeyLead, KeyPurpose, MAX_TARGET, Name, Pkce, Profile,
+    Provider, Record, RedirectUri, Refresh, Registration, Subject, SubjectState, TokenAlg,
+    Username, drive, register,
 };
-use ident_testkit::{Framed, MemStore, Seeded, form, seeded, vector};
+use ident_testkit::{MemStore, Seeded, form, seeded, vector};
 use serde::Deserialize;
 
 pub(crate) const ID: &str = "https://example.org";
@@ -168,10 +167,8 @@ impl Site {
             enrolled(&mut rig, "old", TokenAlg::Rs256, 32)?,
         ];
         let mut device = Authenticator::new();
-        let live = logged_in(
-            &rig.mem,
-            &rig.core,
-            &rig.setup,
+        let live = staff_in(
+            &rig,
             &BrowserToken::generate(&mut seeded(BROWSER)),
             &mut device,
             T0,
@@ -345,6 +342,13 @@ impl Site {
         let (seed, copy) = (self.seed(), seeded(self.seed()));
         let now = self.rig.mem.clock();
         let claim = AuthnClaim::new(ok(Subject::parse(subject))?, at(T0), Generation::new(1));
+        let member = ok(Profile::new(
+            ok(Username::parse("alice"))?,
+            ok(Email::parse("alice@example.org"))?,
+            true,
+            ok(Name::parse("Alice"))?,
+            vec![ok(ident_oidc_provider::Group::parse("staff"))?],
+        ))?;
         let step = self.rig.provider.authorize(
             &request,
             &Browser::new(binding(BROWSER), Some(claim)),
@@ -358,7 +362,7 @@ impl Site {
                 e: copy,
             },
             &self.custody.signer(&self.ring),
-            &mut |_| None,
+            &mut |_| Some(SubjectState::new(Generation::new(1), true, member.clone())),
             now,
             &mut seeded(seed),
         )?;
@@ -388,6 +392,7 @@ impl Site {
     }
 
     fn calls(&self, rest: &str) -> Result<Calls, String> {
+        let rest = rest.replace('S', "AP");
         "PPP"
             .chars()
             .chain(rest.chars())
@@ -423,7 +428,7 @@ pub(crate) fn registered(
         vec![ok(RedirectUri::parse(CB))?],
         Refresh::Denied,
         alg,
-        Admission::EVERYBODY,
+        admitted("staff")?,
     ))?;
     let registration = match told {
         Some(told) => ok(registration.with_backchannel_logout(told))?,
@@ -451,30 +456,6 @@ pub(crate) fn registered(
         key,
         secret: secret.to_text(),
     })
-}
-
-fn state(
-    mem: &Mem,
-    core: &Core,
-    wait: &SubjectWait,
-    now: UnixTime,
-) -> Result<Option<SubjectState>, String> {
-    let Ok(id) = AccountId::parse(wait.subject().as_str()) else {
-        return Ok(None);
-    };
-    let session = wait.session().map(|sid| SessionId::parse(sid.as_str()));
-    let session = ok(session.transpose())?;
-    let mut rows = mem.core_store(&Object::Account(id.clone()));
-    let outcome = ok(core.subject(&id, session.as_ref(), now).drive(
-        &mut Framed::new(Lent(&mut rows)),
-        &mut |_: &BreachRange| None,
-        &mut seeded(0),
-    ))?;
-    let (view, followups, _) = outcome.into_parts();
-    if !followups.is_empty() {
-        return Err("the oracle's subject named a followup".to_owned());
-    }
-    view.map(|view| ok(view.state())).transpose()
 }
 
 pub(crate) fn code_in(response: &Response<Vec<u8>>) -> Result<String, String> {
@@ -611,16 +592,10 @@ fn a_client_completes_its_first_sign_in() -> Check {
 #[test]
 fn the_id_token_of_a_login_by_password_and_code_names_both() -> Check {
     let site = Site::new()?;
-    let (rig, mut jar) = (&site.rig, Jar::default());
-    jar.set(SESSION_COOKIE, &site.live.token().display().to_string());
-    let opened = jar.send(rig, "/api/v1/enrol", "{}", 140)?;
-    assert_eq!(opened.status().as_u16(), 200);
-    let app = pair::enrolled(rig, &mut jar, 141)?;
-    let now = rig.mem.now.get() + 30;
-    rig.mem.now.set(now);
-    let form = pair::form("ada", pair::PASSWORD, &app.code(now)?);
-    let entered = jar.send(rig, pair::LOGIN, &form, 143)?;
-    assert_eq!(entered.status().as_u16(), 200);
+    let rig = &site.rig;
+    let browser = BrowserToken::generate(&mut seeded(BROWSER));
+    let jar = pair::by_password(rig, &site.live, &browser, 140)?;
+    let now = rig.mem.now.get();
     let token = ok(SessionToken::parse(jar.value(SESSION_COOKIE)?))?;
     let step = rig.core.visit(&token, rig.mem.clock());
     let Visit::Session(live) = run(&rig.mem, step, &mut seeded(144))? else {
@@ -651,8 +626,10 @@ fn the_id_token_of_the_longest_account_fits_the_sign_out_address() -> Check {
         core.rename(token, name, mem.clock()),
         &mut seeded(90),
     )?)?;
-    let short = 32 + 254 + 1 - "ada".len() - "ada@example.org".len();
-    let groups = (0..ident_accounts::MAX_GROUPS).map(|i| ok(Group::parse(&format!("g{i:0>31}"))));
+    let short = 32 + 254 + 1 - "ada".len() - "ada@example.org".len() + 32 - "staff".len();
+    let longest = (1..ident_accounts::MAX_GROUPS).map(|i| format!("g{i:0>31}"));
+    let groups = longest.chain(["staff".to_owned()]);
+    let groups = groups.map(|name| ok(Group::parse(&name)));
     let groups = ok(Groups::new(groups.collect::<Result<_, _>>()?))?;
     let own = ok(run(
         mem,
@@ -716,6 +693,7 @@ fn the_access_token_of_somebody_in_the_most_groups() -> Check {
     let grant = format!(r#"{{"resources":[{{"resource":"{API}","scope":"read"}}],"#);
     let list = list_of(&["app"], &[API], "ES256");
     let list = list.replacen(r#"{"client_id""#, &format!(r#"{grant}"client_id""#), 1);
+    let list = list.replace(STAFF, &format!(r#"["{}"]"#, names[0]));
     let with = listing(&list)?;
     let keys = ok(Asked::read(Some(&list), &address(ID)?))?;
     site.rig.mem.seed.set(300);
@@ -756,12 +734,12 @@ fn the_subject_wait_is_answered_by_subject_read_in_the_same_request() -> Check {
     let code = site.code("web")?;
     let got = site.answered(&site.redeem("web", &code)?)?;
     assert_eq!(got.status().as_u16(), 200);
-    assert_eq!(site.rig.mem.calls(), site.calls("PAPW")?);
+    assert_eq!(site.rig.mem.calls(), site.calls("PSPW")?);
 
     let fresh = AccountId::generate(&mut seeded(77));
     let mut one = site.calls("P")?;
     one.push((Object::Account(fresh.clone()), "load"));
-    one.extend([(Object::Provider, "load"), (Object::Provider, "apply")]);
+    one.extend(["load", "load", "apply"].map(|call| (Object::Provider, call)));
     let unknown = [
         ("alice".to_owned(), site.calls("PPW")?),
         (fresh.to_string(), one),
@@ -784,7 +762,7 @@ fn the_subject_wait_is_answered_by_subject_read_in_the_same_request() -> Check {
         Ok(())
     };
     site.rig.mem.script(4, Script::CoreHook(Box::new(hook)));
-    let calls = site.calls("PAPW")?;
+    let calls = site.calls("PSPW")?;
     spent(&mut site, &code, &calls, "a deleted identity")
 }
 
@@ -818,9 +796,15 @@ fn a_failed_subject_read_answers_no_wait() -> Check {
         site.unserved(&redeem, &site.calls("PAAA")?, what)?;
         let got = site.answered(&redeem)?;
         assert_eq!(got.status().as_u16(), 200, "{what}");
-        assert_eq!(site.rig.mem.calls(), site.calls("PAPW")?, "{what}");
+        assert_eq!(site.rig.mem.calls(), site.calls("PSPW")?, "{what}");
     }
     Ok(())
+}
+
+fn cause(site: &Site) -> String {
+    let event = site.rig.mem.events.borrow().last().copied();
+    let cause = event.and_then(|event| event.cause());
+    cause.map_or_else(String::new, |cause| cause.to_string())
 }
 
 #[test]
@@ -832,7 +816,8 @@ fn a_custody_that_signs_nothing_is_server_error_and_spends_no_code() -> Check {
     for _ in 0..2 {
         let got = site.answered(&redeem)?;
         assert_eq!(shape(&got), json(500, br#"{"error":"server_error"}"#));
-        assert_eq!(site.rig.mem.calls(), site.calls("PA")?);
+        assert!(cause(&site).starts_with("homelab/ident-host/src/token.rs:"));
+        assert_eq!(site.rig.mem.calls(), site.calls("PS")?);
         assert_eq!(site.rows(), before);
     }
     let code = site.code("web")?;
@@ -845,22 +830,22 @@ fn a_custody_that_signs_nothing_is_server_error_and_spends_no_code() -> Check {
 fn a_failed_round_trip_of_the_grant_ends_the_request_and_a_settled_one_answers() -> Check {
     let mut site = Site::new()?;
     let mut token = String::new();
-    for (nth, calls) in [(3, "PPP"), (5, "PAPPP"), (6, "PAPWWW")] {
+    for (nth, calls) in [(3, "PPP"), (5, "PAPPP"), (6, "PSPPP"), (7, "PSPWWW")] {
         let code = site.code("web")?;
         let redeem = site.redeem("web", &code)?;
         site.rig.mem.script(nth, Script::Fail(RpcError::Store));
         site.unserved(&redeem, &site.calls(calls)?, calls)?;
         let got = site.answered(&redeem)?;
-        assert_eq!(site.rig.mem.calls(), site.calls("PAPW")?, "{calls}");
+        assert_eq!(site.rig.mem.calls(), site.calls("PSPW")?, "{calls}");
         token = tokens(&got)?.access_token;
     }
 
     let code = site.code("web")?;
     let redeem = site.redeem("web", &code)?;
-    site.rig.mem.script(6, Script::Lose);
+    site.rig.mem.script(7, Script::Lose);
     let got = site.answered(&redeem)?;
     assert_eq!(got.status().as_u16(), 200);
-    assert_eq!(site.rig.mem.calls(), site.calls("PAPWW")?);
+    assert_eq!(site.rig.mem.calls(), site.calls("PSPWW")?);
     let minted = site.rig.mem.minted();
     assert_eq!(minted.len(), 1);
     assert_eq!(site.rig.mem.named(), [minted.clone(), minted].concat());
@@ -878,10 +863,10 @@ fn a_failed_round_trip_of_the_grant_ends_the_request_and_a_settled_one_answers()
         ok(ok(rows.apply(&moved, at(T0)))?)?;
         Ok(())
     };
-    site.rig.mem.script(6, Script::Hook(Box::new(hook)));
+    site.rig.mem.script(7, Script::Hook(Box::new(hook)));
     let got = site.answered(&redeem)?;
     assert_eq!(got.status().as_u16(), 200);
-    assert_eq!(site.rig.mem.calls(), site.calls("PAPWPW")?);
+    assert_eq!(site.rig.mem.calls(), site.calls("PSPWPW")?);
 
     let ask = userinfo(Some(&token))?;
     for (nth, calls) in [(3, "PPP"), (4, "PPPP")] {
@@ -893,7 +878,7 @@ fn a_failed_round_trip_of_the_grant_ends_the_request_and_a_settled_one_answers()
     Ok(())
 }
 
-fn behead(site: &Site) -> Check {
+pub(crate) fn behead(site: &Site) -> Check {
     let head = ProviderKey::Ring(RingKey::Head);
     let mut store = site.rig.mem.store.borrow_mut();
     let rows = ok(store.load(core::slice::from_ref(&head), at(T0)))?;
@@ -944,6 +929,7 @@ fn a_deployment_without_a_head_is_refused_until_its_first_run() -> Check {
     let early = code_in(&site.send(&site.asked("web")?, site.seed())?)?;
     let got = site.send(&site.redeem("web", &early)?, site.seed())?;
     assert_eq!(shape(&got), json(500, br#"{"error":"server_error"}"#));
+    assert_eq!(cause(&site), "ident-oidc-provider");
     site.rig.mem.now.set(T0 + EMERGENCY_LEAD_SECS);
     let code = code_in(&site.send(&site.asked("web")?, site.seed())?)?;
     let issued = tokens(&site.send(&site.redeem("web", &code)?, site.seed())?)?;
@@ -974,7 +960,7 @@ pub(crate) fn listing(list: &str) -> Result<Deployment, String> {
 pub(crate) fn entry_of(id: &str) -> String {
     format!(
         r#"{{"client_id":"{id}","redirect_uris":["{CB}"],"token_endpoint_auth_method":"client_secret_basic",
-        "client_secret_sha256":"{}","id_token_signed_response_alg":"ES256","preauthorized":true,"groups":"everybody"}}"#,
+        "client_secret_sha256":"{}","id_token_signed_response_alg":"ES256","preauthorized":true,"groups":["staff"]}}"#,
         digest(SECRET).to_b64url()
     )
 }
@@ -1428,7 +1414,7 @@ fn no_entry_answers_while_the_list_is_not_stored() -> Check {
     Ok(())
 }
 
-pub(crate) const EVERYBODY: &str = r#""everybody""#;
+pub(crate) const STAFF: &str = r#"["staff"]"#;
 
 fn asking(groups: &str) -> Result<Deployment, String> {
     listing(&format!(
@@ -1455,7 +1441,7 @@ fn a_code_flow_with_offline_access_passes_with_one_consent_until_it_is_withdrawn
         key: Key::Client(digest("app")),
         secret: SECRET.to_owned(),
     });
-    let with = asking(EVERYBODY)?;
+    let with = asking(STAFF)?;
     let cookies = [
         browser_cookie(BROWSER),
         site.rig.session_cookie(site.live.token()),
@@ -1527,9 +1513,10 @@ fn an_ended_account_redeems_no_code_and_refreshes_no_token() -> Check {
         key: Key::Client(digest("app")),
         secret: SECRET.to_owned(),
     });
-    let with = asking(EVERYBODY)?;
+    let with = asking(STAFF)?;
     let (mem, core) = (&site.rig.mem, &site.rig.core);
     let (bob, ..) = joined(&site.rig, site.live.token())?;
+    join(&site.rig, site.live.token(), &bob, "staff", 109)?;
     let browser = BrowserToken::generate(&mut seeded(BROWSER));
     let mut device = Authenticator::named(b"the-members-credential");
     let now = mem.now.get();
@@ -1538,8 +1525,9 @@ fn an_ended_account_redeems_no_code_and_refreshes_no_token() -> Check {
         browser_cookie(BROWSER),
         site.rig.session_cookie(live.token()),
     ];
-    let set_end = |end: Option<u64>, seed: u64| -> Check {
-        let step = core.set_end(site.live.token(), &bob, end.map(at), mem.clock());
+    let set_end = |from: Option<u64>, end: Option<u64>, seed: u64| -> Check {
+        let (from, end) = (from.map(at), end.map(at));
+        let step = core.set_end(site.live.token(), &bob, from, end, mem.clock());
         ok(run(mem, step, &mut seeded(seed))?)?;
         Ok(())
     };
@@ -1563,7 +1551,7 @@ fn an_ended_account_redeems_no_code_and_refreshes_no_token() -> Check {
     };
 
     let end = now + 30;
-    set_end(Some(end), 110)?;
+    set_end(None, Some(end), 110)?;
     let issued = tokens(&site.send_to(&with, &site.redeem("app", &code(111)?)?, 113)?)?;
     let first = issued.refresh_token.ok_or("no refresh token")?;
     let unspent = code(114)?;
@@ -1579,7 +1567,7 @@ fn an_ended_account_redeems_no_code_and_refreshes_no_token() -> Check {
     for seed in [120, 122] {
         let got = site.send_to(&with, &refreshing(&second)?, seed)?;
         assert_eq!(shape(&got), json(400, INVALID_GRANT));
-        set_end(None, seed + 1)?;
+        set_end(Some(end), None, seed + 1)?;
     }
 
     let live = login(mem, core, &browser, &mut device, &bob, 10, end)?;
@@ -1601,7 +1589,7 @@ fn a_code_of_a_session_that_was_signed_out_is_spent() -> Check {
     let (mem, core) = (&site.rig.mem, &site.rig.core);
     let step = core.logout(site.live.token(), mem.clock());
     ok(run(mem, step, &mut seeded(130))?)?;
-    let calls = site.calls("PAPW")?;
+    let calls = site.calls("PSPW")?;
     spent(&mut site, &ended, &calls, "a session signed out")
 }
 
@@ -1623,6 +1611,7 @@ fn a_code_dies_with_every_session_of_its_account_and_when_it_is_disabled() -> Ch
         let mut site = Site::new()?;
         let (mem, core) = (&site.rig.mem, &site.rig.core);
         let (bob, ..) = joined(&site.rig, site.live.token())?;
+        join(&site.rig, site.live.token(), &bob, "staff", 109)?;
         let browser = BrowserToken::generate(&mut seeded(BROWSER));
         let mut device = Authenticator::named(b"the-members-credential");
         let own = login(mem, core, &browser, &mut device, &bob, 9, mem.now.get())?;
@@ -1632,7 +1621,7 @@ fn a_code_dies_with_every_session_of_its_account_and_when_it_is_disabled() -> Ch
         let (mem, core) = (&site.rig.mem, &site.rig.core);
         let step = end(core, &site.live, &admin, mem.clock());
         ok(run(mem, step, &mut seeded(131))?)?;
-        let calls = site.calls("PAPW")?;
+        let calls = site.calls("PSPW")?;
         spent(&mut site, &code, &calls, what)?;
     }
     Ok(())

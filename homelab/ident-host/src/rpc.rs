@@ -4,7 +4,7 @@ use ident_base::{
     After, Codec, Conflict, Effect, ErrorKind, Load, Outcome, PURGE_FRAME, Page, Receipt, Rows,
     ServeError, Slot, StoreKey, UnixTime, page_answer, purged_answer,
 };
-use ident_oidc_provider::{Key, Record};
+use ident_oidc_provider::{Admission, Key, Record};
 
 use crate::authorize::unavailable;
 use crate::breach;
@@ -14,8 +14,8 @@ use crate::problem::refused;
 use crate::resend::{Lost, RESENDS, resend};
 use crate::settle::{Reply, Settled, settle};
 use crate::{
-    Counter, Hasher, Later, Mint, Object, ObjectRpc, Outbound, ProblemType, ProviderKey, RowRpc,
-    RpcError, Shell,
+    Cause, Counter, Fault, Hasher, Later, Mint, Object, ObjectRpc, Outbound, ProblemType,
+    ProviderKey, RowRpc, RpcError, Shell,
 };
 
 pub(crate) type Failed = ServeError<RpcError>;
@@ -28,7 +28,7 @@ fn failed(error: RpcError) -> Failed {
     }
 }
 
-fn unread() -> Failed {
+pub(crate) fn unread() -> Failed {
     ServeError::Reply(ErrorKind::Malformed.into())
 }
 
@@ -44,6 +44,18 @@ fn lost(failed: &Failed) -> Lost {
         ServeError::Store(_) | ServeError::Reply(_) => Lost::Unknown,
         _ => Lost::Refused,
     }
+}
+
+const fn fault(failed: &Failed) -> Fault {
+    match failed {
+        ServeError::Store(_) => Fault::Store,
+        ServeError::Reply(_) => Fault::Reply,
+        _ => Fault::Frame,
+    }
+}
+
+pub(crate) fn lost_to(failed: &Failed) -> Response<Vec<u8>> {
+    Halt::Failed(fault(failed)).answer()
 }
 
 pub(crate) async fn load<S: Shell, K: StoreKey + Codec, R: Codec>(
@@ -148,13 +160,14 @@ fn account_object(domain: &Domain) -> Option<Object> {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Halt {
     Undecided,
+    Failed(Fault),
     /// It is done, but a followup was not queued.
     Unsent,
 }
 
 impl From<Failed> for Halt {
-    fn from(_: Failed) -> Self {
-        Self::Undecided
+    fn from(failed: Failed) -> Self {
+        Self::Failed(fault(&failed))
     }
 }
 
@@ -162,6 +175,11 @@ impl Halt {
     pub(crate) fn answer(self) -> Response<Vec<u8>> {
         match self {
             Self::Undecided => unavailable(),
+            Self::Failed(fault) => {
+                let mut response = unavailable();
+                response.extensions_mut().insert(Cause::Store(fault));
+                response
+            }
             Self::Unsent => refused(ProblemType::Unavailable),
         }
     }
@@ -358,6 +376,26 @@ pub(crate) async fn provider_load<S: Shell, K: Held>(
     Ok(out)
 }
 
+/// For the steps that let somebody in. An older release could write a client that is open to
+/// everybody: nobody enters by it, and it is still told of a sign-out.
+pub(crate) async fn entry_load<S: Shell>(
+    shell: &S,
+    keys: &[Key],
+    now: UnixTime,
+) -> Result<Rows<Key, Record>, Failed> {
+    let mut rows = provider_load(shell, keys, now).await?;
+    for key in keys {
+        let open = matches!(
+            rows.get(key),
+            Some(Slot::Row(row)) if matches!(row.record(), Record::Client(client) if *client.admission() == Admission::EVERYBODY)
+        );
+        if open {
+            rows.corrupt(*key);
+        }
+    }
+    Ok(rows)
+}
+
 pub(crate) async fn provider_apply<S: Shell, K: Held>(
     shell: &S,
     effect: &Effect<K, K::Record>,
@@ -396,7 +434,7 @@ mod tests {
     use super::{Halt, account_object, failed, lost, purged, unsettled};
     use crate::resend::Lost;
     use crate::settle::Settled;
-    use crate::{Object, RpcError};
+    use crate::{Fault, Object, RpcError};
 
     #[test]
     fn each_failure_of_the_round_trip_keeps_its_own_class() {
@@ -472,7 +510,7 @@ mod tests {
     #[test]
     fn an_operation_that_halts_answers_as_it_halted() {
         let undecided = Halt::from(failed(RpcError::Store));
-        assert_eq!(undecided, Halt::Undecided);
+        assert_eq!(undecided, Halt::Failed(Fault::Store));
         let bare = undecided.answer();
         assert_eq!((bare.status().as_u16(), bare.body().len()), (503, 0));
         let unsent = Halt::Unsent.answer();

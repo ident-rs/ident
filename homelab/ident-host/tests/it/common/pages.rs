@@ -15,6 +15,7 @@ pub(crate) const HTML: &str = "text/html; charset=utf-8";
 pub(crate) const CSS: &str = "text/css; charset=utf-8";
 pub(crate) const JS: &str = "text/javascript; charset=utf-8";
 pub(crate) const WOFF2: &str = "font/woff2";
+pub(crate) const SVG: &str = "image/svg+xml";
 
 pub(crate) const SETUP: Built = Built {
     path: "/setup",
@@ -59,8 +60,16 @@ pub(crate) const FONT: Built = Built {
     body: b"wOF2\0\x01\0\0\xff\xfe",
 };
 
+pub(crate) const ICON: Built = Built {
+    path: "/ui/0123456789abcdef/icon.svg",
+    file: "ui/0123456789abcdef/icon.svg",
+    media: SVG,
+    sha256: "900fbe934249ad120004bd24adf66aad8817d89586273c0cc50e187bddebb601",
+    body: b"<svg xmlns=\"http://www.w3.org/2000/svg\"/>",
+};
+
 pub(crate) const PAGES: [Built; 3] = [SETUP, LINK, LOGIN];
-pub(crate) const ASSETS: [Built; 3] = [STYLE, SCRIPT, FONT];
+pub(crate) const ASSETS: [Built; 4] = [STYLE, SCRIPT, FONT, ICON];
 
 pub(crate) fn files() -> Vec<Built> {
     PAGES.into_iter().chain(ASSETS).collect()
@@ -92,6 +101,18 @@ pub(crate) fn read(manifest: &str) -> Result<Bundle, BundleError> {
 
 pub(crate) fn bundle() -> Result<Bundle, String> {
     ok(read(&manifest(&files())))
+}
+
+/// With a stylesheet of some pages only, which comes before that of all.
+pub(crate) fn two_styles() -> Result<Bundle, String> {
+    let other = Built {
+        path: "/ui/0000000000000000/screens.css",
+        file: "ui/0000000000000000/screens.css",
+        ..STYLE
+    };
+    let read = |name: &str| bytes(if name == other.file { STYLE.file } else { name });
+    let all: Vec<Built> = files().into_iter().chain([other]).collect();
+    ok(Bundle::read(manifest(&all).as_bytes(), read))
 }
 
 pub(crate) fn none() -> Result<Bundle, String> {

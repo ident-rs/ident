@@ -288,7 +288,7 @@ fn settle(
     let mut e = e;
     let (client, registered) = entitled(ctx, &rq.client, rows)?;
     let (digest, row, token) = held(ctx, rq, registered, rows)?;
-    if !registered.admits(&prepared.groups) {
+    if !registered.admits(&prepared.groups) || registered.unmet(token.session.as_ref()).is_some() {
         return refusal(ctx, rq, rows, e);
     }
     let scopes = narrowed(rq, token, rows)?;

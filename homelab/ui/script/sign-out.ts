@@ -1,4 +1,5 @@
 import { post } from './api.ts';
+import { neverKept } from './kept.ts';
 import { leaveOf, leaving } from './leaving.ts';
 import type { Fields, State } from './leaving.ts';
 import { called, taken } from './resume.ts';
@@ -31,6 +32,5 @@ else {
     const press = leaving(leave.request, { request: post, here: () => location.href, go: (to) => location.replace(to), show });
     byId('stay').addEventListener('click', () => void press(false));
     byId('leave').addEventListener('click', () => void press(true));
-    // a page that the browser kept would still say that it is on its way
-    addEventListener('pageshow', (event) => event.persisted && location.reload());
 }
+neverKept();

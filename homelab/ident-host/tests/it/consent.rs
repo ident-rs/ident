@@ -1,18 +1,21 @@
 use crate::common;
 
 use common::digest;
-use common::passkey::{Authenticator, enrolled, founder, logged_in, login, run};
+use common::passkey::{Authenticator, enrolled, founder, login, relinked, run, staff_in};
 use common::ring::{full, with_ring};
 use common::{
     CB, Check, Mem, Rig, Script, T0, address, at, authorize_request, bare, block_on,
-    browser_cookie, ok, pages, problem, request, resume_request, resumed_to, shape, undressed,
+    browser_cookie, ok, pages, problem, request, resume_request, resumed_to, shape, ticket_body,
+    undressed,
 };
 use http::Response;
 use http::header::LOCATION;
 use ident_accounts::{BrowserToken, LoggedIn};
 use ident_base::{Digest, Effect, Slot, Store};
-use ident_host::{Deployment, Object, ProviderKey, RpcError, default_lifetimes, serve};
-use ident_oidc_provider::Key;
+use ident_host::{
+    Deployment, Object, ProviderKey, RESUME_PATH, RpcError, default_lifetimes, serve,
+};
+use ident_oidc_provider::{Key, MAX_TICKET_SECS};
 use ident_testkit::seeded;
 
 const ID: &str = "https://example.org";
@@ -48,17 +51,15 @@ impl Site {
 
     fn of(auth: &str) -> Result<Self, String> {
         let rig = with_ring(&full()?)?;
-        let live = logged_in(
-            &rig.mem,
-            &rig.core,
-            &rig.setup,
+        let live = staff_in(
+            &rig,
             &BrowserToken::generate(&mut seeded(7)),
             &mut Authenticator::new(),
             T0,
         )?;
         let list = format!(
             r#"{{"clients":[{{"client_id":"app","client_name":"Mum's <b>notes</b>","redirect_uris":["{CB}"],"token_endpoint_auth_method":{auth},
-            "id_token_signed_response_alg":"ES256","refresh":true,"groups":"everybody",
+            "id_token_signed_response_alg":"ES256","refresh":true,"groups":["staff"],
             "resources":[{{"resource":"{API}","scope":"read"}}]}}],
             "resources":[{{"resource":"{API}","scope":"read","access_token_signed_response_alg":"RS256"}}]}}"#
         );
@@ -85,13 +86,13 @@ impl Site {
     }
 
     fn second(&self) -> Result<LoggedIn, String> {
-        let (mem, core) = (Mem::new(), &self.rig.core);
+        let (mem, (core, setup)) = (Mem::new(), relinked()?);
         let browser = BrowserToken::generate(&mut seeded(7));
         let mut device = Authenticator::new();
-        let step = core.setup(&self.rig.setup, founder("bob")?, &browser, at(T0));
+        let step = core.setup(&setup, founder("bob")?, &browser, at(T0));
         let opened = ok(run(&mem, step, &mut seeded(50))?)?;
-        let account = enrolled(&mem, core, opened.token(), &browser, &device, T0)??;
-        let live = login(&mem, core, &browser, &mut device, &account, 3, T0)?;
+        let account = enrolled(&mem, &core, opened.token(), &browser, &device, T0)??;
+        let live = login(&mem, &core, &browser, &mut device, &account, 3, T0)?;
         let object = Object::Account(account);
         let rows = mem.core_store(&object);
         self.rig.mem.core_objects.borrow_mut().push((object, rows));
@@ -428,6 +429,55 @@ fn a_consent_is_listed_and_withdrawn_only_in_a_session_and_by_the_own_origin() -
     assert_eq!(site.rig.mem.calls(), read);
     assert!(row.is_some());
     assert_eq!(site.row(site.name("app"))?, row);
+    Ok(())
+}
+
+#[test]
+fn the_login_page_learns_the_registered_name_by_its_ticket_and_no_text_of_the_request() -> Check {
+    const ASKING: &str = "/api/v1/login/application";
+    let site = Site::new()?;
+    let browser = [browser_cookie(7)];
+    let set = [("client_name", "Your bank"), ("login_hint", "Your bank")];
+    let sent = site.send(authorize_request(&set, &browser)?, 310)?;
+    let to = sent.headers().get(LOCATION).ok_or("no Location")?;
+    let ticket = ok(to.to_str())?
+        .strip_prefix("/login#ticket=")
+        .ok_or("not the login page")?;
+    let ask = |body: &str, origin: &str, cookies: &[String]| {
+        let asked = resume_request("POST", ASKING, &[origin], &[JSON], body, cookies)?;
+        site.send(asked, 311).map(|got| shape(&got))
+    };
+    let told = |body: &str| {
+        let (_, lines, _) = list(&[]);
+        (200, lines, body.as_bytes().to_vec())
+    };
+    let body = ticket_body(ticket);
+    let named = told(r#"{"client_name":"Mum's <b>notes</b>"}"#);
+    let rows = site.rig.object_contents();
+    for _ in 0..2 {
+        assert_eq!(ask(&body, ID, &browser)?, named);
+    }
+    assert_eq!(site.rig.object_contents(), rows, "the ticket is kept");
+
+    assert_eq!(ask(&body, ID, &[])?, told("{}"), "no browser");
+    assert_eq!(ask(&body, ID, &[browser_cookie(8)])?, told("{}"), "another");
+    let evil = ask(&body, "https://evil.example", &browser)?;
+    assert_eq!(evil, problem(403, ORIGIN_P));
+    let claimed = format!(r#"{{"ticket":"{ticket}","client_name":"Your bank"}}"#);
+    for text in ["{}", &ticket_body("x"), &claimed] {
+        assert_eq!(ask(text, ID, &browser)?, problem(400, MALFORMED), "{text}");
+    }
+    let now = site.rig.mem.now.get();
+    site.rig.mem.now.set(now + MAX_TICKET_SECS);
+    assert_eq!(ask(&body, ID, &browser)?, told("{}"), "it ran out");
+    site.rig.mem.now.set(now);
+
+    let to = resumed_to(&site.send(
+        resume_request("POST", RESUME_PATH, &[ID], &[JSON], &body, &site.cookies())?,
+        312,
+    )?)?;
+    assert!(to.starts_with("/consent#ticket="), "{to}");
+    assert_eq!(ask(&body, ID, &browser)?, told("{}"), "it is spent");
     Ok(())
 }
 

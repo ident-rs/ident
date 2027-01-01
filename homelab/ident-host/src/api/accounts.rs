@@ -10,10 +10,18 @@ use crate::agent::UNKNOWN;
 use crate::client::given;
 use crate::rpc::Halt;
 
-pub(super) const fn role(role: Role) -> Option<&'static str> {
+pub(crate) const fn role(role: Role) -> Option<&'static str> {
     match role {
         Role::Member => Some("member"),
         Role::Admin => Some("admin"),
+        _ => None,
+    }
+}
+
+fn role_of(text: &str) -> Option<Role> {
+    match text {
+        "member" => Some(Role::Member),
+        "admin" => Some(Role::Admin),
         _ => None,
     }
 }
@@ -82,6 +90,12 @@ pub struct Account {
     codes_left: u8,
     #[serde(skip_serializing_if = "Option::is_none")]
     codes_made: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    seen: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    invited_until: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    locked_until: Option<u64>,
 }
 
 impl Account {
@@ -114,6 +128,9 @@ impl Account {
             pair: view.pair() == PairState::Set,
             codes_left: view.codes_left(),
             codes_made: view.codes_made().map(UnixTime::secs),
+            seen: view.seen().map(UnixTime::secs),
+            invited_until: view.invited_until().map(UnixTime::secs),
+            locked_until: view.locked_until().map(UnixTime::secs),
         })
     }
 
@@ -157,6 +174,10 @@ struct Listed {
     passkey: bool,
     pair: bool,
     codes: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    seen: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    invited_until: Option<u64>,
 }
 
 impl Listed {
@@ -174,6 +195,8 @@ impl Listed {
             passkey: !account.passkeys.is_empty(),
             pair: account.pair,
             codes: account.codes_left > 0,
+            seen: account.seen,
+            invited_until: account.invited_until,
         })
     }
 }
@@ -206,14 +229,6 @@ impl Users {
             next: roster.next().map(RosterPage::number),
         }
     }
-}
-
-#[derive(Serialize)]
-pub struct OpenedAll {
-    pub(crate) opened: usize,
-    pub(crate) failed: usize,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub(crate) next: Option<u32>,
 }
 
 #[derive(Serialize)]
@@ -385,10 +400,30 @@ pub(super) fn grouped(texts: &[String]) -> Option<Groups> {
 }
 
 /// Below every present time in milliseconds, so that one of those is refused.
-const MAX_END: u64 = 100_000_000_000;
+pub(super) const MAX_END: u64 = 100_000_000_000;
 
 fn ending(secs: u64) -> Option<UnixTime> {
     (secs <= MAX_END).then(|| UnixTime::new(secs))
+}
+
+fn delivery(named: &str, mails: bool) -> Option<Delivery> {
+    match named {
+        "mail" if mails => Some(Delivery::Mail),
+        "copy" => Some(Delivery::Copy),
+        _ => None,
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Relink {
+    delivery: String,
+}
+
+impl Relink {
+    pub(crate) fn read(&self, mails: bool) -> Option<Delivery> {
+        delivery(&self.delivery, mails)
+    }
 }
 
 #[derive(Deserialize)]
@@ -408,16 +443,8 @@ pub struct Invite {
 
 impl Invite {
     pub(crate) fn read(&self, mails: bool) -> Option<(Invitee, Delivery)> {
-        let role = match self.role.as_str() {
-            "member" => Role::Member,
-            "admin" => Role::Admin,
-            _ => return None,
-        };
-        let delivery = match self.delivery.as_str() {
-            "mail" if mails => Delivery::Mail,
-            "copy" => Delivery::Copy,
-            _ => return None,
-        };
+        let role = role_of(&self.role)?;
+        let delivery = delivery(&self.delivery, mails)?;
         let invitee = Invitee::new(
             Username::parse(&self.username).ok()?,
             Email::parse(&self.email).ok()?,
@@ -465,17 +492,50 @@ impl SetGroups {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
+pub struct SetRole {
+    from: String,
+    role: String,
+}
+
+impl SetRole {
+    pub(crate) fn read(&self) -> Option<(Role, Role)> {
+        Some((role_of(&self.from)?, role_of(&self.role)?))
+    }
+}
+
+/// Each change of one value names the value it was made against. A page of an older release names
+/// none, and then only the value that is there already is taken.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ChangeName {
+    #[serde(default, deserialize_with = "given")]
+    from: Option<String>,
+    name: String,
+}
+
+impl ChangeName {
+    pub(crate) fn read(&self) -> Option<(FullName, FullName)> {
+        let from = FullName::parse(self.from.as_ref().unwrap_or(&self.name));
+        Some((from.ok()?, FullName::parse(&self.name).ok()?))
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct SetEnd {
+    #[serde(default, deserialize_with = "given")]
+    from: Option<Option<u64>>,
     #[serde(deserialize_with = "Option::deserialize")]
     end: Option<u64>,
 }
 
 impl SetEnd {
-    pub(crate) fn read(&self) -> Option<Option<UnixTime>> {
-        match self.end {
+    pub(crate) fn read(&self) -> Option<(Option<UnixTime>, Option<UnixTime>)> {
+        let read = |end: Option<u64>| match end {
             Some(end) => ending(end).map(Some),
             None => Some(None),
-        }
+        };
+        Some((read(self.from.unwrap_or(self.end))?, read(self.end)?))
     }
 }
 
@@ -487,14 +547,17 @@ pub struct Changed {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ChangeEmail {
+    #[serde(default, deserialize_with = "given")]
+    from: Option<String>,
     email: String,
     #[serde(default)]
     vouched: bool,
 }
 
 impl ChangeEmail {
-    pub(crate) fn read(&self) -> Option<(Email, bool)> {
-        Some((Email::parse(&self.email).ok()?, self.vouched))
+    pub(crate) fn read(&self) -> Option<(Email, Email, bool)> {
+        let from = Email::parse(self.from.as_ref().unwrap_or(&self.email));
+        Some((from.ok()?, Email::parse(&self.email).ok()?, self.vouched))
     }
 }
 

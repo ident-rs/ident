@@ -1,11 +1,12 @@
 import type { Fields, State } from '../script/sign-in.ts';
 
 export const fixtures = {
-    ready: {},
+    ready: { client: 'The family notes' },
     out: {},
     new: {},
     device: {},
     check: {},
+    passkey: { client: 'The family notes' },
     waiting: {},
     checking: {},
     'signed-in': {},
@@ -20,5 +21,5 @@ export const fixtures = {
     inside: {},
     'password-only': {},
     unsupported: {},
-    failed: {},
+    failed: { reference: 'abcdefghijkl' },
 } satisfies Record<State, Fields>;

@@ -811,6 +811,35 @@ fn a_recovery_removes_or_keeps_the_older_ways_in_the_step_that_adds_the_new_one(
 }
 
 #[test]
+fn a_recovery_clears_the_wrong_tries_so_that_the_new_password_is_taken_at_once() -> Check {
+    for passkey in [false, true] {
+        let mut w = ada_with(&[FIRST])?;
+        let enrolment = regained(&mut w, true)?;
+        for _ in 0..THROTTLE_FREE {
+            drop(w.login("ada", PASSWORD, "081805", NOW)?);
+        }
+        assert_eq!(w.attempts(), Some(attempts_row(THROTTLE_FREE, NOW)));
+        ok(ended(&mut w, enrolment.token(), passkey, Older::Removed)?
+            .into_parts()
+            .0)?;
+        assert_eq!(w.attempts(), None, "a passkey {passkey}");
+    }
+    Ok(())
+}
+
+#[test]
+fn a_count_of_wrong_tries_that_does_not_read_stops_no_recovery() -> Check {
+    let mut w = ada_with(&[FIRST])?;
+    let enrolment = regained(&mut w, true)?;
+    drop(w.login("ada", PASSWORD, "081805", NOW)?);
+    w.garble(w.attempts_key())?;
+    ok(ended(&mut w, enrolment.token(), true, Older::Removed)?
+        .into_parts()
+        .0)?;
+    Ok(())
+}
+
+#[test]
 fn a_full_list_of_passkeys_stops_no_recovery_that_removes_them() -> Check {
     let listed: Vec<[u8; 1]> = (0..u8::try_from(MAX_PASSKEYS)?).map(|n| [n]).collect();
     let old: Vec<&[u8]> = listed.iter().map(|id| &id[..]).collect();

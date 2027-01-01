@@ -102,6 +102,7 @@ fn a_public_and_a_confidential_client_decode_to_their_fields() -> Result {
             backchannel: None,
             role_claim: None,
             incarnation: None,
+            amr: None,
         })
     );
     assert_eq!(
@@ -131,6 +132,7 @@ fn a_public_and_a_confidential_client_decode_to_their_fields() -> Result {
             backchannel: None,
             role_claim: None,
             incarnation: None,
+            amr: None,
         })
     );
     Ok(())
@@ -203,6 +205,9 @@ fn a_client_that_nobody_enters_yet_and_one_with_every_member_decode_to_their_fie
             (Group::parse("admin")?, "Grafana Admin".to_owned()),
         ]
     );
+    let amr = Some(Amr::parse("pop")?);
+    let wanting = Record::Client(ClientRecord { amr, ..whole });
+    assert_eq!(decoded("client-amr")?, wanting);
     Ok(())
 }
 
@@ -241,6 +246,7 @@ fn a_machine_client_and_a_spent_assertion_decode_to_their_fields() -> Result {
             backchannel: None,
             role_claim: None,
             incarnation: None,
+            amr: None,
         }))
     };
     assert_eq!(
@@ -723,6 +729,7 @@ fn client_at_bound(grants: usize) -> Result<ClientRecord> {
                 .collect(),
         )?),
         incarnation: Some(INCARNATION),
+        amr: Some(Amr::parse("retina")?),
     })
 }
 

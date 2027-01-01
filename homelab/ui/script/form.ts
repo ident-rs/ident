@@ -1,14 +1,11 @@
-import { member } from './api.ts';
-import type { Refusal } from './api.ts';
-import type { Drawn } from './logo.ts';
-import type { Picture } from './prose.ts';
+import { member } from './answer.ts';
+import { placed } from './look.ts';
 import { count, id, list, text } from './own.ts';
 import { isGroup } from './people.ts';
-import type { Me } from './people.ts';
 import { address, appOf, bannerIn, DEVICES, picturesOf, sectionsOf, textsOf, tileOf } from './tiles.ts';
 import type { App, Picture as Held, Texts, Tile } from './tiles.ts';
 
-/** In no group, everybody sees it. */
+/** In no group, nobody sees it. */
 export type Service = { name: string; address: string; description: string; heading: string; groups: string[]; write_up: string; apps: App[]; banner?: string };
 export type Row = Tile & { groups: string[] };
 
@@ -20,92 +17,6 @@ export type Arrangement =
     | { does: 'put'; ids: readonly string[]; heading: string; at: number }
     | { does: 'shift'; heading: string; at: number }
     | { does: 'rename'; heading: string; to: string };
-
-export type State =
-    | 'loading'
-    | 'reading'
-    | 'ready'
-    | 'unread'
-    | 'signed-out'
-    | 'over'
-    | 'forbidden'
-    | 'prove'
-    | 'waiting'
-    | 'checking'
-    | 'cancelled'
-    | 'rejected'
-    | 'unmatched'
-    | 'unproven'
-    | 'check'
-    | 'working'
-    | 'sure'
-    | 'leave'
-    | 'losing'
-    | 'saved'
-    | 'landed'
-    | 'written'
-    | 'added'
-    | 'unchanged'
-    | 'unpictured'
-    | 'lost-picture'
-    | 'crowded'
-    | 'wordy'
-    | 'moved'
-    | 'unmoved'
-    | 'removed'
-    | 'gone'
-    | 'orphaned'
-    | 'adrift'
-    | 'changed'
-    | 'changed-unread'
-    | 'stale'
-    | 'full'
-    | 'malformed'
-    | 'busy'
-    | 'limited'
-    | 'unsure'
-    | 'unsure-new'
-    | 'unreachable'
-    | 'failed';
-
-export type Fields = Readonly<Record<string, string>>;
-
-/** `theirs` is what somebody else has made of the service in sight, while what is typed differs. `logo` is no text when the one it has is to go. */
-export type Shown = {
-    me: Me | null;
-    listed: boolean;
-    rows: readonly Row[];
-    texts: Texts;
-    /** The sections the host has, while `rows` may show a move that is not done yet. */
-    sections: readonly string[];
-    place: Place;
-    held: 'reading' | 'unread' | 'done';
-    draft: Service;
-    typed: boolean;
-    loose: boolean;
-    logo: Drawn | '' | null;
-    pictures: Readonly<Record<string, Picture>>;
-    theirs: Service | null;
-    sure: boolean;
-    leaving: boolean;
-    losing: readonly string[];
-    last: string | null;
-    proving: boolean;
-    members: Readonly<Record<string, number>>;
-    counted: boolean;
-    fields: Fields;
-};
-
-export const viewOf = (state: State, { listed, proving }: Pick<Shown, 'listed' | 'proving'>): 'none' | 'again' | 'proof' | 'services' => {
-    if (state === 'signed-out' || state === 'forbidden') return 'none';
-    if (proving) return 'proof';
-    if (listed) return 'services';
-    return state === 'loading' || state === 'reading' ? 'none' : 'again';
-};
-
-export const GOING: readonly State[] = ['loading', 'working', 'waiting', 'checking'];
-export const CALM: readonly State[] = [...GOING, 'reading', 'saved', 'written', 'added', 'unchanged', 'moved', 'removed'];
-export const KEPT: Partial<Record<Refusal['reason'], State>> = { 'step-up': 'unproven', full: 'full', malformed: 'malformed', busy: 'busy', limited: 'limited' };
 
 export const LIST: Place = { at: 'list', id: '' };
 export const NEW: Place = { at: 'new', id: '' };
@@ -121,7 +32,7 @@ const decoded = (part: string): string | null => {
 };
 /** Null for a fragment that names none, as the link that skips to the content has. */
 export const placeOf = (of: string): Place | null => {
-    const { hash } = new URL(of);
+    const hash = placed(new URL(of).hash);
     if (hash === '' || hash === '#services') return LIST;
     if (hash === '#new') return NEW;
     if (hash === '#page') return PAGE;
@@ -233,6 +144,7 @@ const groupIn = (one: unknown): string => {
     return one;
 };
 const versionOf = (json: unknown): number | null => (member(json, 'version') === undefined ? null : count(json, 'version'));
+const sinceOf = (json: unknown): number | null => (member(json, 'since') === undefined ? null : count(json, 'since'));
 const orNull = <T>(read: () => T): T | null => {
     try {
         return read();
@@ -241,14 +153,15 @@ const orNull = <T>(read: () => T): T | null => {
     }
 };
 
-export const listOf = (json: unknown): { version: number | null; rows: Row[]; texts: Texts } | null =>
-    orNull(() => ({ version: versionOf(json), rows: list(json, 'services', (one) => ({ ...tileOf(one), groups: list(one, 'groups', groupIn) })), texts: textsOf(json) }));
+/** `since` is how far the history of the deployment had come. */
+export const listOf = (json: unknown): { version: number | null; since: number | null; rows: Row[]; texts: Texts } | null =>
+    orNull(() => ({ version: versionOf(json), since: sinceOf(json), rows: list(json, 'services', (one) => ({ ...tileOf(one), groups: list(one, 'groups', groupIn) })), texts: textsOf(json) }));
 
-export const wholeOf = (json: unknown): { version: number | null; service: Service; pictures: Held[] } | null =>
+export const wholeOf = (json: unknown): { version: number | null; since: number | null; service: Service; pictures: Held[] } | null =>
     orNull(() => {
         const one = member(json, 'service');
         const service = tidy({ name: text(one, 'name'), address: address(one, 'address'), description: text(one, 'description'), heading: text(one, 'heading'), groups: list(one, 'groups', groupIn), write_up: text(one, 'write_up'), apps: list(one, 'apps', appOf), ...bannerIn(one) });
-        return { version: versionOf(json), service, pictures: picturesOf(json) };
+        return { version: versionOf(json), since: sinceOf(json), service, pictures: picturesOf(json) };
     });
 
 export const madeOf = (json: unknown): string | null => orNull(() => id(json));

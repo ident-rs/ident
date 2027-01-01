@@ -14,6 +14,7 @@ export const fixtures = {
     rejected: {},
     cookieless: {},
     full: {},
+    spent: {},
     ended: {},
     unkept: {},
     replaced: { username: 'ada' },

@@ -20,9 +20,14 @@ export const keeping = (show: (state: 'copied' | 'uncopied') => void, kept: () =
     const sheet = (): string => [...all('#sheet span, #list li')].map((line) => line.textContent).join(String.fromCharCode(10));
     byId('copy').addEventListener('click', () => void navigator.clipboard.writeText(sheet()).then(() => show('copied'), () => show('uncopied')));
     byId('print').addEventListener('click', () => print());
-    byId('kept').addEventListener('click', () => {
+    const gone = (): void => {
         byId('list').replaceChildren();
         removeEventListener('beforeunload', keep);
+    };
+    byId('kept').addEventListener('click', () => {
+        gone();
         kept();
     });
+    // the browser may keep the page, but not the codes in it
+    addEventListener('pagehide', gone);
 };

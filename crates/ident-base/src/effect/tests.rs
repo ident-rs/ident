@@ -164,44 +164,47 @@ fn empty_build() {
 
 #[test]
 fn size_bound() -> Result<(), crate::Error> {
-    assert_eq!(MAX_EFFECT_SIZE, 128);
+    assert_eq!(MAX_EFFECT_SIZE, 512);
     let e = &mut Fill(0);
-    let creates = |e: &mut Fill| (0..64).fold(builder(e), |b, n| b.create(K::G(n), n, None));
-    assert_eq!(creates(e).build()?.puts().count(), 64);
+    let creates = |e: &mut Fill| (0..=255).fold(builder(e), |b, n| b.create(K::G(n), n, None));
+    assert_eq!(creates(e).build()?.puts().count(), 256);
     let b = creates(e).expect_absent(K::S(0));
     assert_eq!(kind(b.build()), Some(ErrorKind::TooLarge));
     let b = builder(e)
         .delete(K::G(0), &row(1))
         .consume(K::G(1))
         .update(K::G(2), &row(1), 0, None);
-    let b = (3..125).fold(b, |b, n| b.expect(K::G(n), &row(1)));
+    let b = (3..=255).fold(b, |b, n| b.expect(K::G(n), &row(1)));
+    let b = (0..253).fold(b, |b, n| b.expect(K::S(n), &row(1)));
     let built = b.build()?;
     assert_eq!((built.puts().count(), built.deletes().count()), (1, 2));
-    assert_eq!(built.guards().count(), 125);
+    assert_eq!(built.guards().count(), 509);
+    let most = |e: &mut Fill| {
+        (0..=255)
+            .fold(builder(e), |b, n| b.create(K::S(n), n, None))
+            .build()
+    };
+    let half = |e: &mut Fill| {
+        (0..128)
+            .fold(builder(e), |b, n| b.create(K::S(n), n, None))
+            .build()
+    };
+    let merged = half(e)?.merge(absent(e, 0..=255)?)?;
+    assert_eq!(merged.guards().count(), 384);
     assert_eq!(
-        absent(e, 0..64)?
-            .merge(absent(e, 64..128)?)?
-            .guards()
-            .count(),
-        128
-    );
-    assert_eq!(
-        kind(absent(e, 0..64)?.merge(absent(e, 64..=128)?)),
+        kind(most(e)?.merge(absent(e, [0])?)),
         Some(ErrorKind::TooLarge)
     );
-    assert_eq!(
-        kind(absent(e, 0..64)?.merge(absent(e, 0..65)?)),
-        Some(ErrorKind::TooLarge)
-    );
+    assert_eq!(kind(most(e)?.merge(half(e)?)), Some(ErrorKind::TooLarge));
     Ok(())
 }
 
 #[test]
 fn oversize_builder_stops_growing() {
     let b = (0..=255).fold(builder(&mut Fill(0)), |b, n| {
-        b.expect_absent(K::G(n)).expect_absent(K::S(n))
+        b.create(K::G(n), n, None).create(K::S(n), n, None)
     });
-    assert_eq!((b.ops.len(), b.size), (128, 129));
+    assert_eq!((b.ops.len(), b.size), (256, 514));
     assert_eq!(kind(b.build()), Some(ErrorKind::TooLarge));
     let b = builder(&mut Fill(0))
         .expect_absent(K::G(0))

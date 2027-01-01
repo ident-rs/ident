@@ -8,11 +8,11 @@ An administrator opens `Applications`, chooses the application, and gives its ad
 
 ## Add them in a file
 
-`just deploy --clients apps.json` declares applications, programs and the services that they call. A plain `just deploy` keeps the list from before.
+`./ident cloudflare deploy --clients apps.json` declares applications, programs and the services that they call. A deploy without it keeps the list from before. [The settings file](DEPLOY.md#settings) can name it too.
 
-- **The file is the whole list**, at most 24 entries, and takes the place of the one before. Keep it in `~/ident-backup/<address>`: no backup holds it.
+- **The file is the whole list**, at most 24 entries, and takes the place of the one before. The page takes 64 more. Keep it in `~/ident-backup/<address>`: no backup holds it.
 - Do not change the list in the dashboard: one with a piece missing is refused, and everybody with it.
-- An entry wins over an application added on the page with the same `client_id`, and **removes that one for good**.
+- An entry wins over an application added on the page with the same `client_id`, and **removes that one for good**. The plan of a deploy names every entry that is new in the file, so look on the page before you go on.
 
 | Field of a client | Meaning |
 |---|---|
@@ -20,7 +20,8 @@ An administrator opens `Applications`, chooses the application, and gives its ad
 | `id_token_signed_response_alg` | needed: `RS256`, `ES256` or [`ML-DSA-65`](#post-quantum-signatures) |
 | `token_endpoint_auth_method` | needed: `client_secret_basic`, `client_secret_post` if it cannot do that, or `none` without a secret |
 | `client_secret_sha256` | the digest of the secret, never the secret |
-| `groups` | who can enter: a list of groups, or `"everybody"`. **Without it nobody can, administrators included** |
+| `groups` | who can enter: a list of groups. **Without it nobody can, administrators included** |
+| `passkey_only` | `true`: only a sign-in with a [passkey](#passkey-only) opens it |
 | `role_claim` | `{"name": "role", "roles": [{"group": "family", "value": "editor"}]}` tells it the value of the person's first group there |
 | `pkce_optional` | `true` if it sends no PKCE challenge. Needs a secret |
 | `preauthorized` | `true`: people are not asked whether it may know their name, address and groups. Needs a secret |
@@ -30,12 +31,7 @@ An administrator opens `Applications`, chooses the application, and gives its ad
 | `device_grant` | `true`: [sign-in with a code](#televisions-and-command-lines) |
 | `resources` | the services that it gets tokens for |
 
-Make a secret, give it to the application, and put its digest in the file:
-
-```sh
-secret=$(openssl rand -hex 32); echo "$secret"
-printf %s "$secret" | openssl dgst -sha256 -binary | openssl base64 -A | tr '+/' '-_' | tr -d =
-```
+`./ident secret` makes a secret, for the application, and its digest, for the file. It needs no account. [DEPLOY.md](DEPLOY.md#get-the-command) says where `./ident` comes from.
 
 A command-line program for people, a program without a person, and the service that both call:
 
@@ -72,7 +68,19 @@ A command-line program for people, a program without a person, and the service t
 
 ## Groups
 
+Nothing is open to everybody: an application lets in, and a service is shown to, only the groups that it names, and without one nobody, administrators included. To let everybody in, make a group and put everybody in it.
+
 Name groups by kind of person, such as `family` and `guests`, not one for each application. A token names every group of a person, up to 96, and some applications keep it in a cookie, which holds 4 KB.
+
+A group is there once it is made, or once a service or an application names it; nobody can be put in another. Renaming one renames it for the people, services, messages and applications too, except one that your `apps.json` names: change that there. None can be given a name that somebody holds already. An application that keeps its own list of groups has to be told the new name.
+
+## Passkey only
+
+With `"passkey_only": true`, nobody gets into the application by password and code. Who is signed in that way is asked for the passkey, and then goes on. The same holds for a [sign-in with a code](#televisions-and-command-lines). Who has no passkey cannot enter, so let people add one first.
+
+When you set it, a sign-in that the application keeps with `refresh` ends at its next refresh if it began with a password. An access token that it already has is good until it expires, and a session that it keeps by itself goes on.
+
+Before you go back to version 0.1.1, take `passkey_only` out of the file and deploy it: 0.1.1 refuses the whole file, and its command then changes nothing. Turn it off for the applications of the page too: 0.1.1 lets nobody into one that has it.
 
 ## Sign-out
 
@@ -90,19 +98,19 @@ A person ends the access of a device, or of an application with `preauthorized`,
 
 ## How long a session lasts
 
-A session lasts 30 days, or 7 days unused. NIST SP 800-63B-4 section 2.2.3 advises at most 24 hours. To change it, set variables of the Worker `ident` in the dashboard, in seconds. Updates keep them; [backups do not](RECOVERY.md#the-backup). **While one has a value that is refused, every request is answered 503.**
+A session lasts 30 days, or 7 days unused. NIST SP 800-63B-4 section 2.2.3 advises at most 24 hours. To change it, deploy with a flag, in seconds, such as `./ident cloudflare deploy --passkey-idle-secs 86400`. Later updates keep it, `none` takes it back to the default, and [a restore takes it again](RECOVERY.md#restore). A value out of range is refused before anything changes.
 
-| Variable | For | Seconds |
+| Flag | For | Seconds |
 |---|---|---|
-| `IDENT_PASSKEY_ABSOLUTE_SECS`, `IDENT_PASSKEY_IDLE_SECS` | a passkey: in all, unused | 7200 to 31536000 |
-| `IDENT_PAIR_ABSOLUTE_SECS`, `IDENT_PAIR_IDLE_SECS` | a password with its code | the same |
-| `IDENT_REFRESH_SECS` | an application with `refresh` | 1 to 31536000 |
+| `--passkey-absolute-secs`, `--passkey-idle-secs` | a passkey: in all, unused | 7200 to 31536000 |
+| `--pair-absolute-secs`, `--pair-idle-secs` | a password with its code | the same |
+| `--refresh-secs` | an application with `refresh` | 1 to 31536000 |
 
 ## Televisions and command lines
 
 The device shows a code, and the person types it at `/device` on a phone or a computer (RFC 8628). No answer has `verification_uri_complete`, so the program shows the address and the code.
 
-- **Name groups for it, never `everybody`**: whoever talks a person into typing a code gets in as that person.
+- **Name a small group for it**: whoever talks a person into typing a code gets in as that person.
 - `notes-cli` asks for the scope `openid profile groups offline_access notes` and names its `resource` at the start.
 - After its access ends, a service that checks tokens by itself takes the last one for up to ten minutes, unless you set `IDENT_ACCESS_TOKEN_SECS`.
 
@@ -123,7 +131,7 @@ A script signs in with a key of its own and gets a token for one service, good f
 openssl pkey -in nightly-notes.pem -pubout -outform DER | tail -c 32 | openssl base64 -A | tr '+/' '-_' | tr -d =
 ```
 
-Put what the second command prints at `x` in its entry under `machines`, and run `just deploy --clients apps.json`. Every change to the file needs that command: a plain `just deploy` keeps the old list. **Never give a program an id that something else had, nor its id to an application later**: what the old one was given can count again.
+Put what the second command prints at `x` in its entry under `machines`, and run `./ident cloudflare deploy --clients apps.json`. Every change to the file needs that command: a deploy without it keeps the old list. **Never give a program an id that something else had, nor its id to an application later**: what the old one was given can count again.
 
 ```sh
 id=nightly-notes kid=2026-12 key=nightly-notes.pem

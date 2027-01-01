@@ -2,7 +2,9 @@ use http::header::{CACHE_CONTROL, COOKIE, LOCATION};
 use http::{HeaderValue, Method, Request, Response, StatusCode};
 use ident_accounts::{BrowserToken, Core, Visit};
 use ident_base::{BrowserBinding, Secret, UnixTime};
-use ident_oidc_provider::{AuthnClaim, Browser, Form, MAX_TARGET, Outcome, Provider, Route, Step};
+use ident_oidc_provider::{
+    AuthnClaim, Browser, Form, MAX_TARGET, NeedLogin, Outcome, Provider, Route, Step,
+};
 
 use crate::client::Clients;
 use crate::consents::{address, closed};
@@ -10,7 +12,7 @@ use crate::jar::{Carry, carry};
 use crate::start::{known, minted};
 use crate::token::subject;
 use crate::visit::{Given, Seen, give};
-use crate::{Deployment, Shell, again, cookie, rpc, sessions};
+use crate::{Cause, Deployment, Shell, again, cookie, rpc, sessions};
 
 pub(crate) fn bare(status: StatusCode, no_store: bool) -> Response<Vec<u8>> {
     let mut response = Response::new(Vec::new());
@@ -27,8 +29,15 @@ pub(crate) fn unsupported() -> Response<Vec<u8>> {
     bare(StatusCode::NOT_IMPLEMENTED, true)
 }
 
+#[track_caller]
 pub(crate) fn unavailable() -> Response<Vec<u8>> {
-    bare(StatusCode::SERVICE_UNAVAILABLE, true)
+    let mut response = bare(StatusCode::SERVICE_UNAVAILABLE, true);
+    response.extensions_mut().insert(Cause::here());
+    response
+}
+
+pub(crate) fn login(need: &NeedLogin) -> String {
+    format!("/login#ticket={}", need.ticket().as_str())
 }
 
 fn sent(to: String) -> Response<Vec<u8>> {
@@ -171,13 +180,13 @@ async fn answer<S: Shell>(
 ) -> Response<Vec<u8>> {
     loop {
         step = match step {
-            Step::Load(load) => match rpc::provider_load(shell, load.keys(), now).await {
+            Step::Load(load) => match rpc::entry_load(shell, load.keys(), now).await {
                 Ok(rows) => load.resume(rows, &mut e),
-                Err(_) => return unavailable(),
+                Err(failed) => return rpc::lost_to(&failed),
             },
             Step::Commit(commit) => match rpc::provider_apply(shell, commit.effect(), now).await {
                 Ok(result) => commit.resume(result),
-                Err(_) => return unavailable(),
+                Err(failed) => return rpc::lost_to(&failed),
             },
             Step::Subject(wait) => match subject(shell, core, wait, now, &mut e).await {
                 Some(next) => next,
@@ -185,7 +194,7 @@ async fn answer<S: Shell>(
             },
             Step::Done(Outcome::Respond(response)) => return response,
             Step::Done(Outcome::NeedLogin(need)) => {
-                return sent(format!("/login#ticket={}", need.ticket().as_str()));
+                return sent(login(&need));
             }
             Step::Done(Outcome::NeedConsent(need)) => {
                 return sent(address(shell, clients, &need).await);

@@ -11,14 +11,18 @@ use ident_webauthn_rp::CreationOptions;
 use crate::ENROL_SECS;
 use crate::account::passkeys_of;
 use crate::bounds::SessionBounds;
+use crate::config::Core;
 use crate::error::Refusal;
 use crate::names::{AccountId, Email, FullName, Username};
-use crate::session::{Method, Read, entries_of, identity_of, live, read, session_of};
-use crate::store::{CodesRow, EnrolmentRow, Identity, Key, PasskeyEntry, Record, Row};
-use crate::token::EnrolToken;
+use crate::session::{
+    Method, Read, done, entries_of, finished, identity_of, live, read, session_of,
+};
+use crate::step::{Load, Step};
+use crate::store::{CodesRow, Domain, EnrolmentRow, Identity, Key, PasskeyEntry, Record, Row};
+use crate::token::{BrowserToken, EnrolToken};
 use door::{lapsed, link_of, standings};
 
-pub(crate) use door::opening;
+pub(crate) use door::{admin_link_of, invitation_end, opening};
 pub(crate) use grant::{Grant, granted, issuing};
 
 pub(crate) type Completed = Result<Enrolled, Refusal>;
@@ -94,6 +98,50 @@ impl Before {
 
     pub const fn pair(&self) -> bool {
         self.pair
+    }
+}
+
+/// What an open enrolment is for.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Enrolling {
+    cause: Cause,
+    recovers: bool,
+    username: Username,
+}
+
+impl Enrolling {
+    pub const fn cause(&self) -> Cause {
+        self.cause
+    }
+
+    pub const fn recovers(&self) -> bool {
+        self.recovers
+    }
+
+    pub const fn username(&self) -> &Username {
+        &self.username
+    }
+}
+
+impl Core {
+    /// Whoever holds both tokens may ask. It changes nothing, and a finish looks again.
+    pub fn enrolling(
+        &self,
+        enrol: &EnrolToken,
+        browser: &BrowserToken,
+        now: UnixTime,
+    ) -> Step<Result<Enrolling, Refusal>> {
+        let seen = Seen::of(enrol, self.config().sessions());
+        let (domain, binding) = (Domain::Account(enrol.account().clone()), browser.binding());
+        let keys = seen.entry();
+        let busy = || finished(Err(Refusal::Busy));
+        Step::Load(Load::new(domain, keys, now, busy, move |rows, _| {
+            done(open(rows, &seen, &binding, now).map(|open| Enrolling {
+                cause: open.enrolment.1.cause,
+                recovers: open.recovers(now),
+                username: open.identity.1.username.clone(),
+            }))
+        }))
     }
 }
 

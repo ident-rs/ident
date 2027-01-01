@@ -13,16 +13,18 @@
 <button id="found" type="submit">Create my account</button>
 </form>
 {{enrolment}}
+{{key}}
+{{codes}}
 <template id="say-inside"><p>Passkeys may not work inside another app. Open the setup link in your usual browser.</p></template>
 <template id="say-password-only"><p>This browser cannot make passkeys. Open the setup link in another browser, or use a password in the next step.</p></template>
 <template id="say-unsupported"><p>This browser cannot make passkeys. Open the setup link in another browser.</p></template>
-<template id="say-cookieless"><p>This page needs cookies, and this browser did not keep them. Allow cookies here, or use another browser. Then open the whole setup link again. If you created your account already, the link is used up: ask the person who runs this service for a new one.</p></template>
+<template id="say-cookieless"><p>This page needs cookies, and this browser did not keep them. Allow cookies here, or use another browser. Then open the whole setup link again. If you created your account already, the link is used up, and you need a new one: run <code>ident cloudflare deploy --new-link</code>, or ask the person who gave you the link.</p></template>
 <template id="say-unlinked"><p>Open the whole setup link again, or <a href="/login">sign in</a>.</p></template>
 <template id="say-sending">Creating your account.</template>
 <template id="say-malformed"><p>The service did not take these names. Check each field.</p></template>
-<template id="say-gone"><p>This setup link was used or is not right. Sign in, or ask the person who runs this service for a new one.</p></template>
+<template id="say-gone"><p>This setup link was used or is not right. Sign in. If you never finished, get a new one: run <code>ident cloudflare deploy --new-link</code>, or ask the person who gave you the link.</p></template>
 <template id="say-cancelled"><p>No passkey was made. Check that this device has a screen lock and try again, or choose your phone when asked.</p></template>
-<template id="say-ended"><p>This took too long, or was finished elsewhere. Sign in, or ask the person who runs this service for a new link.</p></template>
-<template id="say-unkept"><p>This took too long, or was finished elsewhere. Delete the new passkey on your device, then sign in, or ask the person who runs this service for a new link.</p></template>
-<template id="say-unseen"><p>Try to sign in, then make new recovery codes under Your account. If you cannot, ask the person who runs this service for a new link.</p></template>
-<template id="say-replaced"><p>Another account was opened in this browser meanwhile, so nothing was set here. Ask the person who runs this service for a new link.</p></template>
+<template id="say-ended"><p>This took too long, or was finished elsewhere. If you finished, sign in. If not, get a new setup link: run <code>ident cloudflare deploy --new-link</code>, or ask the person who gave you the link.</p></template>
+<template id="say-unkept"><p>This took too long, or was finished elsewhere. Delete the new passkey on your device. If you finished elsewhere, sign in. If not, get a new setup link: run <code>ident cloudflare deploy --new-link</code>, or ask the person who gave you the link.</p></template>
+<template id="say-unseen"><p>Try to sign in, then make new recovery codes under Your account. If you cannot sign in, get a new setup link: run <code>ident cloudflare deploy --new-link</code>, or ask the person who gave you the link.</p></template>
+<template id="say-replaced"><p>Another account was opened in this browser meanwhile, so nothing was set here. Get a new setup link: run <code>ident cloudflare deploy --new-link</code>, or ask the person who gave you the link.</p></template>

@@ -137,7 +137,7 @@ impl<'a> Reader<'a> {
 
     fn map(&mut self, n: usize, depth: usize) -> Result<Vec<(Value<'a>, Value<'a>)>, Error> {
         let sorted = self.order == Order::Canonical || depth > 1;
-        let mut entries: Vec<(Value<'a>, Value<'a>)> = Vec::with_capacity(n);
+        let mut entries: Vec<(Value<'a>, Value<'a>)> = Vec::new();
         let mut last: &[u8] = &[];
         for _ in 0..n {
             let before = self.rest;

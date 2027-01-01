@@ -1,10 +1,9 @@
-import { member } from './api.ts';
-import type { Refusal } from './api.ts';
+import { member } from './answer.ts';
 import { completed, isAddress } from './form.ts';
+import { placed } from './look.ts';
 import { isLine } from './names.ts';
 import { count, flag, id, list, text } from './own.ts';
 import { isGroup } from './people.ts';
-import type { Me } from './people.ts';
 
 export type Application = {
     client_id: string;
@@ -22,12 +21,13 @@ export type Application = {
     backchannel_logout_session_required: boolean;
     role_claim?: { name: string; roles: Role[] };
     device_grant: boolean;
+    passkey_only: boolean;
     service?: string;
 };
 export type Role = { group: string; value: string };
 
 /** `application` is null when the host cannot read how it is stored; `fault` says why nobody can sign in to it. */
-export type Row = { id: string; declared: boolean; enters: 'groups' | 'nobody' | 'everybody' | null; application: Application | null; fault: string };
+export type Row = { id: string; declared: boolean; enters: 'groups' | 'nobody' | null; application: Application | null; fault: string };
 
 export type Ready = { application: Application; values: string[]; kept: boolean; claim: string; steps: string; tried: boolean };
 
@@ -46,6 +46,7 @@ export type Draft = {
     preauthorized: boolean;
     refresh: boolean;
     device_grant: boolean;
+    passkey_only: boolean;
     groups: string[];
     logout: string;
     logout_session: boolean;
@@ -56,104 +57,19 @@ export type Draft = {
 
 export type Untold = { client_id: string; account: string; at: number; why: 'refused' | 'unreached' };
 
-export type Known = { id: string; name: string; groups: string[]; in: boolean };
-
-/** It is in the page's memory alone. */
-export type Made = { name: string; client_id: string; secret: string; ready: Ready | null; address: string; again: boolean; closed: boolean };
+/** It is in the page's memory alone. The secret goes once it is entered, and the rest stays as long as the application is open. */
+export type Made = { client_id: string; secret: string; ready: Ready | null; address: string; again: boolean };
 
 export type Place = { at: 'list' | 'new' | 'application'; id: string };
 
-export type State =
-    | 'loading'
-    | 'ready'
-    | 'unread'
-    | 'unreadable'
-    | 'signed-out'
-    | 'over'
-    | 'forbidden'
-    | 'prove'
-    | 'waiting'
-    | 'checking'
-    | 'cancelled'
-    | 'rejected'
-    | 'unmatched'
-    | 'unproven'
-    | 'check'
-    | 'refused'
-    | 'working'
-    | 'sure'
-    | 'leave'
-    | 'added'
-    | 'saved'
-    | 'renewed'
-    | 'unchanged'
-    | 'removed'
-    | 'gone'
-    | 'orphaned'
-    | 'changed'
-    | 'changed-unread'
-    | 'unmade'
-    | 'stale'
-    | 'full'
-    | 'too-large'
-    | 'malformed'
-    | 'busy'
-    | 'limited'
-    | 'unsure'
-    | 'unsure-new'
-    | 'unseen'
-    | 'copied'
-    | 'uncopied'
-    | 'unreachable'
-    | 'failed';
-
-export type Fields = Readonly<Record<string, string>>;
-
-/**
- * `theirs` is what somebody else has made of the application in sight, while what is typed differs.
- * `people` and `untold` are null while they are not known, and `counted` is whether `people` is everybody.
- */
-export type Shown = {
-    me: Me | null;
-    listed: boolean;
-    rows: readonly Row[];
-    issuer: string;
-    algorithms: readonly string[];
-    devices: boolean;
-    place: Place;
-    draft: Draft;
-    typed: boolean;
-    theirs: Draft | null;
-    known: readonly Ready[] | 'reading' | 'unread';
-    made: Made | null;
-    sure: 'renew' | 'remove' | null;
-    leaving: boolean;
-    proving: boolean;
-    people: readonly Known[] | null;
-    counted: boolean;
-    untold: readonly Untold[] | null;
-    fields: Fields;
-};
-
-export const viewOf = (state: State, { listed, proving }: Pick<Shown, 'listed' | 'proving'>): 'none' | 'again' | 'proof' | 'applications' => {
-    if (state === 'signed-out' || state === 'forbidden') return 'none';
-    if (proving) return 'proof';
-    if (listed) return 'applications';
-    return state === 'loading' ? 'none' : 'again';
-};
-
-export const GOING: readonly State[] = ['loading', 'working', 'waiting', 'checking'];
-export const CALM: readonly State[] = [...GOING, 'added', 'saved', 'renewed', 'unchanged', 'removed', 'copied'];
-export const KEPT: Partial<Record<Refusal['reason'], State>> = { 'step-up': 'unproven', full: 'full', 'too-large': 'too-large', malformed: 'malformed', busy: 'busy', limited: 'limited' };
-
 export const LIST: Place = { at: 'list', id: '' };
 export const NEW: Place = { at: 'new', id: '' };
-export const EMPTY: Draft = { ready: null, address: '', name: '', client_id: '', redirects: '', after: '', secret: true, method: 'client_secret_basic', alg: 'RS256', pkce_optional: false, preauthorized: false, refresh: false, device_grant: false, groups: [], logout: '', logout_session: false, claim: '', roles: [], rest: {} };
+export const EMPTY: Draft = { ready: null, address: '', name: '', client_id: '', redirects: '', after: '', secret: true, method: 'client_secret_basic', alg: 'RS256', pkce_optional: false, preauthorized: false, refresh: false, device_grant: false, passkey_only: false, groups: [], logout: '', logout_session: false, claim: '', roles: [], rest: {} };
 
 /** Null for a fragment that names none, as the link that skips to the content has. */
 export const placeOf = (of: string): Place | null => {
-    const { hash } = new URL(of);
-    if (hash === '' || hash === '#applications') return LIST;
+    const hash = placed(new URL(of).hash);
+    if (['', '#', '#applications'].includes(hash)) return LIST;
     if (hash === '#new') return NEW;
     const named = /^#application=([A-Za-z0-9_-]{43})$/.exec(hash)?.[1];
     return named === undefined ? null : { at: 'application', id: named };
@@ -161,8 +77,6 @@ export const placeOf = (of: string): Place | null => {
 export const hashOf = ({ at, id: of }: Place): string => (at === 'application' ? `#application=${of}` : at === 'new' ? '#new' : '#applications');
 
 export const nameOf = ({ client_name, client_id }: Application): string => client_name ?? client_id;
-export const enteredBy = (groups: readonly string[], rows: readonly Row[]): string[] =>
-    rows.flatMap(({ enters, application, fault }) => (application !== null && fault === '' && (enters === 'everybody' || application.groups?.some((group) => groups.includes(group))) ? [nameOf(application)] : []));
 export const linesOf = (typed: string): string[] => typed.split('\n').map((line) => line.trim()).filter(Boolean);
 export const baseOf = (typed: string): string => completed(typed).trim().replace(/\/+$/, '');
 export const put = (words: string, address: string, issuer: string): string => words.replaceAll('{address}', () => address).replaceAll('{issuer}', () => issuer);
@@ -190,6 +104,8 @@ export const entryOf = (draft: Draft): Application => {
         backchannel_logout_session_required: logout !== '' && draft.logout_session,
         ...(roles.length > 0 && { role_claim: { name: claim, roles } }),
         device_grant: draft.device_grant,
+        // the host refuses a change that leaves it out of one that has it
+        passkey_only: draft.passkey_only,
         ...draft.rest,
     };
 };
@@ -207,6 +123,7 @@ export const draftOf = (one: Application): Draft => ({
     preauthorized: one.preauthorized,
     refresh: one.refresh,
     device_grant: one.device_grant,
+    passkey_only: one.passkey_only,
     groups: [...(one.groups ?? [])],
     logout: one.backchannel_logout_uri ?? '',
     logout_session: one.backchannel_logout_session_required,
@@ -271,9 +188,6 @@ export const partOf = (draft: Draft, field: string): unknown => {
     return field === 'group' ? draft.groups : draft[field.replace('-', '_') as keyof Draft];
 };
 
-export const groupsOf = ({ rows, people }: Pick<Shown, 'rows' | 'people'>): string[] => [...new Set([...rows.flatMap(({ application }) => application?.groups ?? []), ...(people ?? []).flatMap(({ groups }) => groups)])].sort();
-export const affected = (people: readonly Known[], groups: readonly string[]): number => people.filter((one) => one.in && one.groups.some((group) => groups.includes(group))).length;
-
 export type Word = { text: string; code: boolean };
 export const stepsOf = (steps: string, address: string, issuer: string): Word[][] =>
     steps.split(/(?<=\.) (?=[A-Z])/).map((sentence) => {
@@ -324,6 +238,7 @@ const applicationIn = (one: unknown): Application => {
             return { name: text(claim, 'name'), roles: list(claim, 'roles', (role) => ({ group: text(role, 'group'), value: text(role, 'value') })) };
         }),
         device_grant: flags('device_grant'),
+        passkey_only: flags('passkey_only'),
         ...maybe(one, 'service', text),
     };
 };
@@ -336,13 +251,16 @@ const orNull = <T>(read: () => T): T | null => {
 };
 const entersIn = (one: unknown): Row['enters'] => {
     const enters = member(one, 'enters');
-    if (enters !== undefined && enters !== 'groups' && enters !== 'nobody' && enters !== 'everybody') throw new TypeError('enters');
+    if (enters !== undefined && enters !== 'groups' && enters !== 'nobody') throw new TypeError('enters');
     return enters ?? null;
 };
 
-export const listOf = (json: unknown): Pick<Shown, 'rows' | 'algorithms' | 'devices' | 'issuer'> & { version: number | null } | null =>
+/** `since` is how far the history of the deployment had come, and `signs_from` when the first key signs, if none does and that is known. */
+export type Listed = { version: number | null; since: number | null; rows: Row[]; algorithms: string[]; signs_from: number | null; devices: boolean; issuer: string };
+export const listOf = (json: unknown): Listed | null =>
     orNull(() => ({
         version: member(json, 'version') === undefined ? null : count(json, 'version'),
+        since: member(json, 'since') === undefined ? null : count(json, 'since'),
         rows: list(json, 'applications', (one) => ({
             id: id(one),
             declared: flag(one, 'declared'),
@@ -351,6 +269,7 @@ export const listOf = (json: unknown): Pick<Shown, 'rows' | 'algorithms' | 'devi
             fault: member(one, 'fault') === undefined ? '' : text(member(one, 'fault'), 'detail'),
         })),
         algorithms: texts(json, 'algorithms'),
+        signs_from: member(json, 'signs_from') === undefined ? null : count(json, 'signs_from'),
         devices: flag(json, 'device_grant'),
         issuer: text(json, 'issuer'),
     }));

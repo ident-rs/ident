@@ -397,6 +397,7 @@ impl<'a> Reader<'a> {
             backchannel,
             role_claim,
             incarnation,
+            amr: None,
         })
     }
 

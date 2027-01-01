@@ -222,6 +222,10 @@ pub(crate) fn peppered(versions: &[u32]) -> Any<Secrets> {
 }
 
 impl World {
+    pub(crate) fn newcomer(&mut self) -> AccountId {
+        AccountId::generate(&mut self.e)
+    }
+
     pub(crate) fn new() -> Any<Self> {
         Self::over(peppered(&[1])?)
     }

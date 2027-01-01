@@ -84,7 +84,7 @@ What the compiler can refuse is a type. The rest is a test, or a sentence in [th
 
 ## 6. Choices that no standard settles
 
-- **No permanent lock.** Failures lengthen the wait up to a cap of at least one hour, and only a completed login resets it. This departs from NIST SP 800-63B-4 3.2.2, which disables an authenticator after 100 consecutive failures, because a lock would let a stranger shut an owner out. A guesser gets [about 8,800 tries a year](../../crates/ident-factor/src/throttle.rs), and a sustained wait is signalled so that the host can alert.
+- **No permanent lock.** Failures lengthen the wait up to a cap of at least one hour, and only a completed login or recovery resets it. This departs from NIST SP 800-63B-4 3.2.2, which disables an authenticator after 100 consecutive failures, because a lock would let a stranger shut an owner out. A guesser gets [about 8,800 tries a year](../../crates/ident-factor/src/throttle.rs), and a sustained wait is signalled so that the host can alert.
 - **A session lasts 30 days by default.** This departs from NIST SP 800-63B-4 2.2.3; [APPLICATIONS.md](../../homelab/APPLICATIONS.md#how-long-a-session-lasts) says how an owner shortens it.
 - **HOTP is only the primitive under TOTP.** No counter is stored, so there is no look-ahead and no resynchronisation. Attempts, the last time step and each recovery code are rows of their own, so a match never rewrites the row that holds the key.
 - **X25519 is not supported** in keys and tokens (ECDH-ES over OKP keys); one that uses it is `UnsupportedAlg`.

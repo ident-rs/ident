@@ -2,4 +2,3 @@ target/
 *.cdx.json
 node_modules/
 __pycache__/
-.wrangler/

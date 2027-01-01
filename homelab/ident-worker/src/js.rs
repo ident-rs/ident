@@ -490,6 +490,14 @@ pub(crate) fn promise(work: impl Future<Output = Result<Response>> + 'static) ->
     })
 }
 
+/// What fails is for the entry module to answer.
+pub(crate) fn rejecting(work: impl Future<Output = Result<Response>> + 'static) -> Promise {
+    future_to_promise(async move {
+        let response = work.await.map_err(|e| js_sys::Error::new(&e.message))?;
+        Ok(response.into())
+    })
+}
+
 #[wasm_bindgen(start)]
 fn start() {
     std::panic::set_hook(Box::new(|info| ext::panicked(&info.to_string())));

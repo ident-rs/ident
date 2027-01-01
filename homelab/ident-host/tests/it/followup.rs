@@ -8,11 +8,13 @@ use common::passkey::{Authenticator, run};
 use common::{Check, Mem, Rig, Script, T0, bare, block_on, deployed, ok};
 use http::Response;
 use http::header::SET_COOKIE;
-use ident_accounts::{AccountId, ENROL_COOKIE, Followup, MailTemplate, NOTICE_PER_DAY};
-use ident_base::{PURGE_FRAME, b64url_decode, b64url_encode};
+use ident_accounts::{
+    AccountId, EMAIL_LINK_SECS, ENROL_COOKIE, Followup, MailTemplate, NOTICE_PER_DAY,
+};
+use ident_base::{PURGE_FRAME, UnixTime, b64url_decode, b64url_encode};
 use ident_host::{
     Answer, Counter, FOLLOWUP_MAX_AGE_SECS, Notices, Object, OutboxError, QueuedFollowup, Route,
-    RpcError, queue_followups, run_followup,
+    RpcError, followup_wait, queue_followups, run_followup,
 };
 use ident_testkit::seeded;
 
@@ -99,9 +101,9 @@ fn every_followup_runs_before_the_answer() -> Check {
     assert_eq!(lost(&rig.mem), []);
     let kinds: Vec<_> = rig.mem.calls().iter().map(|(_, kind)| *kind).collect();
     assert_eq!(kinds.last(), Some(&"apply"));
-    let calls = kinds.len();
+    let calls = kinds.len() - 2;
     let sent: Vec<usize> = rig.mem.post.sent.borrow().iter().map(|s| s.1).collect();
-    assert_eq!(sent, [calls], "once, after every step");
+    assert_eq!(sent, [calls], "once, before the log has the outcome");
 
     let closed: [fn(&Mem); 2] = [|_| (), |mem| mem.post.hold(&[1])];
     for (close, tried) in closed.into_iter().zip([0, 1]) {
@@ -280,7 +282,7 @@ fn a_sealed_followup_names_its_version_and_time() -> Check {
     let mail = 1 + 1 + 16 + 1 + "ada".len() + 1 + "ada@example.org".len();
     assert_eq!(sealed.len(), 12 + 12 + mail + 16);
     let mut nonce = [0; 12];
-    ident_base::Entropy::fill(&mut seeded(66), &mut nonce);
+    ident_base::Entropy::fill(&mut seeded(3_000_066), &mut nonce);
     assert_eq!(sealed.get(12..24), Some(&nonce[..]));
 
     for byte in [3, 11, 12, 24, sealed.len().saturating_sub(1)] {
@@ -334,6 +336,45 @@ fn an_expired_followup_runs_nothing() -> Check {
     assert_eq!(opened.err(), Some(OutboxError::Expired));
     dropped(mem, &sealed, Counter::FollowupExpired, "a second late")?;
     assert_eq!(Counter::FollowupExpired.name(), "followup-expired");
+    Ok(())
+}
+
+#[test]
+fn a_followup_that_fails_is_tried_again_for_most_of_a_day() -> Check {
+    let (_, _, sealed) = notice(&[1])?;
+    let mut waits = Vec::new();
+    let mut now = UnixTime::new(T0);
+    for attempts in 1.. {
+        let Some(wait) = followup_wait(&sealed, attempts, now) else {
+            break;
+        };
+        waits.push(wait);
+        now = now.saturating_add(u64::from(wait));
+    }
+    assert_eq!(waits.first(), Some(&30));
+    assert_eq!(waits.iter().max(), Some(&10_800));
+    assert!(waits.is_sorted());
+    let last = now.secs() - T0;
+    assert!(last > 20 * 3_600 && last < FOLLOWUP_MAX_AGE_SECS, "{last}");
+
+    let limit = T0 + FOLLOWUP_MAX_AGE_SECS;
+    let wait = |now| followup_wait(&sealed, 1, UnixTime::new(now));
+    assert_eq!((wait(limit - 30), wait(limit - 29)), (Some(30), None));
+    Ok(())
+}
+
+#[test]
+fn a_recovery_is_not_mailed_once_its_link_has_ended() -> Check {
+    let mem = Mem::new();
+    mem.post.open(&[2]);
+    let sealed = vector()?;
+    let end = 1_000_005 + EMAIL_LINK_SECS;
+    mem.now.set(end - 1);
+    assert_eq!(ran(&mem, &sealed)?, Ok(()));
+    assert_eq!(mem.post.mailed.borrow().len(), 1);
+    mem.now.set(end);
+    dropped(&mem, &sealed, Counter::LinkEnded, "at its end")?;
+    assert_eq!(Counter::LinkEnded.name(), "link-ended");
     Ok(())
 }
 

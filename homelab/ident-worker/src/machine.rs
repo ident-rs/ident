@@ -1,3 +1,4 @@
+use std::ffi::OsString;
 use std::io::{self, BufRead, IsTerminal, Read, Write};
 use std::net::ToSocketAddrs;
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
@@ -9,16 +10,10 @@ use std::{env, fs, thread};
 use ident_base::UnixTime;
 use sha2::{Digest as _, Sha256};
 
-use crate::deploy::operate::{self, Operation};
-use crate::deploy::{Asked, USAGE, deploy, released, restore};
+use crate::deploy::action::Action;
+use crate::deploy::released;
 
 pub(crate) struct Answer {
-    pub(crate) ok: bool,
-    pub(crate) out: String,
-    pub(crate) err: String,
-}
-
-pub(crate) struct Raw {
     pub(crate) ok: bool,
     pub(crate) out: Vec<u8>,
     pub(crate) err: String,
@@ -28,76 +23,70 @@ pub(crate) trait Machine {
     fn say(&mut self, text: &str);
     fn ask(&mut self, question: &str) -> Option<String>;
     fn read(&mut self, path: &str) -> io::Result<String>;
+    fn bytes(&mut self, path: &str) -> io::Result<Vec<u8>>;
     fn write(&mut self, path: &str, text: &str) -> io::Result<()>;
     fn attended(&mut self) -> bool;
     fn backups(&mut self) -> Option<String>;
     fn there(&mut self, path: &str) -> io::Result<bool>;
     fn names(&mut self, path: &str) -> io::Result<Vec<String>>;
-    fn create(&mut self, path: &str, files: &[(&str, &str)]) -> io::Result<()>;
+    /// A new folder with these files, for its owner alone.
+    fn create(&mut self, path: &str, files: &[(&str, &[u8])]) -> io::Result<()>;
+    fn temporary(&mut self) -> io::Result<String>;
     fn rename(&mut self, from: &str, to: &str) -> io::Result<()>;
     fn remove(&mut self, path: &str);
     fn reserve(&mut self, path: &str) -> io::Result<()>;
     fn digest(&mut self, path: &str) -> io::Result<(u64, String)>;
     fn publish(&mut self, from: &str, to: &str) -> io::Result<()>;
     fn discard(&mut self, path: &str);
-    fn age(&mut self, program: &str, args: &[&str], input: &str) -> io::Result<Answer>;
-    /// `None` where age ends with an error, whatever it gave out before.
-    fn unseal(&mut self, path: &str, line: &str) -> io::Result<Option<Vec<u8>>>;
     fn resolves(&mut self, host: &str) -> io::Result<bool>;
+    /// Cloudflare's token, when the environment has one.
+    fn token(&mut self) -> Option<String>;
     fn curl(&mut self, config: &str) -> io::Result<Answer>;
     fn build(&mut self) -> io::Result<bool>;
     /// What the file COMMIT beside this command holds: a release has one and a clone none.
     fn shipped(&mut self) -> io::Result<Option<String>>;
     fn commit(&mut self) -> Option<String>;
-    fn wrangler(&mut self, account: Option<&str>, args: &[&str], input: &str)
-    -> io::Result<Answer>;
-    fn object(&mut self, account: &str, args: &[&str], input: &[u8]) -> io::Result<Raw>;
     fn now(&mut self) -> UnixTime;
     fn wait(&mut self, secs: u64);
 }
 
-struct Own;
+pub(crate) struct Own;
 
-/// What the C library says of a name without an address.
-const NO_ADDRESS: [&str; 2] = [
+const TOKEN: &str = "CLOUDFLARE_API_TOKEN";
+
+/// A program that does not get the token.
+pub(crate) fn child(program: &str) -> Command {
+    let mut command = Command::new(program);
+    command.env_remove(TOKEN);
+    command
+}
+
+/// What the C library says of a name without an address, the last on macOS.
+const NO_ADDRESS: [&str; 3] = [
     "Name or service not known",
     "No address associated with hostname",
+    "nodename nor servname provided, or not known",
 ];
 
-fn piped(command: &mut Command, input: &[u8]) -> io::Result<Raw> {
+fn has_no_address(why: &str) -> bool {
+    NO_ADDRESS.iter().any(|said| why.ends_with(said))
+}
+
+fn told(command: &mut Command, input: &str) -> io::Result<Answer> {
     let mut child = command
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()?;
     if let Some(mut stdin) = child.stdin.take() {
-        let _ = stdin.write_all(input);
+        let _ = stdin.write_all(input.as_bytes());
     }
     let done = child.wait_with_output()?;
-    Ok(Raw {
+    Ok(Answer {
         ok: done.status.success(),
         out: done.stdout,
         err: String::from_utf8_lossy(&done.stderr).into_owned(),
     })
-}
-
-fn told(command: &mut Command, input: &str) -> io::Result<Answer> {
-    let Raw { ok, out, err } = piped(command, input.as_bytes())?;
-    let out = String::from_utf8_lossy(&out).into_owned();
-    Ok(Answer { ok, out, err })
-}
-
-fn wrangling(account: Option<&str>, args: &[&str]) -> Command {
-    let mut command = Command::new("wrangler");
-    // or Wrangler writes the bodies of its requests, secrets among them, to a log on disk
-    command
-        .env("WRANGLER_WRITE_LOGS", "false")
-        .env("WRANGLER_LOG_SANITIZE", "true");
-    if let Some(id) = account {
-        command.env("CLOUDFLARE_ACCOUNT_ID", id);
-    }
-    command.args(args);
-    command
 }
 
 #[expect(
@@ -106,11 +95,12 @@ fn wrangling(account: Option<&str>, args: &[&str]) -> Command {
 )]
 impl Machine for Own {
     fn say(&mut self, text: &str) {
-        let _ = writeln!(io::stdout(), "{text}");
+        let _ = writeln!(io::stdout(), "{}", as_started(text, &started()));
     }
 
     fn ask(&mut self, question: &str) -> Option<String> {
         let mut out = io::stdout();
+        let question = as_started(question, &started());
         let _ = write!(out, "{question} ").and_then(|()| out.flush());
         let mut line = String::new();
         let read = io::stdin().lock().read_line(&mut line).ok()?;
@@ -119,6 +109,10 @@ impl Machine for Own {
 
     fn read(&mut self, path: &str) -> io::Result<String> {
         fs::read_to_string(path)
+    }
+
+    fn bytes(&mut self, path: &str) -> io::Result<Vec<u8>> {
+        fs::read(path)
     }
 
     fn write(&mut self, path: &str, text: &str) -> io::Result<()> {
@@ -152,23 +146,30 @@ impl Machine for Own {
             .collect()
     }
 
-    fn create(&mut self, path: &str, files: &[(&str, &str)]) -> io::Result<()> {
+    fn create(&mut self, path: &str, files: &[(&str, &[u8])]) -> io::Result<()> {
         let mut folder = fs::DirBuilder::new();
         folder.mode(0o700);
         if let Some(above) = Path::new(path).parent() {
             folder.recursive(true).create(above)?;
         }
         folder.recursive(false).create(path)?;
-        for (name, text) in files {
+        for (name, bytes) in files {
             let mut file = fs::OpenOptions::new()
                 .write(true)
                 .create_new(true)
                 .mode(0o600)
                 .open(Path::new(path).join(name))?;
-            file.write_all(text.as_bytes())?;
+            file.write_all(bytes)?;
             file.sync_all()?;
         }
         fs::File::open(path)?.sync_all()
+    }
+
+    fn temporary(&mut self) -> io::Result<String> {
+        // not `env::temp_dir`, which on macOS needs a symbol more than .ci/macos lists
+        let folder = env::var_os("TMPDIR").filter(|folder| !folder.is_empty());
+        let folder = folder.map_or_else(|| Ok("/tmp".to_owned()), OsString::into_string);
+        folder.map_err(|_| io::Error::other("TMPDIR is not UTF-8"))
     }
 
     fn rename(&mut self, from: &str, to: &str) -> io::Result<()> {
@@ -219,34 +220,25 @@ impl Machine for Own {
         let _ = fs::remove_file(path);
     }
 
-    fn age(&mut self, program: &str, args: &[&str], input: &str) -> io::Result<Answer> {
-        told(Command::new(program).args(args), input)
-    }
-
-    fn unseal(&mut self, path: &str, line: &str) -> io::Result<Option<Vec<u8>>> {
-        let mut age = Command::new("age");
-        let answer = piped(
-            age.args(["-d", "-i", "-", path]),
-            format!("{line}\n").as_bytes(),
-        )?;
-        Ok(answer.ok.then_some(answer.out))
-    }
-
     fn resolves(&mut self, host: &str) -> io::Result<bool> {
         match (host, 443).to_socket_addrs() {
             Ok(mut found) => Ok(found.next().is_some()),
-            Err(e) if NO_ADDRESS.iter().any(|said| e.to_string().ends_with(said)) => Ok(false),
+            Err(e) if has_no_address(&e.to_string()) => Ok(false),
             Err(e) => Err(e),
         }
     }
 
+    fn token(&mut self) -> Option<String> {
+        env::var(TOKEN).ok().filter(|text| !text.is_empty())
+    }
+
     fn curl(&mut self, config: &str) -> io::Result<Answer> {
         // `-q`, or a configuration in the home folder could log what is sent
-        told(Command::new("curl").args(["-q", "--config", "-"]), config)
+        told(child("curl").args(["-q", "--config", "-"]), config)
     }
 
     fn build(&mut self) -> io::Result<bool> {
-        Ok(Command::new("just").arg("worker").status()?.success())
+        Ok(child("just").arg("worker").status()?.success())
     }
 
     fn shipped(&mut self) -> io::Result<Option<String>> {
@@ -259,26 +251,14 @@ impl Machine for Own {
 
     fn commit(&mut self) -> Option<String> {
         let git = |args: &[&str]| {
-            let answer = told(Command::new("git").args(args), "").ok()?;
-            answer.ok.then(|| answer.out.trim().to_owned())
+            let answer = told(child("git").args(args), "").ok()?;
+            let out = String::from_utf8_lossy(&answer.out);
+            answer.ok.then(|| out.trim().to_owned())
         };
         let commit = git(&["rev-parse", "HEAD"])?;
         let changed = git(&["status", "--porcelain", "--untracked-files=no"])?;
         let mark = if changed.is_empty() { "" } else { "-changed" };
         Some(format!("{commit}{mark}"))
-    }
-
-    fn wrangler(
-        &mut self,
-        account: Option<&str>,
-        args: &[&str],
-        input: &str,
-    ) -> io::Result<Answer> {
-        told(&mut wrangling(account, args), input)
-    }
-
-    fn object(&mut self, account: &str, args: &[&str], input: &[u8]) -> io::Result<Raw> {
-        piped(&mut wrangling(Some(account), args), input)
     }
 
     fn now(&mut self) -> UnixTime {
@@ -291,6 +271,43 @@ impl Machine for Own {
     }
 }
 
+/// How this command was started, as somebody can type it again.
+fn started() -> String {
+    // a recipe of `just` can say its own name, and Bazel starts a file deep in its folders
+    if let Some(named) = env::var("STARTED_AS").ok().filter(|name| !name.is_empty()) {
+        return named;
+    }
+    if env::var_os("BUILD_WORKSPACE_DIRECTORY").is_some() {
+        return "bazel run --run_in_cwd //homelab/ident-worker:ident --".to_owned();
+    }
+    let plain = |c: char| c.is_alphanumeric() || "/._-+".contains(c);
+    match env::args_os().next().map(OsString::into_string) {
+        Some(Ok(path)) if path.chars().all(plain) && !path.is_empty() => path,
+        Some(Ok(path)) if !path.is_empty() => format!("'{}'", path.replace('\'', r"'\''")),
+        _ => "ident".to_owned(),
+    }
+}
+
+/// Every text names the command as `ident cloudflare` or `ident secret`. One with a path before it is another file.
+fn as_started(text: &str, started: &str) -> String {
+    let mut out = String::new();
+    let mut rest = text;
+    while let Some(at) = rest.find("ident ") {
+        let (before, named) = rest.split_at(at);
+        let (name, after) = named.split_at("ident".len());
+        out.push_str(before);
+        let first = after.starts_with(" cloudflare") || after.starts_with(" secret");
+        out.push_str(if first && !out.ends_with('/') {
+            started
+        } else {
+            name
+        });
+        rest = after;
+    }
+    out.push_str(rest);
+    out
+}
+
 /// The folder that the release was unpacked in: the Workers are found under it as in `target`.
 fn unpacked() -> Result<String, String> {
     let own = env::current_exe().map_err(|e| format!("{e}. Nothing was changed."))?;
@@ -301,46 +318,34 @@ fn unpacked() -> Result<String, String> {
     })
 }
 
-pub fn command(args: impl IntoIterator<Item = String>) -> ExitCode {
-    let mut args = args.into_iter();
-    let target = released(&mut Own).and_then(|release| match release {
+fn target() -> Result<String, String> {
+    match released(&mut Own)? {
         Some(_) => unpacked(),
         None => Ok(env::var("CARGO_TARGET_DIR").unwrap_or_else(|_| "target".to_owned())),
-    });
-    let target = match target {
-        Ok(target) => target,
-        Err(stopped) => {
-            let _ = writeln!(io::stderr(), "ident: {stopped}");
-            return ExitCode::FAILURE;
-        }
-    };
-    let done = match args.next().as_deref() {
-        Some("deploy") => Asked::parse(args)
-            .map(|asked| deploy(&mut Own, &target, &asked))
-            .map_err(|wrong| format!("{wrong}\n{USAGE}")),
-        Some(name @ ("backup" | "link" | "replace-key" | "rotate")) => Operation::parse(name, args)
-            .map(|asked| operate::operate(&mut Own, &target, &asked))
-            .map_err(|wrong| format!("{wrong}\n{}", operate::USAGE)),
-        Some("restore") => restore::parse(args)
-            .map(|(asked, from)| restore::restore(&mut Own, &target, &asked, &from))
-            .map_err(|wrong| format!("{wrong}\n{}", restore::USAGE)),
-        _ => Err(format!(
-            "the commands are deploy, backup, restore, link, replace-key and rotate\n{USAGE}\n{}\n{}",
-            restore::USAGE,
-            operate::USAGE
-        )),
-    };
-    match done {
-        Ok(Ok(())) => ExitCode::SUCCESS,
-        Ok(Err(stopped)) => {
-            let _ = writeln!(io::stderr(), "\nident: {stopped}");
-            ExitCode::FAILURE
-        }
-        Err(wrong) => {
-            let _ = writeln!(io::stderr(), "ident: {wrong}");
-            ExitCode::from(2)
-        }
     }
+}
+
+pub fn command(args: impl IntoIterator<Item = String>) -> ExitCode {
+    let action = match Action::parse(args.into_iter()) {
+        Ok(action) => action,
+        Err(wrong) => {
+            let wrong = as_started(&wrong, &started());
+            let _ = writeln!(io::stderr(), "ident: {wrong}");
+            return ExitCode::from(2);
+        }
+    };
+    let target = if action.sends() {
+        target()
+    } else {
+        Ok(String::new())
+    };
+    let done = target.and_then(|target| action.run(&mut Own, &target));
+    if let Err(stopped) = done {
+        let stopped = as_started(&stopped, &started());
+        let _ = writeln!(io::stderr(), "\nident: {stopped}");
+        return ExitCode::FAILURE;
+    }
+    ExitCode::SUCCESS
 }
 
 #[cfg(test)]
@@ -348,7 +353,37 @@ mod tests {
     use std::os::unix::fs::PermissionsExt as _;
     use std::{env, fs, io, process};
 
-    use super::{Machine as _, Own};
+    use super::{Machine as _, Own, as_started, has_no_address};
+
+    #[test]
+    fn the_words_for_a_name_without_an_address_are_known_those_of_macos_too() {
+        for (said, none) in [
+            ("Name or service not known", true),
+            ("nodename nor servname provided, or not known", true),
+            ("Temporary failure in name resolution", false),
+        ] {
+            let why = format!("failed to lookup address information: {said}");
+            assert_eq!(has_no_address(&why), none, "{said}");
+        }
+    }
+
+    #[test]
+    fn a_text_names_the_command_as_it_was_started_and_another_release_by_its_own_path() {
+        let text = "Run `ident cloudflare deploy`.\nident secret\n./ident cloudflare deploy; ident is a server";
+        for (started, want) in [
+            ("ident", text),
+            (
+                "just ident",
+                "Run `just ident cloudflare deploy`.\njust ident secret\n./ident cloudflare deploy; ident is a server",
+            ),
+            (
+                "./ident",
+                "Run `./ident cloudflare deploy`.\n./ident secret\n./ident cloudflare deploy; ident is a server",
+            ),
+        ] {
+            assert_eq!(as_started(text, started), want);
+        }
+    }
 
     #[test]
     #[expect(clippy::disallowed_methods, reason = "the test looks at the files")]
@@ -357,13 +392,13 @@ mod tests {
         let at = |name: &str| format!("{}/{name}", folder.display());
         let [keys, other, copy] = ["id.example.org", "other", "copy"].map(at);
         let file = format!("{keys}/keys-1.age");
-        Own.create(&keys, &[("keys-1.age", "first")])?;
-        Own.create(&other, &[("keys-1.age", "second")])?;
+        Own.create(&keys, &[("keys-1.age", b"first")])?;
+        Own.create(&other, &[("keys-1.age", b"second")])?;
         Own.reserve(&copy)?;
         let mode = |path: &str| fs::metadata(path).map(|held| held.permissions().mode() & 0o777);
         let modes = [mode(&keys)?, mode(&file)?, mode(&copy)?];
         let again = [
-            Own.create(&keys, &[("keys-1.age", "second")]),
+            Own.create(&keys, &[("keys-1.age", b"second")]),
             Own.rename(&other, &keys),
             Own.reserve(&file),
             Own.publish(&copy, &file),

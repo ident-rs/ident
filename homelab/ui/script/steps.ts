@@ -3,11 +3,13 @@ import type { Answer } from './api.ts';
 import { created, enrol, labelOf } from './ceremony.ts';
 import type { standing } from './ceremony.ts';
 import { keeping, list } from './codes.ts';
+import { neverKept } from './kept.ts';
 import { carrying, holding } from './key.ts';
 import { isLine } from './names.ts';
 import { confirmed, isPassword, offered } from './offer.ts';
 import { codeOf } from './proof.ts';
-import { byId, emptied, filled, headed, hush, only, say, time } from './say.ts';
+import { byId, emptied, filled, headed, hush, only, say } from './say.ts';
+import { time } from './when.ts';
 
 /** `founded` is an enrolment that is open, and `unkept` one that was over when the device had made its passkey. */
 export type Step =
@@ -20,6 +22,7 @@ export type Step =
     | 'rejected'
     | 'cookieless'
     | 'full'
+    | 'spent'
     | 'ended'
     | 'unkept'
     | 'replaced'
@@ -90,7 +93,7 @@ export type End<S> = [S | Step, Fields?];
 export type Presses = Record<'passkey' | 'password' | 'code', (typed: string) => Promise<void>>;
 
 // an end whose notice could not be queued: the way to sign in is there, and the new recovery codes are lost with the answer
-const ENDS = { unavailable: 'unmailed' as const, full: 'full' as const, cookieless: 'cookieless' as const };
+const ENDS = { unavailable: 'unmailed' as const, full: 'full' as const, spent: 'spent' as const, cookieless: 'cookieless' as const };
 const ABOUT: Readonly<Record<string, string>> = { breached: 'password', miscoded: 'otp' };
 
 /**
@@ -247,7 +250,6 @@ export const driven = ({ passkey, password, code }: Presses, show: (state: Step)
     sent('confirming', () => code(entered('otp')));
     byId('no-key').addEventListener('click', () => show('founded'));
     carrying(show);
-    // the browser may keep the page, but not the key in it
-    addEventListener('pageshow', (event) => event.persisted && byId('main').dataset['view'] === 'key' && location.reload());
+    neverKept();
     keeping(show, () => location.assign('/login?new'));
 };

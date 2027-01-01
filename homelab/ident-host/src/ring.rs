@@ -524,7 +524,14 @@ pub enum ProviderKey {
     Untold,
     Restore,
     Command([u8; 16]),
+    Message(u8),
+    Groups,
+    Regroup,
+    Hidden,
     Turned,
+    /// The number is below `LOG_END`.
+    Log(u64),
+    LogHead,
 }
 
 const TAG_HEAD: u8 = 0x00;
@@ -543,6 +550,47 @@ const TAG_UNTOLD: u8 = 0x0b;
 const TAG_RESTORE: u8 = 0x0c;
 const TAG_COMMAND: u8 = 0x0d;
 const TAG_TURNED: u8 = 0x0e;
+
+pub(crate) const MESSAGES: u8 = 8;
+
+/// The slot follows. An older version takes this key, and those below, for a command's: it lists
+/// the row and leaves it out of its backup, where a tag that it does not know would stop the backup.
+const MESSAGE: &[u8; 15] = b"ident/messages/";
+
+const GROUPS: &[u8; 16] = b"ident/groups/all";
+const REGROUP: &[u8; 16] = b"ident/groups/now";
+const HIDDEN: &[u8; 16] = b"ident/hidden/all";
+
+/// Six bytes of a number follow. Those of the head are the highest, so that a backup, which goes
+/// by the keys, reads it after every entry that it counts.
+const LOG: &[u8; 10] = b"ident/log/";
+
+fn under(id: [u8; 16]) -> ProviderKey {
+    match id.strip_prefix(MESSAGE) {
+        _ if id == *GROUPS => ProviderKey::Groups,
+        _ if id == *REGROUP => ProviderKey::Regroup,
+        _ if id == *HIDDEN => ProviderKey::Hidden,
+        Some(&[slot]) if slot < MESSAGES => ProviderKey::Message(slot),
+        _ => logged(id).unwrap_or(ProviderKey::Command(id)),
+    }
+}
+
+fn logged(id: [u8; 16]) -> Option<ProviderKey> {
+    let [a, b, c, d, e, f] = *id.strip_prefix(LOG)? else {
+        return None;
+    };
+    let number = u64::from_be_bytes([0, 0, a, b, c, d, e, f]);
+    Some(if number == ProviderKey::LOG_END {
+        ProviderKey::LogHead
+    } else {
+        ProviderKey::Log(number)
+    })
+}
+
+fn log_key(number: u64) -> Vec<u8> {
+    let [_, _, low @ ..] = number.to_be_bytes();
+    [&LOG[..], &low].concat()
+}
 
 impl Codec for RingKey {
     fn encode(&self) -> Vec<u8> {
@@ -574,6 +622,8 @@ impl StoreKey for RingKey {
 }
 
 impl ProviderKey {
+    pub(crate) const LOG_END: u64 = 0xffff_ffff_ffff;
+
     /// Whether a backup holds the row.
     pub const fn lasting(&self) -> bool {
         match self {
@@ -587,8 +637,13 @@ impl ProviderKey {
             | Self::Picture(..)
             | Self::Applications
             | Self::Application(_)
-            | Self::Untold => true,
-            Self::Restore | Self::Command(_) | Self::Turned => false,
+            | Self::Untold
+            | Self::Groups
+            | Self::Regroup
+            | Self::Hidden
+            | Self::Log(_)
+            | Self::LogHead => true,
+            Self::Restore | Self::Command(_) | Self::Message(_) | Self::Turned => false,
         }
     }
 }
@@ -609,7 +664,13 @@ impl Codec for ProviderKey {
             Self::Untold => (TAG_UNTOLD, Vec::new()),
             Self::Restore => (TAG_RESTORE, Vec::new()),
             Self::Command(id) => (TAG_COMMAND, id.to_vec()),
+            Self::Message(slot) => (TAG_COMMAND, [&MESSAGE[..], &[*slot]].concat()),
+            Self::Groups => (TAG_COMMAND, GROUPS.to_vec()),
+            Self::Regroup => (TAG_COMMAND, REGROUP.to_vec()),
+            Self::Hidden => (TAG_COMMAND, HIDDEN.to_vec()),
             Self::Turned => (TAG_TURNED, Vec::new()),
+            Self::Log(number) => (TAG_COMMAND, log_key(*number)),
+            Self::LogHead => (TAG_COMMAND, log_key(Self::LOG_END)),
         };
         let mut out = vec![tag];
         out.extend_from_slice(&inner);
@@ -626,7 +687,7 @@ impl Codec for ProviderKey {
             (&TAG_LISTED, []) => Some(Self::Listed),
             (&TAG_UNTOLD, []) => Some(Self::Untold),
             (&TAG_RESTORE, []) => Some(Self::Restore),
-            (&TAG_COMMAND, id) => id.try_into().ok().map(Self::Command),
+            (&TAG_COMMAND, id) => id.try_into().ok().map(under),
             (&TAG_TURNED, []) => Some(Self::Turned),
             (&TAG_SERVICES, []) => Some(Self::Services),
             (&TAG_SERVICE, id) => id.try_into().ok().map(Self::Service),
@@ -665,7 +726,13 @@ impl StoreKey for ProviderKey {
             | Self::Untold
             | Self::Restore
             | Self::Command(_)
-            | Self::Turned => Scope::Global,
+            | Self::Message(_)
+            | Self::Groups
+            | Self::Regroup
+            | Self::Hidden
+            | Self::Turned
+            | Self::Log(_)
+            | Self::LogHead => Scope::Global,
         }
     }
 }

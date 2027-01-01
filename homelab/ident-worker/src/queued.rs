@@ -2,8 +2,8 @@ use std::rc::Rc;
 
 use ident_base::{b64url_decode, b64url_encode};
 use ident_host::{
-    BackupPlace, CommandError, Deployment, OutboxError, Tried, run_command, run_followup,
-    run_notice,
+    BackupPlace, CommandError, Deployment, OutboxError, Tried, followup_wait, run_command,
+    run_followup, run_notice,
 };
 use js_sys::{Array, ArrayBuffer, Promise, Uint8Array};
 use wasm_bindgen::{JsCast, JsValue};
@@ -11,7 +11,7 @@ use wasm_bindgen_futures::{JsFuture, future_to_promise};
 
 use crate::backups::{backups, commit};
 use crate::fetch::{addressed, now, operated, pageless, stated};
-use crate::followups::{FOLLOWUP_QUEUE, FOLLOWUP_RETRIES, Fate, fate, last};
+use crate::followups::{FOLLOWUP_QUEUE, Fate, fate, last};
 use crate::js::{
     self, ExecutionContext, Message, MessageBatch, Sender, console_error, console_log,
 };
@@ -48,13 +48,12 @@ async fn followups(batch: &MessageBatch, env: &JsValue, ctx: ExecutionContext) {
     let ready = ready.map(|(shell, deployment)| (shell.with_mailer(mailer(env)), deployment));
     for message in batch.messages().iter() {
         let message: Message = message.unchecked_into();
+        let sealed = sealed(&message.body());
         let answer = match &ready {
-            Ok((shell, deployment)) => {
-                run_followup(shell, deployment, &sealed(&message.body())).await
-            }
+            Ok((shell, deployment)) => run_followup(shell, deployment, &sealed).await,
             Err(_) => Err(OutboxError::Unavailable),
         };
-        settle(&message, answer);
+        settle(&message, &sealed, answer);
     }
 }
 
@@ -152,6 +151,10 @@ fn again(message: &Message, wait: u32) {
             "a logout notice is lost: it failed at delivery {attempts}, its last"
         ));
     }
+    put_off(message, wait);
+}
+
+fn put_off(message: &Message, wait: u32) {
     let put_off = object(&[("delaySeconds", wait.into())])
         .and_then(|how| message.retry_in(&how).map_err(js::Error::from));
     if let Err(_refused) = put_off {
@@ -178,21 +181,21 @@ fn say_last(batch: &MessageBatch) {
     }
 }
 
-fn settle(message: &Message, answer: Result<(), OutboxError>) {
+fn settle(message: &Message, sealed: &[u8], answer: Result<(), OutboxError>) {
     let attempts = message.attempts();
-    match fate(answer, attempts) {
+    match fate(answer, attempts, followup_wait(sealed, attempts, now())) {
         Fate::Finished => message.ack(),
-        Fate::Again => {
+        Fate::Again(wait) => {
             console_error(&format!(
                 "a followup failed at delivery {attempts} and is asked for again"
             ));
-            message.retry();
+            put_off(message, wait);
         }
         Fate::Lost => {
             console_error(&format!(
-                "a followup is lost: it failed at delivery {attempts}, after {FOLLOWUP_RETRIES} retries"
+                "a followup is lost: it failed at delivery {attempts}, its last"
             ));
-            message.retry();
+            message.ack();
         }
     }
 }

@@ -255,7 +255,8 @@ fn settle(
     if stale(registered, &found.who.sub, seen, rows)? {
         return Ok(Next::Load(first(ctx, poll)));
     }
-    if !registered.admits(&prepared.groups) {
+    let session = found.who.session.as_ref();
+    if !registered.admits(&prepared.groups) || registered.unmet(session).is_some() {
         return refusal(ctx, poll, rows, e);
     }
     let admitted = poll

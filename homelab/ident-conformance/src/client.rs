@@ -42,11 +42,11 @@ pub(crate) fn basic(id: &str, secret: &str) -> String {
 )]
 fn send(
     at: SocketAddr,
+    method: &str,
     target: &str,
     headers: &[(&str, &str)],
     body: Option<&str>,
 ) -> Result<Response<Vec<u8>>, Box<dyn Error>> {
-    let method = if body.is_some() { "POST" } else { "GET" };
     let body = body.unwrap_or_default();
     let mut request = format!("{method} {target} HTTP/1.1\r\n");
     write!(request, "host: {at}\r\nconnection: close\r\n")?;
@@ -82,7 +82,7 @@ pub(crate) struct App {
 
 impl App {
     pub(crate) fn get(self, target: &str) -> Result<Vec<u8>, Box<dyn Error>> {
-        let response = send(self.at, target, &[], None)?;
+        let response = send(self.at, "GET", target, &[], None)?;
         Ok(wanted(target, StatusCode::OK, response)?.into_body())
     }
 
@@ -93,7 +93,7 @@ impl App {
         form: &str,
     ) -> Result<Vec<u8>, Box<dyn Error>> {
         let headers = [("authorization", credentials), ("content-type", FORM)];
-        let response = send(self.at, target, &headers, Some(form))?;
+        let response = send(self.at, "POST", target, &headers, Some(form))?;
         Ok(wanted(target, StatusCode::OK, response)?.into_body())
     }
 }
@@ -138,7 +138,7 @@ impl Browser {
     }
 
     pub(crate) fn redirected(&mut self, target: &str) -> Result<String, Box<dyn Error>> {
-        let response = send(self.at, target, &[("cookie", &self.cookie())], None)?;
+        let response = send(self.at, "GET", target, &[("cookie", &self.cookie())], None)?;
         self.keep(&response);
         let response = wanted(target, StatusCode::FOUND, response)?;
         let location = response.headers().get(http::header::LOCATION);
@@ -149,13 +149,23 @@ impl Browser {
     }
 
     pub(crate) fn post(&mut self, target: &str, body: &str) -> Result<Vec<u8>, Box<dyn Error>> {
+        self.change("POST", target, body, StatusCode::OK)
+    }
+
+    pub(crate) fn change(
+        &mut self,
+        method: &str,
+        target: &str,
+        body: &str,
+        status: StatusCode,
+    ) -> Result<Vec<u8>, Box<dyn Error>> {
         let headers = [
             ("origin", self.origin.as_str()),
             ("content-type", "application/json"),
             ("cookie", &self.cookie()),
         ];
-        let response = send(self.at, target, &headers, Some(body))?;
+        let response = send(self.at, method, target, &headers, Some(body))?;
         self.keep(&response);
-        Ok(wanted(target, StatusCode::OK, response)?.into_body())
+        Ok(wanted(target, status, response)?.into_body())
     }
 }
