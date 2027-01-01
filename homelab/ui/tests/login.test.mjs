@@ -131,6 +131,19 @@ test('a failure shows the reference of its answer, and nothing in its place with
     }
 });
 
+test('coming from /device warns before a password sign-in without asking about any application', async (t) => {
+    const warning = /Some applications take a passkey only\. If this one does, you still need a passkey after you type the code\./;
+    for (const [way, state] of [['ready', 'device'], ['password-only', 'password-only']]) {
+        const page = await login(t, {}, { at: '?device', way });
+        assert.deepEqual([page.state(), page.paths(), PASSWORD.test(page.html())], [state, ['/api/v1/account'], true]);
+        assert.match(page.words(), warning);
+    }
+    const plain = await login(t, {}, { at: '' });
+    assert.doesNotMatch(plain.words(), warning);
+    const signed = await login(t, { '/api/v1/account': json({}) }, { at: '?device' });
+    assert.deepEqual([signed.paths(), signed.went], [['/api/v1/account'], ['/device']]);
+});
+
 test('the page says each state but ready', async (t) => {
     const all = await states(t, 'login', entering, fixtures);
     for (const [state, said] of Object.entries(saysOf(all))) assert.equal(said === '', state === 'ready', `${state}: ${said}`);

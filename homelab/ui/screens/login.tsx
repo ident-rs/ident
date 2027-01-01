@@ -55,7 +55,7 @@ const Pair = ({ seen, press }: { seen: Seen; press: Presses['press'] }) => {
 };
 
 const Login = ({ seen, presses: { press } }: { seen: Seen; presses: Presses }) => {
-    const { said, client, only, able, open, going } = seen;
+    const { said, client, only, device, able, open, going } = seen;
     const by = <Client strong of={{ client, beside: '' }} />;
     const strict = only ? <>{client === '' ? 'This application' : by} takes a passkey only.</> : undefined;
     return (
@@ -65,7 +65,10 @@ const Login = ({ seen, presses: { press } }: { seen: Seen; presses: Presses }) =
             {able ? <Button rests look="main" said={strict} busy={going} does={() => void press()}>Sign in with a passkey</Button> : only && <p>{strict}</p>}
             {able && <Aside>Passkey on your phone or another device? Choose that device when asked, and scan the code.</Aside>}
             <Passwords>
-                <Fold name="Use a password instead" must={open} on={!only}><Pair seen={seen} press={press} /></Fold>
+                <Fold name="Use a password instead" must={open} on={!only}>
+                    {device && <p>Some applications take a passkey only. If this one does, you still need a passkey after you type the code.</p>}
+                    <Pair seen={seen} press={press} />
+                </Fold>
                 {only && <p>No passkey yet? Add one under <Link to="/account">Your account</Link>, then start again from the application.</p>}
             </Passwords>
             <p><Link button="quiet" to="/recover">I lost my device<Passwords> or password</Passwords></Link></p>
