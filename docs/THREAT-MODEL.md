@@ -55,7 +55,7 @@ A recovery code [works once](../homelab/ident-accounts/tests/it/recovery.rs) and
 
 ### Have a person allow a device (RFC 8628 5.4)
 
-[No address carries the code](../crates/ident-oidc-provider/tests/it/row_device.rs). A yes needs [a login in the last five minutes](../homelab/ident-host/tests/it/device.rs) and covers only the application named. [The page](../homelab/ui/pages/device.html) says when to refuse.
+[No address carries the code](../crates/ident-oidc-provider/tests/it/row_device.rs). A yes needs [a login in the last five minutes](../homelab/ident-host/tests/it/device.rs) and covers only the application named. [The page](../homelab/ui/screens/device.tsx) says when to refuse.
 
 **Open:** a person talked into it signs the device in until they end all sessions. The page cannot say where the device is. Everybody in the groups of the application can be talked into it.
 
