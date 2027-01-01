@@ -157,6 +157,19 @@ struct Holds<T> {
     result: T,
 }
 
+#[derive(Deserialize)]
+pub(super) struct Page<T> {
+    pub(super) result: Vec<T>,
+    pub(super) result_info: Option<PageInfo>,
+}
+
+#[derive(Deserialize)]
+pub(super) struct PageInfo {
+    pub(super) page: Option<u32>,
+    pub(super) total_pages: Option<u32>,
+    pub(super) total_count: Option<u64>,
+}
+
 pub(in crate::deploy) fn quoted(text: &str) -> String {
     let mut out = String::from("\"");
     for c in text.chars() {
@@ -347,6 +360,19 @@ pub(super) fn call<T: DeserializeOwned>(
                 "Cloudflare answered in a form that this command does not read: {e}."
             ))
         })
+}
+
+pub(super) fn page<T: DeserializeOwned>(
+    machine: &mut impl Machine,
+    token: &Token,
+    path: &str,
+) -> Result<Page<T>, Failed> {
+    let text = answered(machine, token, Method::Get, path, &Body::None)?;
+    serde_json::from_slice(&text).map_err(|e| {
+        Failed::Unknown(format!(
+            "Cloudflare answered in a form that this command does not read: {e}."
+        ))
+    })
 }
 
 /// A change whose success alone counts.

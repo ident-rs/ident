@@ -19,6 +19,8 @@ const DASHBOARD: &str = "Compute, Email Service, Email Sending";
 const RIGHT: &str = "Account, Email Sending: Edit";
 const NO_SENDING_SUBDOMAIN: [u64; 1] = [2_033];
 const MISSING_CODES: [&str; 4] = ["mx.missing", "spf.missing", "dkim.missing", "dmarc.missing"];
+const SUBDOMAINS_PER_PAGE: u32 = 50;
+const MAX_SUBDOMAIN_PAGES: u32 = 100;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(in crate::deploy) struct Mark {
@@ -220,8 +222,51 @@ fn list_subdomains(
     account: &Account,
     zone: &str,
 ) -> Result<Vec<Subdomain>, Failed> {
-    let path = format!("zones/{zone}/email/sending/subdomains");
-    account.zone_get(machine, &path)
+    let mut all = Vec::new();
+    let per_page = usize::try_from(SUBDOMAINS_PER_PAGE).unwrap_or(50);
+    for page in 1..=MAX_SUBDOMAIN_PAGES {
+        let path = format!(
+            "zones/{zone}/email/sending/subdomains?per_page={SUBDOMAINS_PER_PAGE}&page={page}"
+        );
+        let got = account.zone_page::<Subdomain>(machine, &path)?;
+        let count = got.result.len();
+        all.extend(got.result);
+        match got.result_info {
+            Some(info) => {
+                if info.page.is_some_and(|seen| seen != page) {
+                    return Err(Failed::Unknown(
+                        "Cloudflare returned an unexpected page of mail domains.".to_owned(),
+                    ));
+                }
+                if let Some(total_pages) = info.total_pages {
+                    if page >= total_pages {
+                        return Ok(all);
+                    }
+                    if count == 0 {
+                        return Err(Failed::Unknown(
+                            "Cloudflare stopped before giving every mail domain.".to_owned(),
+                        ));
+                    }
+                } else if let Some(total_count) = info.total_count {
+                    if u64::try_from(all.len()).unwrap_or(u64::MAX) >= total_count {
+                        return Ok(all);
+                    }
+                    if count == 0 {
+                        return Err(Failed::Unknown(
+                            "Cloudflare stopped before giving every mail domain.".to_owned(),
+                        ));
+                    }
+                } else if count < per_page {
+                    return Ok(all);
+                }
+            }
+            None if count < per_page => return Ok(all),
+            None => {}
+        }
+    }
+    Err(Failed::Unknown(
+        "Cloudflare listed more pages of mail domains than this command reads.".to_owned(),
+    ))
 }
 
 fn preview_subdomain(
@@ -281,6 +326,7 @@ pub(in crate::deploy) enum Make {
     #[default]
     None,
     AlreadyThere(String),
+    Disabled(String),
     Create {
         domain: String,
         zone: String,
@@ -294,6 +340,8 @@ pub(in crate::deploy) enum Make {
         domain: String,
         zone: String,
         tag: String,
+        apex: bool,
+        records: Vec<Record>,
     },
     NoRight(String),
     NoZone(String),
@@ -370,13 +418,15 @@ impl MailPlan {
         account: &Account,
         before: Option<&Variables>,
         all: &Variables,
+        defer: bool,
     ) -> Result<Self, String> {
         let before_marks = before.map(parse_marks).unwrap_or_default();
         let before_sender = before.and_then(sender_domain);
         let wanted = sender_domain(all);
-        let unchanged = before_sender.is_some()
-            && wanted == before_sender
-            && !before_marks.iter().any(|mark| mark.id.is_none());
+        let unchanged = defer
+            || (before_sender.is_some()
+                && wanted == before_sender
+                && !before_marks.iter().any(|mark| mark.id.is_none()));
         let mut plan = Self::default();
         let mut cache = Cached::new();
 
@@ -388,7 +438,7 @@ impl MailPlan {
         // Only remove an old owned domain when the new sender is known to work (or mail is turned off).
         let new_ready = !matches!(
             plan.make,
-            Make::NoRight(_) | Make::NoZone(_) | Make::LeftAlone(_)
+            Make::NoRight(_) | Make::NoZone(_) | Make::LeftAlone(_) | Make::Disabled(_)
         );
         for mark in &before_marks {
             if wanted.as_deref() == Some(mark.domain.as_str()) {
@@ -425,23 +475,35 @@ impl MailPlan {
                 Listed::Ok(list) => {
                     let found = list
                         .iter()
-                        .find(|one| one.name.eq_ignore_ascii_case(&mark.domain) && one.enabled);
+                        .find(|one| one.name.eq_ignore_ascii_case(&mark.domain));
                     if let Some(sub) = found {
-                        let fits = mark.id.as_deref().is_none_or(|id| id == sub.tag);
-                        if fits && is_plain_id(&sub.tag) {
-                            let apex = is_apex_removal(machine, account, mark);
-                            plan.remove.push(Removal {
-                                domain: mark.domain.clone(),
-                                zone: mark.zone.clone(),
-                                id: sub.tag.clone(),
-                                apex,
-                            });
-                            plan.old_marks.push(mark.clone());
-                        } else {
-                            plan.kept.push(format!(
-                                "The mail domain {} stays, since its id at Cloudflare is not the one this command made. Remove it in the dashboard under {DASHBOARD}, if nothing uses it.",
-                                mark.domain
-                            ));
+                        match &mark.id {
+                            Some(id) if id == &sub.tag && is_plain_id(&sub.tag) => {
+                                let apex = is_apex_removal(machine, account, mark);
+                                plan.remove.push(Removal {
+                                    domain: mark.domain.clone(),
+                                    zone: mark.zone.clone(),
+                                    id: sub.tag.clone(),
+                                    apex,
+                                });
+                                plan.old_marks.push(Mark {
+                                    domain: mark.domain.clone(),
+                                    zone: mark.zone.clone(),
+                                    id: Some(sub.tag.clone()),
+                                });
+                            }
+                            None => {
+                                plan.kept.push(format!(
+                                    "The mail domain {} stays, since an earlier setup did not finish recording its id. Remove it in the dashboard under {DASHBOARD}, if nothing uses it.",
+                                    mark.domain
+                                ));
+                            }
+                            _ => {
+                                plan.kept.push(format!(
+                                    "The mail domain {} stays, since its id at Cloudflare is not the one this command made. Remove it in the dashboard under {DASHBOARD}, if nothing uses it.",
+                                    mark.domain
+                                ));
+                            }
                         }
                     }
                 }
@@ -457,7 +519,34 @@ impl MailPlan {
             ));
         }
 
+        if defer {
+            plan.defer(before_marks);
+        }
+
         Ok(plan)
+    }
+
+    fn defer(&mut self, before_marks: Vec<Mark>) {
+        let mut pending = Vec::new();
+        match &self.make {
+            Make::Create { domain, .. } | Make::Finish { domain, .. } => {
+                pending.push(format!(
+                    "The mail domain {domain} is waiting to be set up. Rotating peppers leaves it as it is; run `ident cloudflare deploy` to do it."
+                ));
+                self.make = Make::None;
+            }
+            _ => {}
+        }
+        for one in self.remove.drain(..) {
+            pending.push(format!(
+                "The mail domain {} is waiting to be removed. Rotating peppers leaves it as it is; run `ident cloudflare deploy` to do it.",
+                one.domain
+            ));
+        }
+        self.old_marks.clear();
+        self.keep_marks = before_marks;
+        pending.append(&mut self.kept);
+        self.kept = pending;
     }
 
     fn inspect_wanted(
@@ -528,33 +617,35 @@ impl MailPlan {
         };
         let found = list
             .iter()
-            .find(|one| one.name.eq_ignore_ascii_case(domain) && one.enabled);
+            .find(|one| one.name.eq_ignore_ascii_case(domain));
+        let mut finish_tag = None;
         if let Some(sub) = found {
+            if !sub.enabled {
+                self.make = Make::Disabled(domain.to_owned());
+                return Ok(());
+            }
             match own {
                 Some(mark)
                     if mark.zone == zone.id && mark.id.as_deref() == Some(sub.tag.as_str()) =>
                 {
                     self.keep_marks.push(mark.clone());
                     self.make = Make::None;
+                    return Ok(());
                 }
                 Some(mark)
                     if mark.zone == zone.id && mark.id.is_none() && is_plain_id(&sub.tag) =>
                 {
-                    self.make = Make::Finish {
-                        domain: domain.to_owned(),
-                        zone: zone.id,
-                        tag: sub.tag.clone(),
-                    };
+                    finish_tag = Some(sub.tag.clone());
                 }
                 _ => {
                     self.make = Make::AlreadyThere(domain.to_owned());
+                    return Ok(());
                 }
             }
-            return Ok(());
         }
 
         let apex = domain.eq_ignore_ascii_case(&zone.name);
-        if unchanged && apex {
+        if finish_tag.is_none() && unchanged && apex {
             if let Some(mark) = own {
                 self.keep_marks.push(mark.clone());
             }
@@ -622,14 +713,24 @@ impl MailPlan {
         } else {
             missing
         };
-        let pending = own.is_some_and(|mark| mark.zone == zone.id && mark.id.is_none());
-        self.make = Make::Create {
-            domain: domain.to_owned(),
-            zone: zone.id,
-            apex,
-            records,
-            pending,
-        };
+        if let Some(tag) = finish_tag {
+            self.make = Make::Finish {
+                domain: domain.to_owned(),
+                zone: zone.id,
+                tag,
+                apex,
+                records,
+            };
+        } else {
+            let pending = own.is_some_and(|mark| mark.zone == zone.id && mark.id.is_none());
+            self.make = Make::Create {
+                domain: domain.to_owned(),
+                zone: zone.id,
+                apex,
+                records,
+                pending,
+            };
+        }
         Ok(())
     }
 
@@ -642,10 +743,37 @@ impl MailPlan {
                     "The mail domain {domain} is set up for Email Sending already, so this command leaves it as it is and will not remove it later."
                 ));
             }
-            Make::Finish { domain, .. } => {
+            Make::Disabled(domain) => {
                 out.push(format!(
-                    "It finishes setting up the mail domain {domain} in Cloudflare Email Sending."
+                    "The mail domain {domain} is in Cloudflare Email Sending already, but disabled, so this command leaves it as it is and will not remove it later. Mails will fail until you enable it in the dashboard under {DASHBOARD}."
                 ));
+            }
+            Make::Finish {
+                domain,
+                apex,
+                records,
+                ..
+            } => {
+                if records.is_empty() {
+                    out.push(format!(
+                        "It finishes setting up the mail domain {domain} in Cloudflare Email Sending."
+                    ));
+                } else {
+                    let list: Vec<_> = records
+                        .iter()
+                        .map(|rec| format!("  {}", rec.shown()))
+                        .collect();
+                    out.push(format!(
+                        "It finishes setting up the mail domain {domain} in Cloudflare Email Sending with these DNS records:\n{}",
+                        list.join("\n")
+                    ));
+                }
+                out.push("This also switches Email Sending on for the zone if it is off; removing the mail domain later does not switch that zone setting off.".to_owned());
+                if *apex {
+                    out.push(format!(
+                        "WARNING: {domain} is the apex of its zone. An SPF or DMARC record there concerns all mail of {domain}. Only go on if nothing else sends mail for {domain}, or these records fit it."
+                    ));
+                }
             }
             Make::Create {
                 domain,
@@ -689,13 +817,8 @@ impl MailPlan {
             }
         }
         for one in &self.remove {
-            let apex_note = if one.apex {
-                " At the apex, Cloudflare's delete may also remove pre-existing records that fit, such as a DMARC record."
-            } else {
-                ""
-            };
             out.push(format!(
-                "It deletes the mail domain {} and its Email Sending DNS records, after the Worker stops sending from it. Another program may send from it by now, which this command cannot see.{apex_note}",
+                "It deletes the mail domain {} and its Email Sending DNS records, after the Worker stops sending from it. Another program may send from it by now, which this command cannot see, and Cloudflare's delete may also remove pre-existing records that fit, such as a DMARC record.",
                 one.domain
             ));
         }
@@ -705,10 +828,16 @@ impl MailPlan {
 
     /// At the apex of a zone, `--yes` alone is not enough.
     pub(in crate::deploy) fn confirm_apex(&self, machine: &mut impl Machine) -> Result<(), String> {
-        if let Make::Create {
-            domain, apex: true, ..
-        } = &self.make
-        {
+        let apex_make = match &self.make {
+            Make::Create {
+                domain, apex: true, ..
+            }
+            | Make::Finish {
+                domain, apex: true, ..
+            } => Some(domain.as_str()),
+            _ => None,
+        };
+        if let Some(domain) = apex_make {
             if !machine.attended() {
                 return Err(format!(
                     "Setting up the apex mail domain {domain} changes DNS that concerns all mail of {domain}, so it needs confirmation at a terminal. (--yes alone does not confirm it.) Nothing was changed."
@@ -791,22 +920,30 @@ impl LeavingMail {
                 Some(list) => {
                     let found = list
                         .iter()
-                        .find(|one| one.name.eq_ignore_ascii_case(&mark.domain) && one.enabled);
+                        .find(|one| one.name.eq_ignore_ascii_case(&mark.domain));
                     if let Some(sub) = found {
-                        let fits = mark.id.as_deref().is_none_or(|id| id == sub.tag);
-                        if fits && is_plain_id(&sub.tag) {
-                            let apex = is_apex_removal(machine, account, mark);
-                            out.remove.push(Removal {
-                                domain: mark.domain.clone(),
-                                zone: mark.zone.clone(),
-                                id: sub.tag.clone(),
-                                apex,
-                            });
-                        } else {
-                            out.kept.push(format!(
-                                "The mail domain {} stays, since its id at Cloudflare is not the one this command made. Remove it in the dashboard under {DASHBOARD}, if nothing uses it.",
-                                mark.domain
-                            ));
+                        match &mark.id {
+                            Some(id) if id == &sub.tag && is_plain_id(&sub.tag) => {
+                                let apex = is_apex_removal(machine, account, mark);
+                                out.remove.push(Removal {
+                                    domain: mark.domain.clone(),
+                                    zone: mark.zone.clone(),
+                                    id: sub.tag.clone(),
+                                    apex,
+                                });
+                            }
+                            None => {
+                                out.kept.push(format!(
+                                    "The mail domain {} stays, since an earlier setup did not finish recording its id. Remove it in the dashboard under {DASHBOARD}, if nothing uses it.",
+                                    mark.domain
+                                ));
+                            }
+                            _ => {
+                                out.kept.push(format!(
+                                    "The mail domain {} stays, since its id at Cloudflare is not the one this command made. Remove it in the dashboard under {DASHBOARD}, if nothing uses it.",
+                                    mark.domain
+                                ));
+                            }
                         }
                     }
                 }
@@ -828,13 +965,8 @@ impl LeavingMail {
         self.remove
             .iter()
             .map(|one| {
-                let apex_note = if one.apex {
-                    "; at the apex this may also remove pre-existing records that fit, such as a DMARC record"
-                } else {
-                    ""
-                };
                 format!(
-                    "the mail domain {} and its Email Sending DNS records (another program may send from it by now, which this command cannot see{apex_note})",
+                    "the mail domain {} and its Email Sending DNS records (another program may send from it by now, which this command cannot see; Cloudflare's delete may also remove pre-existing records that fit, such as a DMARC record)",
                     one.domain
                 )
             })
@@ -880,12 +1012,16 @@ pub(in crate::deploy) fn restored_note(
     let domain = sender_domain(all)?;
     let zone = zone_for(machine, account, &domain).ok()??;
     let list = list_subdomains(machine, account, &zone.id).ok()?;
-    let there = list
+    match list
         .iter()
-        .any(|one| one.name.eq_ignore_ascii_case(&domain) && one.enabled);
-    (!there).then(|| {
-        format!(
+        .find(|one| one.name.eq_ignore_ascii_case(&domain))
+    {
+        Some(one) if one.enabled => None,
+        Some(_) => Some(format!(
+            "\nThe mail domain {domain} is disabled in Cloudflare Email Sending, so mails will fail until you enable it in the dashboard under {DASHBOARD}."
+        )),
+        None => Some(format!(
             "\nThe mail domain {domain} is not set up in Cloudflare Email Sending, so mails will fail until it is. Run `ident cloudflare deploy` to set it up, or onboard it in the dashboard under {DASHBOARD}."
-        )
-    })
+        )),
+    }
 }

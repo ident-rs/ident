@@ -902,7 +902,7 @@ pub(crate) fn deploy(
     } else {
         Some(Account::of(machine, asked.account.as_deref())?)
     };
-    deploy_to(machine, target, asked, account)
+    deploy_to(machine, target, asked, account, false)
 }
 
 /// A dry run can be without an account.
@@ -911,6 +911,7 @@ fn deploy_to(
     target: &str,
     asked: &Asked,
     account: Option<Account>,
+    defer_mail: bool,
 ) -> Result<(), String> {
     let commit = commit(machine)?;
     let found = match account {
@@ -927,7 +928,7 @@ fn deploy_to(
     }
     let before_vars = main.map(|main| &main.variables);
     let mail = match &found.account {
-        Some(account) => MailPlan::look(machine, account, before_vars, &all)?,
+        Some(account) => MailPlan::look(machine, account, before_vars, &all, defer_mail)?,
         None => MailPlan::default(),
     };
     if main.is_none() {
@@ -1067,7 +1068,9 @@ fn deploy_to(
                 id: Some(tag),
             });
         }
-        mail::Make::Finish { domain, zone, tag } => {
+        mail::Make::Finish {
+            domain, zone, tag, ..
+        } => {
             let what = format!("Setting up DNS records for the mail domain {domain}");
             step(machine, &what, |machine| {
                 mail::fix_dns(machine, account, zone, tag)
@@ -1080,6 +1083,7 @@ fn deploy_to(
         }
         mail::Make::None
         | mail::Make::AlreadyThere(_)
+        | mail::Make::Disabled(_)
         | mail::Make::NoRight(_)
         | mail::Make::NoZone(_)
         | mail::Make::LeftAlone(_) => {}

@@ -248,7 +248,7 @@ fn info(kid: &str, id_token: bool) -> KeyInfo {
     }
 }
 
-fn used() -> Result<Fake, String> {
+pub(super) fn used() -> Result<Fake, String> {
     let mut machine = founded()?;
     machine.now = NOW;
     machine.running.keys = vec![info("one", true), info("two", false)];

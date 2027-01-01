@@ -12,7 +12,7 @@ use ident_base::b64url_encode;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
-use self::api::{Body, Failed, Method, Token, call, send};
+use self::api::{Body, Failed, Method, Page, Token, call, page, send};
 use self::upload::Binding;
 use super::{BUCKET, MAIN, QUEUES, Variables};
 use crate::machine::Machine;
@@ -267,6 +267,14 @@ impl Account {
         path: &str,
     ) -> Result<T, Failed> {
         call(machine, &self.token, Method::Get, path, &Body::None)
+    }
+
+    fn zone_page<T: DeserializeOwned>(
+        &self,
+        machine: &mut impl Machine,
+        path: &str,
+    ) -> Result<Page<T>, Failed> {
+        page(machine, &self.token, path)
     }
 
     fn zone_post<T: DeserializeOwned>(
