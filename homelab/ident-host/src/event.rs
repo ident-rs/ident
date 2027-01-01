@@ -42,6 +42,7 @@ const fn provider(route: ProviderRoute) -> &'static str {
         ProviderRoute::Userinfo => "provider userinfo",
         ProviderRoute::EndSession => "provider end-session",
         ProviderRoute::Metadata => "provider metadata",
+        ProviderRoute::AuthorizationServer => "provider authorization-server",
         ProviderRoute::Jwks => "provider jwks",
         ProviderRoute::NotFound => "provider not-found",
         ProviderRoute::TargetTooLong => "provider target-too-long",

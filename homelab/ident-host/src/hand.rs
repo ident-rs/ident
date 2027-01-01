@@ -65,7 +65,9 @@ pub(crate) const fn hand(target: &Target) -> Hand {
 
 pub(crate) const fn door(route: ProviderRoute) -> Option<Door> {
     match route {
-        ProviderRoute::Metadata | ProviderRoute::Jwks => Some(Door::Public),
+        ProviderRoute::Metadata | ProviderRoute::AuthorizationServer | ProviderRoute::Jwks => {
+            Some(Door::Public)
+        }
         ProviderRoute::Authorize => Some(Door::Authorize),
         ProviderRoute::DeviceAuthorization => Some(Door::DeviceAuthorization),
         ProviderRoute::Token => Some(Door::Token),

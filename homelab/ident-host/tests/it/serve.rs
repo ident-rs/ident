@@ -87,6 +87,11 @@ fn a_provider_route_is_answered_over_the_ring_read_in_the_request() -> Check {
     assert_eq!(rig.mem.calls(), loads(2));
 
     rig.mem.forget();
+    let server = send(&rig, get("/.well-known/oauth-authorization-server")?)?;
+    assert_eq!(shape(&server), shape(&want));
+    assert_eq!(rig.mem.calls(), loads(2));
+
+    rig.mem.forget();
     let first = send(&rig, get("/jwks.json")?)?;
     assert_eq!(rig.mem.calls(), loads(2));
     assert_eq!(
@@ -119,7 +124,6 @@ fn a_request_that_needs_no_key_is_answered_before_the_ring_is_read() -> Check {
     for (request, status) in [
         (get("/nope")?, 404),
         (request("PUT", &format!("{ID}/token"), &[])?, 404),
-        (get("/.well-known/oauth-authorization-server")?, 501),
         (large, 413),
         (get(&long)?, 414),
     ] {

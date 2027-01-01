@@ -138,7 +138,9 @@ const sub = await subject(first.access());
 const stayed = await stay();
 const loaded = await load("/login");
 const served = await jwks();
-const discovered = JSON.parse(good("discovery", await send("/.well-known/openid-configuration")).body);
+const discoveryBody = good("discovery", await send("/.well-known/openid-configuration")).body;
+const discovered = JSON.parse(discoveryBody);
+const serverMetadata = good("server metadata", await send("/.well-known/oauth-authorization-server")).body;
 row(
   "a_first_sign_in_and_two_refreshes_verify",
   first.good &&
@@ -148,8 +150,9 @@ row(
     same(stayed.subjects, [sub, sub, sub]) &&
     [loaded, stayed.loaded].every((files) => files.some((file) => file.endsWith(".js")) && files.some((file) => file.endsWith(".css"))) &&
     same(served.map((key) => key.kid).sort(), [...first.keys].sort()) &&
-    discovered.issuer === ORIGIN,
-  `verified=${first.good} forged=${first.forged} sub=${sub === first.claims.sub} stayed=${JSON.stringify(stayed)} loaded=${loaded} keys=${served.length} issuer=${discovered.issuer}`,
+    discovered.issuer === ORIGIN &&
+    serverMetadata === discoveryBody,
+  `verified=${first.good} forged=${first.forged} sub=${sub === first.claims.sub} stayed=${JSON.stringify(stayed)} loaded=${loaded} keys=${served.length} issuer=${discovered.issuer} serverMetadata=${serverMetadata === discoveryBody}`,
 );
 
 const shown = await device();
