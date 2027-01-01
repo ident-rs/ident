@@ -137,6 +137,15 @@ for (let i = 0; i < 50 && !endless?.cancelled; i += 1) {
 row("a_range_is_read_to_its_bound", full === "0".repeat(262_144) && past === "Unavailable" && endless.cancelled === true && endless.sent < 1_048_576, JSON.stringify([String(full).length, String(past).slice(0, 40), endless]));
 
 const lines = site.log().split("\n").filter((text) => text.startsWith("a breach range was not fetched: "));
-row("no_line_of_the_log_holds_a_range", ![RANGE, HASH.slice(5), "ranges.example", PASSWORD].some((text) => site.log().includes(text)), JSON.stringify(lines));
+row("no_line_of_the_log_holds_a_range", ![RANGE, RANGE.toLowerCase(), HASH.slice(5), HASH.slice(5).toLowerCase(), PASSWORD].some((text) => site.log().includes(text)), JSON.stringify(lines));
+row(
+  "a_failed_range_fetch_logs_the_service_and_why",
+  lines.some((line) => line === "a breach range was not fetched: the deployment names no range service") &&
+    lines.some((line) => line === `a breach range was not fetched: ${SERVICE}/500/: the service answered 500`) &&
+    lines.some((line) => line === `a breach range was not fetched: ${SERVICE}/endless/: the answer is too long`) &&
+    lines.some((line) => line.startsWith(`a breach range was not fetched: ${SERVICE}/broken/: `) && !line.includes("did not answer")) &&
+    lines.some((line) => line.startsWith(`a breach range was not fetched: ${SERVICE}/stalled/: `) && !line.includes("did not answer")),
+  JSON.stringify(lines),
+);
 await site.stop();
 end();

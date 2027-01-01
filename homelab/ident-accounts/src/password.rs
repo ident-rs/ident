@@ -340,7 +340,7 @@ fn checking(rows: &Rows<Key, Record>, ask: &Arc<Ask>) -> Next<Offered> {
             match corpus {
                 Corpus::Clear => hashing(ask, kept, e),
                 Corpus::Breached => done(Err(Refusal::Breached)),
-                Corpus::Unread => done(Err(Refusal::Unavailable)),
+                Corpus::Unread => done(Err(Refusal::Unchecked)),
             }
         }),
     )

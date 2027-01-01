@@ -1,6 +1,7 @@
 use std::io;
 
 use super::cloudflare::Account;
+use super::cloudflare::api::quoted;
 use super::restore::CHANGED;
 use super::{MAIN, released};
 use crate::config::Variable;
@@ -22,7 +23,8 @@ pub(super) enum Health {
 impl Health {
     pub(super) fn of(machine: &mut impl Machine, host: &str) -> io::Result<Self> {
         let how = format!(
-            "url = \"https://{host}/health\"\nsilent\nshow-error\nproto = \"=https\"\nmax-time = 15\n"
+            "url = {}\nsilent\nshow-error\ngloboff\nproto = \"=https\"\nmax-time = 15\n",
+            quoted(&format!("https://{host}/health"))
         );
         let answer = machine.curl(&how)?;
         Ok(match answer.out.trim_ascii_end() {

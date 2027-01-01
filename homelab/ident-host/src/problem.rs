@@ -101,7 +101,7 @@ impl ProblemType {
             Refusal::LastAdmin => Self::LastAdmin,
             Refusal::Taken => Self::Taken,
             Refusal::Breached => Self::Breached,
-            Refusal::Unavailable => Self::Unavailable,
+            Refusal::Unchecked | Refusal::Unavailable => Self::Unavailable,
             Refusal::Missing => Self::Missing,
             Refusal::Full => Self::Full,
             Refusal::Busy => Self::Busy,
@@ -138,6 +138,15 @@ impl Problem {
 
 #[track_caller]
 pub(crate) fn explained<W: Serialize>(kind: ProblemType, why: &W) -> Response<Vec<u8>> {
+    explained_with(kind, kind.title(), why)
+}
+
+#[track_caller]
+fn explained_with<W: Serialize>(
+    kind: ProblemType,
+    title: &'static str,
+    why: &W,
+) -> Response<Vec<u8>> {
     #[derive(Serialize)]
     struct Explained<'a, W> {
         r#type: String,
@@ -148,7 +157,7 @@ pub(crate) fn explained<W: Serialize>(kind: ProblemType, why: &W) -> Response<Ve
     }
     let explained = Explained {
         r#type: format!("{PROBLEM_TYPE_PREFIX}{}", kind.slug()),
-        title: kind.title(),
+        title,
         status: kind.status(),
         why,
     };
@@ -182,6 +191,14 @@ pub(crate) fn refused(kind: ProblemType) -> Response<Vec<u8>> {
 pub(crate) fn refusing(refusal: Refusal) -> Response<Vec<u8>> {
     match refusal {
         Refusal::NoPasskey => passkey_wanted("Confirm with a passkey to change a role."),
+        Refusal::Unchecked => explained(
+            ProblemType::Unavailable,
+            &Why {
+                member: None,
+                reason: "unchecked",
+                detail: "The password could not be checked against the list of leaked passwords. Try again later.",
+            },
+        ),
         refusal => refused(ProblemType::of(refusal)),
     }
 }
@@ -197,7 +214,7 @@ fn passkey_wanted(detail: &'static str) -> Response<Vec<u8>> {
         reason: "passkey",
         detail,
     };
-    explained(ProblemType::StepUp, &why)
+    explained_with(ProblemType::StepUp, "Use a passkey to continue", &why)
 }
 
 pub(crate) fn limited(window: u32) -> Response<Vec<u8>> {
@@ -213,7 +230,7 @@ mod tests {
     use http::header::{CACHE_CONTROL, CONTENT_TYPE, RETRY_AFTER};
     use ident_accounts::Refusal;
 
-    use super::{Problem, ProblemType, refused};
+    use super::{Problem, ProblemType, application_wants_passkey, refused, refusing};
     use crate::headers::lines;
 
     const EACH: [Refusal; 14] = [
@@ -254,5 +271,38 @@ mod tests {
             assert_eq!(got.headers().len(), 2 + wait.len(), "{kind:?}");
             assert_eq!(got.body(), &Problem::new(kind).body(), "{kind:?}");
         }
+    }
+
+    #[test]
+    fn a_wanted_passkey_names_a_passkey_in_its_title_and_keeps_step_up_type_and_status() {
+        for (got, detail) in [
+            (
+                application_wants_passkey(),
+                "This application takes a passkey only.",
+            ),
+            (
+                refusing(Refusal::NoPasskey),
+                "Confirm with a passkey to change a role.",
+            ),
+        ] {
+            assert_eq!(got.status().as_u16(), 403);
+            assert_eq!(
+                got.body().as_slice(),
+                format!(
+                    r#"{{"type":"https://ident.rs/problem/step-up","title":"Use a passkey to continue","status":403,"reason":"passkey","detail":"{detail}"}}"#
+                )
+                .as_bytes()
+            );
+        }
+    }
+
+    #[test]
+    fn an_unchecked_password_explains_what_could_not_be_done() {
+        let got = refusing(Refusal::Unchecked);
+        assert_eq!(got.status().as_u16(), 503);
+        assert_eq!(
+            got.body().as_slice(),
+            br#"{"type":"https://ident.rs/problem/unavailable","title":"Temporarily unavailable","status":503,"reason":"unchecked","detail":"The password could not be checked against the list of leaked passwords. Try again later."}"#
+        );
     }
 }

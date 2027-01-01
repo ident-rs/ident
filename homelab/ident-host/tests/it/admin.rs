@@ -34,7 +34,7 @@ const INVITE: &str = r#"{"username":"eve","email":"eve@example.org","name":"Eve"
 
 const MADE_ADMIN: &str = r#"{"from":"member","role":"admin"}"#;
 const MADE_MEMBER: &str = r#"{"from":"admin","role":"member"}"#;
-const PASSKEY_WANTED: &str = r#"{"type":"https://ident.rs/problem/step-up","title":"Confirm your sign-in to continue","status":403,"reason":"passkey","detail":"Confirm with a passkey to change a role."}"#;
+const PASSKEY_WANTED: &str = r#"{"type":"https://ident.rs/problem/step-up","title":"Use a passkey to continue","status":403,"reason":"passkey","detail":"Confirm with a passkey to change a role."}"#;
 
 /// A session's id in the path of a DELETE, which has no body.
 const SESSION: &str = "AAAAAAAAAAAAAAAAAAAAAA";

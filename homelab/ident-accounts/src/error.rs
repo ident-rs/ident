@@ -55,7 +55,9 @@ pub enum Refusal {
     LastAdmin,
     Taken,
     Breached,
-    /// The breach corpus or the hasher did not answer.
+    /// The list of breached passwords could not be read.
+    Unchecked,
+    /// The hasher did not answer.
     Unavailable,
     Missing,
     Full,

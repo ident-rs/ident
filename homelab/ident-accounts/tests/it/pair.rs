@@ -53,9 +53,9 @@ fn a_breached_or_unchecked_password_is_not_set() -> Check {
     let [answers, no_pepper, no_hasher] = hashers;
     for (breach, hashed, refused, hashes) in [
         (Some(listed), answers, Some(Refusal::Breached), 0),
-        (None, answers, Some(Refusal::Unavailable), 0),
-        (Some(String::new()), answers, Some(Refusal::Unavailable), 0),
-        (Some("busy".into()), answers, Some(Refusal::Unavailable), 0),
+        (None, answers, Some(Refusal::Unchecked), 0),
+        (Some(String::new()), answers, Some(Refusal::Unchecked), 0),
+        (Some("busy".into()), answers, Some(Refusal::Unchecked), 0),
         (Some(near.clone()), no_pepper, Some(Refusal::Unavailable), 1),
         (Some(near.clone()), no_hasher, Some(Refusal::Unavailable), 1),
         (Some(near), answers, None, 1),

@@ -89,6 +89,8 @@ export type Seen = {
     /** The application that sent somebody here, if it is known, and whether it takes a passkey `only`. */
     client: string;
     only: boolean;
+    /** Whether somebody came from `/device`, where the application is not known yet. */
+    device: boolean;
     /** Whether the browser has passkeys, and whether a password is offered at once. */
     able: boolean;
     open: boolean;
@@ -102,7 +104,7 @@ export type Seen = {
 const GOING: readonly State[] = ['waiting', 'checking', 'signed-in'];
 const CALM: readonly State[] = [...GOING, 'out', 'new', 'device', 'passkey'];
 
-export const FIRST: Seen = { said: sayingOf('ready', {}, [], ['ready']), client: '', only: false, able: true, open: false, wrong: [], going: false, drops: null, next: null };
+export const FIRST: Seen = { said: sayingOf('ready', {}, [], ['ready']), client: '', only: false, device: false, able: true, open: false, wrong: [], going: false, drops: null, next: null };
 
 export const seenOf = (before: Seen, state: State, fields: Fields = {}): Seen => {
     const going = GOING.includes(state);
@@ -111,6 +113,7 @@ export const seenOf = (before: Seen, state: State, fields: Fields = {}): Seen =>
         said: sayingOf(state, fields, CALM, ['ready']),
         client: fields['client'] || before.client,
         only: before.only || state === 'passkey',
+        device: before.device || state === 'device',
         able: before.able && state !== 'password-only' && state !== 'unsupported',
         open: before.open || state === 'password-only',
         going,
@@ -139,6 +142,7 @@ export const entering = ({ draw, request, asserted, way, go, lead }: Browser<See
         show,
         load: async () => {
             show(way);
+            if (home === '/device' && ticket === null) put({ ...seen, device: true });
             if (search === '?out') show('out');
             else if (way === 'ready' && (search === '?new' || home === '/device')) show(home === '/device' ? 'device' : 'new');
             if (search !== '' && home === '/') history.replaceState(history.state, '', location.pathname);

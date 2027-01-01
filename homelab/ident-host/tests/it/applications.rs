@@ -29,7 +29,7 @@ const NONE: &str = r#"{"clients":[]}"#;
 const INVALID_CLIENT: &[u8] = br#"{"error":"invalid_client"}"#;
 pub(crate) const PASSKEY_ONLY: &str =
     r#","preauthorized":true,"refresh":true,"groups":["staff"],"passkey_only":true"#;
-const WANTED: &str = r#"{"type":"https://ident.rs/problem/step-up","title":"Confirm your sign-in to continue","status":403,"reason":"passkey","detail":"This application takes a passkey only."}"#;
+const WANTED: &str = r#"{"type":"https://ident.rs/problem/step-up","title":"Use a passkey to continue","status":403,"reason":"passkey","detail":"This application takes a passkey only."}"#;
 const TRUSTED: &str = r#","preauthorized":true,"refresh":true,"groups":["staff"]"#;
 
 type Changed<T> = Result<T, ApplicationError>;

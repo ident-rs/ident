@@ -21,6 +21,7 @@ export const fixtures = {
     replaced: { username: 'ada' },
     known: {},
     breached: {},
+    unchecked: {},
     key: { key: 'JBSW Y3DP EHPK 3PXP JBSW Y3DP EHPK 3PXP', uri: 'otpauth://totp/Example:ada?secret=JBSWY3DPEHPK3PXPJBSWY3DPEHPK3PXP&issuer=Example' },
     'key-copied': {},
     'key-uncopied': {},

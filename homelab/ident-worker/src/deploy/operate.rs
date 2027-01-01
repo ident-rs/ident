@@ -13,7 +13,7 @@ use super::cloudflare::api::Failed;
 use super::cloudflare::status::status;
 use super::download::{copy, list, newest, night};
 use super::keys_file::{Keys, Place, mark, marks, used};
-use super::{HASHER, MAIN, beside, rotate, settings, step};
+use super::{HASHER, MAIN, beside, rotate, served_host, settings, step};
 use crate::config::{self, Variable};
 use crate::entropy::source;
 use crate::machine::Machine;
@@ -199,9 +199,7 @@ impl Opened {
         let hashing = names.ok_or_else(|| none(HASHER))?;
         let peppers = versions(&hashing, SecretKind::Pepper);
         let variables = account.deployed(machine)?;
-        let host = variables
-            .get(Variable::Issuer.name())
-            .and_then(|issuer| issuer.strip_prefix("https://"))
+        let host = served_host(&variables)
             .ok_or_else(|| {
                 format!(
                     "The Worker {MAIN} has no address, so this command did not make it. {NOTHING}"

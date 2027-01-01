@@ -1,10 +1,16 @@
 //! What the command tells of a deployment, and that asking changes nothing.
 
+use std::io;
+
+use ident_base::UnixTime;
 use ident_host::Reply;
 
-use super::requests::NO_RIGHT;
+use super::super::health::Health;
+use super::super::keys_file::Place;
+use super::requests::{NO_RIGHT, Request};
 use super::stating::typed;
 use super::{COPY, DIGEST, Fake, HASHER, MAIN, MARK, backed_up, founded, list, run, sent, settled};
+use crate::machine::{Answer, Machine};
 
 type Check = Result<(), String>;
 
@@ -433,5 +439,131 @@ fn help_and_the_version_are_told_without_an_account_and_run_nothing() -> Check {
     machine.shipped = Some(OLD);
     typed(&mut machine, "--version")?;
     says(&machine, &[&format!(", commit {OLD}\n")]);
+    Ok(())
+}
+
+#[derive(Default)]
+struct Recording(String);
+
+impl Machine for Recording {
+    fn say(&mut self, _: &str) {}
+    fn ask(&mut self, _: &str) -> Option<String> {
+        None
+    }
+    fn read(&mut self, _: &str) -> io::Result<String> {
+        Err(io::Error::other("unused"))
+    }
+    fn bytes(&mut self, _: &str) -> io::Result<Vec<u8>> {
+        Err(io::Error::other("unused"))
+    }
+    fn write(&mut self, _: &str, _: &str) -> io::Result<()> {
+        Err(io::Error::other("unused"))
+    }
+    fn attended(&mut self) -> bool {
+        false
+    }
+    fn backups(&mut self) -> Option<String> {
+        None
+    }
+    fn there(&mut self, _: &str) -> io::Result<bool> {
+        Ok(false)
+    }
+    fn names(&mut self, _: &str) -> io::Result<Vec<String>> {
+        Err(io::Error::other("unused"))
+    }
+    fn create(&mut self, _: &str, _: &[(&str, &[u8])]) -> io::Result<()> {
+        Err(io::Error::other("unused"))
+    }
+    fn temporary(&mut self) -> io::Result<String> {
+        Err(io::Error::other("unused"))
+    }
+    fn rename(&mut self, _: &str, _: &str) -> io::Result<()> {
+        Err(io::Error::other("unused"))
+    }
+    fn remove(&mut self, _: &str) {}
+    fn reserve(&mut self, _: &str) -> io::Result<()> {
+        Err(io::Error::other("unused"))
+    }
+    fn digest(&mut self, _: &str) -> io::Result<(u64, String)> {
+        Err(io::Error::other("unused"))
+    }
+    fn publish(&mut self, _: &str, _: &str) -> io::Result<()> {
+        Err(io::Error::other("unused"))
+    }
+    fn discard(&mut self, _: &str) {}
+    fn resolves(&mut self, _: &str) -> io::Result<bool> {
+        Ok(false)
+    }
+    fn token(&mut self) -> Option<String> {
+        None
+    }
+    fn curl(&mut self, config: &str) -> io::Result<Answer> {
+        self.0.push_str(config);
+        Ok(Answer {
+            ok: false,
+            out: Vec::new(),
+            err: String::new(),
+        })
+    }
+    fn build(&mut self) -> io::Result<bool> {
+        Ok(false)
+    }
+    fn shipped(&mut self) -> io::Result<Option<String>> {
+        Ok(None)
+    }
+    fn commit(&mut self) -> Option<String> {
+        None
+    }
+    fn now(&mut self) -> UnixTime {
+        UnixTime::new(0)
+    }
+    fn wait(&mut self, _: u64) {}
+}
+
+#[test]
+fn an_address_stays_one_value_of_what_curl_is_given() -> Check {
+    let mut machine = Recording::default();
+    let given = "id.example.org\"\noutput = \"/f";
+    let _ = Health::of(&mut machine, given);
+    let one = r#"url = "https://id.example.org\"\noutput = \"/f/health""#;
+    assert!(machine.0.contains(one), "{}", machine.0);
+    assert!(machine.0.contains("\ngloboff\n"), "{}", machine.0);
+    let parsed = Request::read(&machine.0)?;
+    assert_eq!(parsed.option("url"), format!("https://{given}/health"));
+    assert_eq!(parsed.option("output"), "");
+    Ok(())
+}
+
+#[test]
+fn an_issuer_that_is_not_a_domain_is_refused() -> Check {
+    for bad in ["../other", "a/b", "a..b", "id.example.org\"\noutput = \"/f"] {
+        let mut machine = settled()?;
+        assert!(
+            matches!(Place::of(&mut machine, bad), Err(ref why) if why.contains("not a domain")),
+            "{bad}"
+        );
+        let issuer = format!("https://{bad}");
+        for command in [
+            "cloudflare status",
+            "cloudflare link",
+            "cloudflare take-away --without-backup",
+            "cloudflare backup --night 2026-12-27",
+        ] {
+            let mut machine = backed_up()?;
+            machine.objects.remove("latest.json");
+            if let Some(main) = machine.workers.get_mut(MAIN) {
+                main.variables
+                    .insert("IDENT_ISSUER".to_owned(), issuer.clone());
+            }
+            let files = machine.files.clone();
+            machine.arguments.clear();
+            let Err(why) = typed(&mut machine, command) else {
+                return Err(format!("{command} took {bad}"));
+            };
+            assert!(why.contains("has no address"), "{command} {bad}: {why}");
+            assert_eq!(machine.files, files, "{command} {bad}");
+            assert!(!machine.arguments.contains(bad), "{command} {bad}");
+        }
+    }
     Ok(())
 }

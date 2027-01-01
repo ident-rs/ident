@@ -4,7 +4,7 @@ use super::super::download::{checked, kept_at, newest};
 use super::super::health::Health;
 use super::super::keys_file::Place;
 use super::super::operate::{versions, when};
-use super::super::{HASHER, MAIN, commit, passwords, shown};
+use super::super::{HASHER, MAIN, commit, passwords, served_host, shown};
 use super::Account;
 use super::take_away::age;
 use crate::config::Variable;
@@ -32,7 +32,7 @@ pub(in crate::deploy) fn status(
     }
     let all = account.deployed(machine)?;
     let issuer = shown::text(&all, Variable::Issuer);
-    let host = issuer.strip_prefix("https://").ok_or_else(|| {
+    let host = served_host(&all).ok_or_else(|| {
         format!("The Worker {MAIN} has no address, so this command did not make it. {NOTHING}")
     })?;
     let runs = match all.get(Variable::Commit.name()) {

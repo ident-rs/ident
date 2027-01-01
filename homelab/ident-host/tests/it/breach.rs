@@ -94,8 +94,8 @@ fn a_range_of_the_length_and_form_of_the_public_service_is_read() -> Check {
 #[test]
 fn every_failed_fetch_answers_unavailable() -> Check {
     let open = Open::new()?;
-    let refused = Ok(Some(Refusal::Unavailable));
-    let (unread, taken) = ((refused, 0), (refused, 1));
+    let unread = (Ok(Some(Refusal::Unchecked)), 0);
+    let taken = (Ok(Some(Refusal::Unavailable)), 1);
     for (answer, ended) in [
         (Err(OutboundError::Unavailable), unread),
         (Ok(Vec::new()), unread),

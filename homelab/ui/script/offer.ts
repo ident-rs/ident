@@ -25,9 +25,17 @@ export const offered = async <S = never>(
     password: string,
     judge: (username: unknown) => S | null = () => null,
     own: Partial<Record<Refusal['reason'], S>> = {},
-): Promise<['key' | 'breached' | Way | S, Fields?]> => {
+): Promise<['key' | 'breached' | 'unchecked' | Way | S, Fields?]> => {
     const start = await request('/api/v1/enrol/pair/start', { password });
-    if ('refusal' in start) return refused<'breached' | Way | S>(start.refusal, { gone: 'ended', breached: 'breached', ...own });
+    if ('refusal' in start) {
+        const unchecked = start.refusal.reason === 'unavailable' && start.refusal.why?.reason === 'unchecked';
+        return refused<'breached' | 'unchecked' | Way | S>(start.refusal, {
+            gone: 'ended',
+            breached: 'breached',
+            ...(unchecked && { unavailable: 'unchecked' }),
+            ...own,
+        });
+    }
     const key = keyOf(member(start.body, 'uri'));
     if (key === null) return ['failed'];
     const other = judge(userOf(key.uri));

@@ -26,6 +26,7 @@ export type Step =
     | 'replaced'
     | 'known'
     | 'breached'
+    | 'unchecked'
     | 'key'
     | 'key-copied'
     | 'key-uncopied'
@@ -56,6 +57,7 @@ export const STEPS: Partial<Record<Step, View>> = {
     replaced: 'over',
     known: 'over',
     breached: 'passkey',
+    unchecked: 'passkey',
     key: 'key',
     'key-copied': 'key',
     'key-uncopied': 'key',

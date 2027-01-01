@@ -1,12 +1,12 @@
 use ident_base::UnixTime;
 use ident_host::{BACKUP_PREFIX, LATEST_BACKUP, LatestBackup, backup_stamp};
+use ident_webauthn_rp::RpId;
 
 use super::cloudflare::Account;
 use super::cloudflare::objects::Unread;
 use super::keys_file::Place;
 use super::operate::when;
-use super::{BUCKET, MAIN};
-use crate::config::Variable;
+use super::{BUCKET, MAIN, served_host};
 use crate::machine::Machine;
 
 const FIRST: &str = "The first is made in the night after `ident cloudflare deploy` has said that it makes them, or by `ident cloudflare backup --now`.";
@@ -204,9 +204,8 @@ fn of_whom(
         return Ok((host, Some(latest)));
     }
     let host = account.deployed(machine).and_then(|all| {
-        let issuer = all.get(Variable::Issuer.name());
-        let host = issuer.and_then(|issuer| issuer.strip_prefix("https://"));
-        host.map(str::to_owned)
+        served_host(&all)
+            .map(str::to_owned)
             .ok_or_else(|| format!("The Worker {MAIN} has no address."))
     });
     let host = host.map_err(|why| {
@@ -285,8 +284,7 @@ pub(super) fn checked(latest: &LatestBackup) -> Result<(String, String), String>
 
 fn parts(latest: &LatestBackup) -> Option<(String, String)> {
     let host = latest.address.strip_prefix("https://")?;
-    let plain = |c: char| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-' || c == '.';
-    let named = !host.starts_with('.') && !host.is_empty() && host.chars().all(plain);
+    let named = RpId::parse(host).ok().is_some();
     let stamps = [false, true].map(|asked| backup_stamp(UnixTime::new(latest.time), asked));
     let mut stamps = stamps.into_iter();
     let stamp = stamps.find(|stamp| latest.name == format!("{BACKUP_PREFIX}{stamp}.age"))?;

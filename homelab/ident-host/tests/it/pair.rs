@@ -336,8 +336,10 @@ fn a_breached_or_unchecked_password_asks_for_no_hash() -> Check {
     assert!(ok(String::from_utf8(body))?.starts_with(breached));
     assert_eq!(hashes(&rig), []);
     *rig.mem.corpus.borrow_mut() = Err(OutboundError::Unavailable);
+    let unchecked = r#"{"type":"https://ident.rs/problem/unavailable","title":"Temporarily unavailable","status":503,"reason":"unchecked","detail":"The password could not be checked against the list of leaked passwords. Try again later."}"#;
     let got = send(&rig, &mut jar, START, &chosen(PASSWORD), 262)?;
-    assert_eq!(got, problem(503, UNAVAILABLE));
+    assert_eq!(got, problem(503, unchecked));
+    silent(&got, &[PASSWORD, "ABF7A", "abf7a"]);
     assert_eq!(hashes(&rig), []);
     Ok(())
 }

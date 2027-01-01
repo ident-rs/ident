@@ -38,6 +38,7 @@ export type State =
     | 'checking'
     | 'added'
     | 'breached'
+    | 'unchecked'
     | 'key'
     | 'key-copied'
     | 'key-uncopied'
