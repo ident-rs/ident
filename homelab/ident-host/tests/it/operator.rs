@@ -14,7 +14,7 @@ use common::{Check, Mem, Rig, Script, address, block_on, lent, ok};
 use ident_accounts::{
     Core, Delivery, Email, FullName, Groups, Invitee, KeyVersion, Role, Username,
 };
-use ident_base::{Secret, Store as _, UnixTime};
+use ident_base::{Entropy, Secret, Store as _, UnixTime};
 use ident_host::{
     Asked, Backup, BackupPlace, Command, CommandError, DEPLOY_KEY, KeyCustody as _, KeyInfo, Left,
     Object, Order, Received, Reply, Rewrapped, Ring, RingEntry, Route, RpcError, SETTLED_SECS,
@@ -353,6 +353,44 @@ fn an_administrator_that_cannot_be_read_is_no_answer() -> Check {
         here.0.script(nth, Script::Fail(RpcError::Store));
         let got = question(here, Order::Administrator, seed)?;
         assert_eq!(got, Ok(Reply::Failed), "{nth}");
+    }
+    Ok(())
+}
+
+struct Named([u8; 16]);
+
+impl Entropy for Named {
+    fn fill(&mut self, out: &mut [u8]) {
+        for (byte, own) in out.iter_mut().zip(self.0.iter().cycle()) {
+            *byte = *own;
+        }
+    }
+}
+
+#[test]
+fn a_command_whose_id_is_the_key_of_another_row_is_refused() -> Check {
+    let member = Member::new()?;
+    let (mem, core) = (&member.site.rig.mem, &member.site.rig.core);
+    let custody = held(&[(1, 7)])?;
+    for (id, good) in [
+        (*b"ident/groups/all", false),
+        (*b"ident/groups/now", false),
+        (*b"ident/hidden/all", false),
+        (*b"ident/messages/\x03", false),
+        (*b"ident/log/\0\0\0\0\0\x09", false),
+        (*b"ident/log/\xff\xff\xff\xff\xff\xff", false),
+        (*b"ident/messages/\x08", true),
+    ] {
+        let command = Command::new(Order::Keys, &mut Named(id));
+        let sealed = command.seal(1, &key(1)?, mem.clock(), &mut seeded(40));
+        let before = rows(mem);
+        let got = run(mem, core, &custody, &sealed.ok_or("not sealed")?)?;
+        if good {
+            assert!(command.is_answered_by(&ok(got)?));
+        } else {
+            assert_eq!(got, Err(CommandError::Refused), "{id:?}");
+            assert_eq!(rows(mem), before);
+        }
     }
     Ok(())
 }

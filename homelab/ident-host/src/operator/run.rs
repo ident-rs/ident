@@ -1,7 +1,7 @@
 use ident_accounts::{
     AccountId, Core, KeyVersion, Refusal, Resealed, Roster, RosterPage, Username,
 };
-use ident_base::{Effect, Slot, UnixTime};
+use ident_base::{Codec as _, Effect, Slot, UnixTime};
 use ident_jose::Kid;
 use ident_oidc_provider::{KeyLead, KeyPurpose};
 
@@ -98,6 +98,10 @@ async fn once<S: Shell>(
 ) -> Result<(), CommandError> {
     let until = UnixTime::new(made).saturating_add(COMMAND_SECS + 1);
     let key = ProviderKey::Command(id);
+    // some ids are the keys of other rows
+    if ProviderKey::decode(&key.encode()).as_ref() != Some(&key) {
+        return Err(CommandError::Refused);
+    }
     let effect = Effect::created(e, key, vec![FORMAT], Some(until));
     match rpc::apply(shell, &Object::Provider, &effect, now).await {
         Ok(Ok(_)) => Ok(()),
