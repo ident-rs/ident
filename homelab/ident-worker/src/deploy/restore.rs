@@ -84,6 +84,7 @@ fn passing<M: Machine, E: From<Failed>>(
     with: impl FnOnce(&mut M, &str) -> Result<(), E>,
 ) -> Result<(), E> {
     let wrong = |e| Failed::Refused {
+        status: 0,
         codes: Vec::new(),
         why: format!("A file in the temporary folder cannot be written: {e}."),
     };

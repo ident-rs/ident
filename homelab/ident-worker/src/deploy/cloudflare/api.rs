@@ -19,6 +19,7 @@ const ASK: &str = "This needs an API token of your Cloudflare account. The log-i
   Account, Workers Scripts: Edit
   Account, Queues: Edit
   Account, Workers R2 Storage: Edit
+  Account, Email Sending: Edit, only if you want it to set up the mail domain
   Zone, Workers Routes: Edit, for the domain of the address
 It is not stored. The variable CLOUDFLARE_API_TOKEN gives it beforehand, and then nothing is asked.
 The token, which this window shows:";
@@ -92,6 +93,7 @@ pub(super) enum To<'a> {
 pub(crate) enum Failed {
     /// Nothing came of it.
     Refused {
+        status: u16,
         codes: Vec<u64>,
         why: String,
     },
@@ -102,6 +104,23 @@ impl Failed {
     /// Whether Cloudflare refused it with one of these codes.
     pub(super) fn is(&self, any: &[u64]) -> bool {
         matches!(self, Self::Refused { codes, .. } if codes.iter().any(|code| any.contains(code)))
+    }
+
+    /// Whether Cloudflare refused it because the token is invalid or lacks a right.
+    pub(super) fn denied(&self) -> bool {
+        match self {
+            Self::Refused { status, codes, .. } => {
+                codes.contains(&NO_RIGHT)
+                    || (matches!(*status, 401 | 403)
+                        && !codes.iter().any(|code| matches!(code, 2043 | 2067)))
+            }
+            Self::Unknown(_) => false,
+        }
+    }
+
+    /// Whether Cloudflare answered 404 or one of these codes.
+    pub(super) fn missing(&self, any: &[u64]) -> bool {
+        matches!(self, Self::Refused { status: 404, .. }) || self.is(any)
     }
 
     /// With a word on what helps where Cloudflare refused it.
@@ -240,7 +259,8 @@ impl Said {
             ""
         };
         let why = format!("Cloudflare refused this with {status}: {said}.{more}");
-        Failed::Refused { codes, why }
+        let status = status.parse().unwrap_or(0);
+        Failed::Refused { status, codes, why }
     }
 }
 
@@ -254,6 +274,7 @@ fn asked(
 ) -> Result<Said, Failed> {
     let how = configuration(method, &format!("{BASE}/{path}"), token, body, to);
     let answer = machine.curl(&how).map_err(|e| Failed::Refused {
+        status: 0,
         codes: Vec::new(),
         why: format!("curl does not start ({e}). Install it, then run this again."),
     })?;

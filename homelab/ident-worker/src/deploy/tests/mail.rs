@@ -1,0 +1,863 @@
+use std::collections::BTreeMap;
+
+use serde::Deserialize;
+use serde_json::from_str;
+
+use super::requests::{NO_RIGHT, good, missing};
+use super::stating::typed;
+use super::{
+    Answer, DIGEST, FIRST, Fake, MAIN, Stop, answer, asked, deploy, founded, listed, run, sent,
+    settled,
+};
+use crate::deploy::cloudflare::mail::MAIL_DOMAIN;
+
+type Check = Result<(), String>;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct MailDomain {
+    pub(super) tag: String,
+    pub(super) enabled: bool,
+    pub(super) dns_fixed: bool,
+}
+
+#[derive(Clone, Default)]
+pub(super) struct MailFake {
+    /// Zone id -> zone name (e.g. `"z1"` -> `"example.org"`).
+    pub(super) zones: BTreeMap<String, String>,
+    pub(super) right: bool,
+    pub(super) read_only: bool,
+    pub(super) bare_delete: bool,
+    /// `(zone_id, domain)` -> sending subdomain state.
+    pub(super) subdomains: BTreeMap<(String, String), MailDomain>,
+    /// `domain` -> raw JSON array items for `preview.errors`.
+    pub(super) conflicts: BTreeMap<String, String>,
+    pub(super) next_tag: usize,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct MailName {
+    name: String,
+}
+
+impl Fake {
+    pub(super) fn mail_got(&self, path: &str) -> Option<Answer> {
+        if let Some(name) = path.strip_prefix("zones?account.id=a1&name=") {
+            let held = self
+                .mail
+                .zones
+                .iter()
+                .filter(|(_, zone)| zone.eq_ignore_ascii_case(name))
+                .map(|(id, zone)| format!(r#"{{"id":"{id}","name":"{zone}"}}"#));
+            return Some(good(&listed(held)));
+        }
+        let rest = path.strip_prefix("zones/")?;
+        let (zone, tail) = rest.split_once('/')?;
+        if tail != "email/sending/subdomains" {
+            return None;
+        }
+        if !self.mail.right {
+            return Some(answer(true, NO_RIGHT));
+        }
+        let held = self
+            .mail
+            .subdomains
+            .iter()
+            .filter(|((z, _), _)| z == zone)
+            .map(|((_, domain), one)| {
+                format!(
+                    r#"{{"tag":"{}","name":"{domain}","enabled":{}}}"#,
+                    one.tag, one.enabled
+                )
+            });
+        Some(good(&listed(held)))
+    }
+
+    pub(super) fn mail_preview(&self, path: &str, body: &str) -> Option<Answer> {
+        let rest = path.strip_prefix("zones/")?;
+        let (zone, tail) = rest.split_once('/')?;
+        if tail != "email/sending/subdomains/preview" || !self.mail.zones.contains_key(zone) {
+            return None;
+        }
+        if !self.mail.right {
+            return Some(answer(true, NO_RIGHT));
+        }
+        let MailName { name } = from_str(body).ok()?;
+        let mx = format!(
+            r#"{{"type":"MX","name":"cf-bounce.{name}","content":"route1.mx.cloudflare.net","priority":10,"ttl":1}}"#
+        );
+        let spf = format!(
+            r#"{{"type":"TXT","name":"cf-bounce.{name}","content":"v=spf1 include:_spf.mx.cloudflare.net ~all","ttl":1}}"#
+        );
+        let dkim = format!(
+            r#"{{"type":"TXT","name":"cf-bounce._domainkey.{name}","content":"v=DKIM1; k=rsa; p=KEY","ttl":1}}"#
+        );
+        let dmarc = format!(
+            r#"{{"type":"TXT","name":"_dmarc.{name}","content":"v=DMARC1; p=reject;","ttl":1}}"#
+        );
+        let errors = match self.mail.conflicts.get(&name) {
+            Some(conflict) => conflict.clone(),
+            None => format!(
+                r#"{{"code":"mx.missing","missing":{mx}}},{{"code":"spf.missing","missing":{spf}}},{{"code":"dkim.missing","missing":{dkim}}},{{"code":"dmarc.missing","missing":{dmarc}}}"#
+            ),
+        };
+        Some(good(&format!(
+            r#"{{"records":[{mx},{spf},{dkim},{dmarc}],"errors":[{errors}]}}"#
+        )))
+    }
+
+    pub(super) fn mail_changed(&mut self, method: &str, path: &str, body: &str) -> Option<Answer> {
+        let rest = path.strip_prefix("zones/")?;
+        let parts: Vec<_> = rest.split('/').collect();
+        let zone = *parts.first()?;
+        if !self.mail.zones.contains_key(zone) {
+            return None;
+        }
+        let named = match (method, parts.get(1..)) {
+            ("POST", Some(["email", "sending", "subdomains"])) => {
+                from_str::<MailName>(body).ok()?.name
+            }
+            _ => String::new(),
+        };
+        let at = self.changes.len();
+        let call = format!("{method} {path} {named}");
+        self.changes.push(call.trim_end().to_owned());
+        let lost = Answer {
+            ok: false,
+            out: b"\n000".to_vec(),
+            err: "curl: (52) Empty reply from server".to_owned(),
+        };
+        if matches!(self.stop, Some(Stop::Before(stop)) if stop == at) {
+            return Some(lost);
+        }
+        let said = if !self.mail.right || self.mail.read_only {
+            answer(true, NO_RIGHT)
+        } else {
+            match (method, parts.get(1..)) {
+                ("POST", Some(["email", "sending", "subdomains"])) => {
+                    let MailName { name } = from_str(body).ok()?;
+                    let key = (zone.to_owned(), name.clone());
+                    let tag = match self.mail.subdomains.get_mut(&key) {
+                        Some(existing) => {
+                            existing.enabled = true;
+                            existing.tag.clone()
+                        }
+                        None => {
+                            self.mail.next_tag += 1;
+                            let tag = format!("sub{}", self.mail.next_tag);
+                            self.mail.subdomains.insert(
+                                key,
+                                MailDomain {
+                                    tag: tag.clone(),
+                                    enabled: true,
+                                    dns_fixed: false,
+                                },
+                            );
+                            tag
+                        }
+                    };
+                    good(&format!(
+                        r#"{{"tag":"{tag}","name":"{name}","enabled":true}}"#
+                    ))
+                }
+                ("POST", Some(["email", "sending", "subdomains", id, "dns"])) => {
+                    let found = self
+                        .mail
+                        .subdomains
+                        .iter_mut()
+                        .find(|((z, _), one)| z == zone && one.tag == *id);
+                    match found {
+                        Some((_, one)) => {
+                            one.dns_fixed = true;
+                            good(r#"{"status":"ready","records":[]}"#)
+                        }
+                        None => missing(2_033, "sending subdomain not found"),
+                    }
+                }
+                ("DELETE", Some(["email", "sending", "subdomains", id])) => {
+                    let found = self
+                        .mail
+                        .subdomains
+                        .iter()
+                        .find(|((z, _), one)| z == zone && one.tag == *id)
+                        .map(|(key, _)| key.clone());
+                    match found {
+                        Some(key) => {
+                            self.mail.subdomains.remove(&key);
+                            if self.mail.bare_delete {
+                                answer(true, "\n204")
+                            } else {
+                                good("null")
+                            }
+                        }
+                        None => missing(2_033, "sending subdomain not found"),
+                    }
+                }
+                _ => return None,
+            }
+        };
+        let after = matches!(self.stop, Some(Stop::After(stop)) if stop == at);
+        Some(if after { lost } else { said })
+    }
+}
+
+fn with_mail_zone(mut machine: Fake) -> Fake {
+    machine
+        .mail
+        .zones
+        .insert("z1".to_owned(), "example.org".to_owned());
+    machine.mail.right = true;
+    machine
+}
+
+fn mail_mark(machine: &Fake) -> Option<String> {
+    sent(machine).variables.get(MAIL_DOMAIN).cloned()
+}
+
+#[test]
+fn a_missing_subdomain_is_previewed_made_and_marked_as_ours() -> Check {
+    let mut machine = with_mail_zone(Fake::new());
+    run(
+        &mut machine,
+        &format!("{FIRST} --mail-from signin@id.example.org --dry-run"),
+    )?;
+    for word in [
+        "sets up the mail domain id.example.org",
+        "MX cf-bounce.id.example.org 10 route1.mx.cloudflare.net",
+        "TXT cf-bounce.id.example.org v=spf1 include:_spf.mx.cloudflare.net ~all",
+        "TXT cf-bounce._domainkey.id.example.org",
+        "TXT _dmarc.id.example.org",
+        "This was a dry run: nothing was changed.",
+    ] {
+        assert!(machine.said.contains(word), "{word}:\n{}", machine.said);
+    }
+    assert!(machine.mail.subdomains.is_empty());
+    assert!(machine.changes.is_empty());
+
+    machine.said.clear();
+    run(
+        &mut machine,
+        &format!("{FIRST} --mail-from signin@id.example.org"),
+    )?;
+    let entry = machine
+        .mail
+        .subdomains
+        .get(&("z1".to_owned(), "id.example.org".to_owned()))
+        .ok_or("subdomain not created")?;
+    assert!(entry.enabled && entry.dns_fixed);
+    assert_eq!(
+        mail_mark(&machine).as_deref(),
+        Some("id.example.org z1 sub1")
+    );
+    assert_eq!(
+        sent(&machine)
+            .variables
+            .get("IDENT_MAIL_FROM")
+            .map(String::as_str),
+        Some("signin@id.example.org")
+    );
+    Ok(())
+}
+
+#[test]
+fn a_domain_that_is_there_already_is_left_alone_and_never_marked_ours() -> Check {
+    let mut machine = with_mail_zone(founded()?);
+    machine.dns = Some(true);
+    machine.mail.subdomains.insert(
+        ("z1".to_owned(), "id.example.org".to_owned()),
+        MailDomain {
+            tag: "preexisting".to_owned(),
+            enabled: true,
+            dns_fixed: true,
+        },
+    );
+    run(&mut machine, "--yes --mail-from signin@id.example.org")?;
+    assert!(
+        machine.said.contains("is set up for Email Sending already"),
+        "{}",
+        machine.said
+    );
+    assert_eq!(mail_mark(&machine), None);
+    assert!(!machine.changes.iter().any(|c| c.contains("email/sending")));
+
+    machine.said.clear();
+    run(&mut machine, "--yes --mail-from none")?;
+    assert!(
+        machine
+            .said
+            .contains("was not made by this command, so it stays"),
+        "{}",
+        machine.said
+    );
+    assert!(
+        machine
+            .mail
+            .subdomains
+            .contains_key(&("z1".to_owned(), "id.example.org".to_owned()))
+    );
+    Ok(())
+}
+
+#[test]
+fn a_dns_conflict_stops_before_anything_changes_and_names_the_record() -> Check {
+    let mut machine = with_mail_zone(founded()?);
+    machine.dns = Some(true);
+    machine.mail.conflicts.insert(
+        "id.example.org".to_owned(),
+        r#"{"code":"mx.foreign","existing":{"type":"MX","name":"cf-bounce.id.example.org","content":"mail.other.example","priority":20}}"#.to_owned(),
+    );
+    machine.changes.clear();
+    let why = run(&mut machine, "--yes --mail-from signin@id.example.org")
+        .err()
+        .unwrap_or_default();
+    for word in [
+        "conflicts with DNS records",
+        "MX cf-bounce.id.example.org 20 mail.other.example",
+        "mx.foreign",
+        "Nothing was changed.",
+    ] {
+        assert!(why.contains(word), "{word}: {why}");
+    }
+    assert!(machine.changes.is_empty(), "{:?}", machine.changes);
+    assert!(machine.mail.subdomains.is_empty());
+    Ok(())
+}
+
+#[test]
+fn without_email_sending_permission_deploy_still_works_and_names_the_dashboard() -> Check {
+    let mut machine = founded()?;
+    machine.dns = Some(true);
+    machine
+        .mail
+        .zones
+        .insert("z1".to_owned(), "example.org".to_owned());
+    machine.mail.right = false;
+    run(&mut machine, "--yes --mail-from signin@id.example.org")?;
+    for word in [
+        "Account, Email Sending: Edit",
+        "Compute, Email Service, Email Sending",
+    ] {
+        assert!(machine.said.contains(word), "{word}:\n{}", machine.said);
+    }
+    assert_eq!(mail_mark(&machine), None);
+    assert_eq!(
+        sent(&machine)
+            .variables
+            .get("IDENT_MAIL_FROM")
+            .map(String::as_str),
+        Some("signin@id.example.org")
+    );
+    Ok(())
+}
+
+#[test]
+fn a_read_only_token_refusal_does_not_leave_a_pending_mark_behind() -> Check {
+    let mut machine = with_mail_zone(founded()?);
+    machine.dns = Some(true);
+    machine.mail.read_only = true;
+    let why = run(&mut machine, "--yes --mail-from signin@id.example.org")
+        .err()
+        .unwrap_or_default();
+    assert!(why.contains("Account, Email Sending: Edit"), "{why}");
+    assert_eq!(mail_mark(&machine), None);
+    assert_eq!(sent(&machine).variables.get("IDENT_MAIL_FROM"), None);
+    Ok(())
+}
+
+#[test]
+fn an_apex_mail_domain_warns_and_yes_alone_is_not_enough() -> Check {
+    let mut machine = with_mail_zone(founded()?);
+    machine.dns = Some(true);
+    machine.changes.clear();
+    let why = run(&mut machine, "--yes --mail-from signin@example.org")
+        .err()
+        .unwrap_or_default();
+    assert!(
+        machine.said.contains("concerns all mail of example.org"),
+        "{}",
+        machine.said
+    );
+    assert!(why.contains("--yes alone does not confirm it"), "{why}");
+    assert!(machine.changes.is_empty());
+    assert!(machine.mail.subdomains.is_empty());
+
+    machine.said.clear();
+    machine.answers = vec!["example.org"];
+    run(&mut machine, "--yes --mail-from signin@example.org")?;
+    assert_eq!(mail_mark(&machine).as_deref(), Some("example.org z1 sub1"));
+    assert!(
+        machine
+            .mail
+            .subdomains
+            .contains_key(&("z1".to_owned(), "example.org".to_owned()))
+    );
+    Ok(())
+}
+
+#[test]
+fn turning_mail_off_stops_sending_then_deletes_the_domain_then_clears_the_mark() -> Check {
+    for bare in [false, true] {
+        let mut machine = with_mail_zone(founded()?);
+        machine.dns = Some(true);
+        machine.mail.bare_delete = bare;
+        run(&mut machine, "--yes --mail-from signin@id.example.org")?;
+        assert_eq!(
+            mail_mark(&machine).as_deref(),
+            Some("id.example.org z1 sub1")
+        );
+
+        machine.changes.clear();
+        machine.uploads.clear();
+        machine.said.clear();
+        run(&mut machine, "--yes --mail-from none")?;
+        assert!(
+            machine
+                .said
+                .contains("deletes the mail domain id.example.org"),
+            "{}",
+            machine.said
+        );
+        assert!(
+            machine.said.contains("Another program may send from it"),
+            "{}",
+            machine.said
+        );
+        assert!(machine.mail.subdomains.is_empty());
+        assert_eq!(mail_mark(&machine), None);
+        assert_eq!(sent(&machine).variables.get("IDENT_MAIL_FROM"), None);
+
+        // Order: Worker stops sending first, then DELETE subdomain, then final Worker clears mark.
+        let delete_at = machine
+            .changes
+            .iter()
+            .position(|c| c == "DELETE zones/z1/email/sending/subdomains/sub1")
+            .ok_or("no DELETE call")?;
+        let first_put = machine
+            .changes
+            .iter()
+            .position(|c| c == "PUT workers/scripts/ident")
+            .ok_or("no first PUT")?;
+        let last_put = machine
+            .changes
+            .iter()
+            .rposition(|c| c == "PUT workers/scripts/ident")
+            .ok_or("no last PUT")?;
+        assert!(
+            first_put < delete_at && delete_at < last_put,
+            "{:?}",
+            machine.changes
+        );
+        let first_meta = &machine.mains()[0];
+        assert!(!first_meta.contains("IDENT_MAIL_FROM"));
+        assert!(first_meta.contains("MAIL_DOMAIN"));
+        let last_meta = machine.mains().last().copied().unwrap_or_default();
+        assert!(!last_meta.contains("MAIL_DOMAIN"));
+    }
+    Ok(())
+}
+
+#[test]
+fn take_away_lists_and_deletes_our_mail_domain_before_the_worker() -> Check {
+    let mut machine = with_mail_zone(founded()?);
+    machine.dns = Some(true);
+    machine.mail.bare_delete = true;
+    run(&mut machine, "--yes --mail-from signin@id.example.org")?;
+    assert!(
+        machine
+            .mail
+            .subdomains
+            .contains_key(&("z1".to_owned(), "id.example.org".to_owned()))
+    );
+
+    machine.changes.clear();
+    machine.said.clear();
+    machine.answers = vec!["id.example.org"];
+    typed(&mut machine, "cloudflare take-away --without-backup")?;
+    assert!(
+        machine
+            .said
+            .contains("the mail domain id.example.org and its Email Sending DNS records"),
+        "{}",
+        machine.said
+    );
+    assert!(
+        machine.said.contains("Another program may send from it")
+            || machine.said.contains("another program may send from it"),
+        "{}",
+        machine.said
+    );
+    assert!(machine.mail.subdomains.is_empty());
+    let mail_del = machine
+        .changes
+        .iter()
+        .position(|c| c == "DELETE zones/z1/email/sending/subdomains/sub1")
+        .ok_or("no mail DELETE")?;
+    let worker_del = machine
+        .changes
+        .iter()
+        .position(|c| c.starts_with("DELETE workers/scripts/ident"))
+        .ok_or("no worker DELETE")?;
+    assert!(mail_del < worker_del, "{:?}", machine.changes);
+    Ok(())
+}
+
+#[test]
+fn a_mismatched_id_leaves_the_domain_alone_on_both_undos() -> Check {
+    for take_away in [false, true] {
+        let mut machine = with_mail_zone(founded()?);
+        machine.dns = Some(true);
+        run(&mut machine, "--yes --mail-from signin@id.example.org")?;
+        // Simulate someone deleting and recreating the sending subdomain with a different id.
+        machine.mail.subdomains.insert(
+            ("z1".to_owned(), "id.example.org".to_owned()),
+            MailDomain {
+                tag: "recreated-elsewhere".to_owned(),
+                enabled: true,
+                dns_fixed: true,
+            },
+        );
+        machine.changes.clear();
+        machine.said.clear();
+        if take_away {
+            machine.answers = vec!["id.example.org"];
+            typed(&mut machine, "cloudflare take-away --without-backup")?;
+        } else {
+            run(&mut machine, "--yes --mail-from none")?;
+            assert_eq!(mail_mark(&machine), None);
+        }
+        assert!(
+            machine
+                .said
+                .contains("id at Cloudflare is not the one this command made"),
+            "{}",
+            machine.said
+        );
+        assert!(
+            machine
+                .mail
+                .subdomains
+                .contains_key(&("z1".to_owned(), "id.example.org".to_owned()))
+        );
+        assert!(!machine.changes.iter().any(|c| c.contains("email/sending")));
+    }
+    Ok(())
+}
+
+#[test]
+fn changing_sender_domain_sets_up_the_new_one_before_removing_the_old_one() -> Check {
+    let mut machine = with_mail_zone(founded()?);
+    machine.dns = Some(true);
+    run(&mut machine, "--yes --mail-from signin@a.example.org")?;
+    assert_eq!(
+        mail_mark(&machine).as_deref(),
+        Some("a.example.org z1 sub1")
+    );
+
+    machine.changes.clear();
+    machine.said.clear();
+    run(&mut machine, "--yes --mail-from signin@b.example.org")?;
+    assert!(
+        !machine
+            .mail
+            .subdomains
+            .contains_key(&("z1".to_owned(), "a.example.org".to_owned()))
+    );
+    assert!(
+        machine
+            .mail
+            .subdomains
+            .contains_key(&("z1".to_owned(), "b.example.org".to_owned()))
+    );
+    assert_eq!(
+        mail_mark(&machine).as_deref(),
+        Some("b.example.org z1 sub2")
+    );
+
+    let create_b = machine
+        .changes
+        .iter()
+        .position(|c| c == "POST zones/z1/email/sending/subdomains b.example.org")
+        .ok_or("no create b")?;
+    let fix_b = machine
+        .changes
+        .iter()
+        .position(|c| c == "POST zones/z1/email/sending/subdomains/sub2/dns")
+        .ok_or("no fix b")?;
+    let delete_a = machine
+        .changes
+        .iter()
+        .position(|c| c == "DELETE zones/z1/email/sending/subdomains/sub1")
+        .ok_or("no delete a")?;
+    assert!(
+        create_b < fix_b && fix_b < delete_a,
+        "{:?}",
+        machine.changes
+    );
+    Ok(())
+}
+
+#[test]
+fn stopping_before_or_after_any_mail_call_finishes_on_the_same_command() -> Check {
+    let clone_from = |src: &Fake| -> Result<Fake, String> {
+        let mut m = with_mail_zone(settled()?);
+        m.dns = Some(true);
+        m.workers.clone_from(&src.workers);
+        m.mail = src.mail.clone();
+        m.changes.clear();
+        Ok(m)
+    };
+
+    // 1. Create a missing subdomain on an existing deployment.
+    let base = {
+        let mut machine = with_mail_zone(settled()?);
+        machine.dns = Some(true);
+        machine
+    };
+    let flags = "--yes --mail-from signin@id.example.org";
+    let mut whole = clone_from(&base)?;
+    run(&mut whole, flags)?;
+    let steps = whole.changes.len();
+    for stop in (0..steps).flat_map(|at| [Stop::Before(at), Stop::After(at)]) {
+        let mut machine = clone_from(&base)?;
+        machine.stop = Some(stop);
+        let why = deploy(&mut machine, "t", &asked(flags))
+            .err()
+            .unwrap_or_default();
+        assert!(
+            why.contains("Run the same command again"),
+            "{stop:?}: {why}"
+        );
+        machine.stop = None;
+        run(&mut machine, flags)?;
+        assert_eq!(machine.workers, whole.workers, "create {stop:?}");
+        assert_eq!(
+            machine.mail.subdomains, whole.mail.subdomains,
+            "create {stop:?}"
+        );
+    }
+
+    // 2. Switch from a.example.org (ours) to b.example.org (missing).
+    let switched_base = {
+        let mut m = with_mail_zone(settled()?);
+        m.dns = Some(true);
+        run(&mut m, "--yes --mail-from signin@a.example.org")?;
+        m
+    };
+    let switch_flags = "--yes --mail-from signin@b.example.org";
+    let mut whole_switch = clone_from(&switched_base)?;
+    run(&mut whole_switch, switch_flags)?;
+    let switch_steps = whole_switch.changes.len();
+    for stop in (0..switch_steps).flat_map(|at| [Stop::Before(at), Stop::After(at)]) {
+        let mut machine = clone_from(&switched_base)?;
+        machine.stop = Some(stop);
+        let why = deploy(&mut machine, "t", &asked(switch_flags))
+            .err()
+            .unwrap_or_default();
+        assert!(
+            why.contains("Run the same command again"),
+            "switch {stop:?}: {why}"
+        );
+        machine.stop = None;
+        run(&mut machine, switch_flags)?;
+        assert_eq!(machine.workers, whole_switch.workers, "switch {stop:?}");
+        assert_eq!(
+            machine.mail.subdomains, whole_switch.mail.subdomains,
+            "switch {stop:?}"
+        );
+    }
+
+    // 3. Turn mail off (`--mail-from none`).
+    let off_flags = "--yes --mail-from none";
+    let mut whole_off = clone_from(&whole)?;
+    run(&mut whole_off, off_flags)?;
+    let off_steps = whole_off.changes.len();
+    for stop in (0..off_steps).flat_map(|at| [Stop::Before(at), Stop::After(at)]) {
+        let mut machine = clone_from(&whole)?;
+        machine.stop = Some(stop);
+        let why = deploy(&mut machine, "t", &asked(off_flags))
+            .err()
+            .unwrap_or_default();
+        assert!(
+            why.contains("Run the same command again"),
+            "off {stop:?}: {why}"
+        );
+        machine.stop = None;
+        run(&mut machine, off_flags)?;
+        assert_eq!(machine.workers, whole_off.workers, "off {stop:?}");
+        assert_eq!(
+            machine.mail.subdomains, whole_off.mail.subdomains,
+            "off {stop:?}"
+        );
+    }
+
+    // 4. Take away after a stop at any step.
+    let mut whole_gone = clone_from(&whole)?;
+    whole_gone.answers = vec!["id.example.org"];
+    typed(&mut whole_gone, "cloudflare take-away --without-backup")?;
+    let away_steps = whole_gone.changes.len();
+    for stop in (0..away_steps).flat_map(|at| [Stop::Before(at), Stop::After(at)]) {
+        let mut machine = clone_from(&whole)?;
+        machine.stop = Some(stop);
+        machine.answers = vec!["id.example.org"];
+        let why = typed(&mut machine, "cloudflare take-away --without-backup")
+            .err()
+            .unwrap_or_default();
+        assert!(!why.is_empty(), "take-away {stop:?}");
+        machine.stop = None;
+        machine.answers = vec!["id.example.org"];
+        typed(
+            &mut machine,
+            "cloudflare take-away --address id.example.org --without-backup",
+        )?;
+        assert!(machine.workers.is_empty(), "take-away {stop:?}");
+        assert!(machine.mail.subdomains.is_empty(), "take-away {stop:?}");
+    }
+
+    // 5. First deploy with mail stopped at any step finishes with a setup link and our mark.
+    let first_flags = format!("{FIRST} --mail-from signin@id.example.org");
+    let mut whole_first = with_mail_zone(Fake::new());
+    run(&mut whole_first, &first_flags)?;
+    let first_steps = whole_first.changes.len();
+    for stop in (0..first_steps).flat_map(|at| [Stop::Before(at), Stop::After(at)]) {
+        let mut machine = with_mail_zone(Fake::new());
+        machine.stop = Some(stop);
+        let why = deploy(&mut machine, "t", &asked(&first_flags))
+            .err()
+            .unwrap_or_default();
+        assert!(
+            why.contains("Run the same command again"),
+            "first {stop:?}: {why}"
+        );
+        machine.stop = None;
+        machine.said.clear();
+        run(&mut machine, &first_flags)?;
+        let expected = if matches!(stop, Stop::After(at) if at + 1 == first_steps) {
+            "ident cloudflare deploy --new-link"
+        } else {
+            "https://id.example.org/setup#"
+        };
+        assert!(
+            machine.said.contains(expected),
+            "first {stop:?}: {}",
+            machine.said
+        );
+        assert!(
+            machine.secret(MAIN, DIGEST).is_some(),
+            "first {stop:?}: no setup digest"
+        );
+        assert_eq!(
+            mail_mark(&machine).as_deref(),
+            Some("id.example.org z1 sub1"),
+            "first {stop:?}"
+        );
+        assert_eq!(
+            machine.mail.subdomains, whole_first.mail.subdomains,
+            "first {stop:?}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn disabled_subdomains_other_conflicts_and_unowned_take_away_are_handled() -> Check {
+    // Re-enabling a disabled subdomain marks it ours and fixes its DNS.
+    let mut machine = with_mail_zone(settled()?);
+    machine.dns = Some(true);
+    machine.mail.subdomains.insert(
+        ("z1".to_owned(), "id.example.org".to_owned()),
+        MailDomain {
+            tag: "old-disabled".to_owned(),
+            enabled: false,
+            dns_fixed: false,
+        },
+    );
+    run(&mut machine, "--yes --mail-from signin@id.example.org")?;
+    let sub = machine
+        .mail
+        .subdomains
+        .get(&("z1".to_owned(), "id.example.org".to_owned()))
+        .ok_or("missing re-enabled subdomain")?;
+    assert!(sub.enabled && sub.dns_fixed);
+    assert_eq!(
+        mail_mark(&machine).as_deref(),
+        Some("id.example.org z1 old-disabled")
+    );
+
+    // Switching to a domain that is already enabled deletes ours and never claims the other.
+    machine.mail.subdomains.insert(
+        ("z1".to_owned(), "other.example.org".to_owned()),
+        MailDomain {
+            tag: "already".to_owned(),
+            enabled: true,
+            dns_fixed: true,
+        },
+    );
+    run(&mut machine, "--yes --mail-from signin@other.example.org")?;
+    assert!(
+        !machine
+            .mail
+            .subdomains
+            .contains_key(&("z1".to_owned(), "id.example.org".to_owned()))
+    );
+    assert!(
+        machine
+            .mail
+            .subdomains
+            .contains_key(&("z1".to_owned(), "other.example.org".to_owned()))
+    );
+    assert_eq!(mail_mark(&machine), None);
+
+    // Take-away leaves an unowned mail domain alone and tells where to remove it.
+    machine.said.clear();
+    machine.answers = vec!["id.example.org"];
+    typed(&mut machine, "cloudflare take-away --without-backup")?;
+    assert!(
+        machine
+            .said
+            .contains("other.example.org was not made by this command, so it stays"),
+        "{}",
+        machine.said
+    );
+    assert!(
+        machine
+            .mail
+            .subdomains
+            .contains_key(&("z1".to_owned(), "other.example.org".to_owned()))
+    );
+
+    // Multiple conflict codes stop before changing anything and name their records.
+    for (json, word) in [
+        (
+            r#"{"code":"spf.multiple","multiple":[{"type":"TXT","name":"cf-bounce.id.example.org","content":"v=spf1 a ~all"},{"type":"TXT","name":"cf-bounce.id.example.org","content":"v=spf1 mx ~all"}]}"#,
+            "spf.multiple",
+        ),
+        (
+            r#"{"code":"dkim.conflict","existing":{"type":"TXT","name":"cf-bounce._domainkey.id.example.org","content":"v=DKIM1; p=OLD"}}"#,
+            "dkim.conflict",
+        ),
+        (
+            r#"{"code":"dmarc.multiple","multiple":[{"type":"TXT","name":"_dmarc.id.example.org","content":"v=DMARC1; p=none;"}]}"#,
+            "dmarc.multiple",
+        ),
+        (
+            r#"{"code":"sending_subdomain.conflict","conflicting_subdomain":"*.example.org"}"#,
+            "*.example.org",
+        ),
+    ] {
+        let mut m = with_mail_zone(settled()?);
+        m.dns = Some(true);
+        m.mail
+            .conflicts
+            .insert("id.example.org".to_owned(), json.to_owned());
+        m.changes.clear();
+        let why = run(&mut m, "--yes --mail-from signin@id.example.org")
+            .err()
+            .unwrap_or_default();
+        assert!(why.contains(word), "{word}: {why}");
+        assert!(m.changes.is_empty(), "{word}: {:?}", m.changes);
+    }
+
+    // MAIL_DOMAIN is ignored by Worker config parsing (no IDENT_ prefix).
+    assert_eq!(crate::config::variable(MAIL_DOMAIN), Ok(None));
+    Ok(())
+}

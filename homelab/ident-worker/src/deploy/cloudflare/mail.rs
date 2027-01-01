@@ -1,0 +1,734 @@
+//! Onboarding and removing a Cloudflare Email Sending domain for `--mail-from`.
+
+use std::collections::BTreeMap;
+
+use ident_webauthn_rp::RpId;
+use serde::{Deserialize, Serialize};
+
+use super::super::{AGAIN, Variables, step};
+use super::api::{Body, Failed, Method};
+use super::{Account, json};
+use crate::config::Variable;
+use crate::machine::Machine;
+
+/// The sending domain that this command made, with its zone and Cloudflare's id once created.
+/// Without `IDENT_`, or a Worker of a release before it would refuse it.
+pub(in crate::deploy) const MAIL_DOMAIN: &str = "MAIL_DOMAIN";
+
+const DASHBOARD: &str = "Compute, Email Service, Email Sending";
+const RIGHT: &str = "Account, Email Sending: Edit";
+const NO_SENDING_SUBDOMAIN: [u64; 1] = [2_033];
+const MISSING_CODES: [&str; 4] = ["mx.missing", "spf.missing", "dkim.missing", "dmarc.missing"];
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(in crate::deploy) struct Mark {
+    pub(in crate::deploy) domain: String,
+    pub(in crate::deploy) zone: String,
+    /// `None` while the create is under way; `Some(tag)` once Cloudflare gave its id.
+    pub(in crate::deploy) id: Option<String>,
+}
+
+impl Mark {
+    fn encode(&self) -> String {
+        match &self.id {
+            Some(id) => format!("{} {} {id}", self.domain, self.zone),
+            None => format!("{} {}", self.domain, self.zone),
+        }
+    }
+
+    fn parse(text: &str) -> Option<Self> {
+        let mut parts = text.split_ascii_whitespace();
+        let domain = parts.next()?.to_ascii_lowercase();
+        let zone = parts.next()?.to_owned();
+        let id = parts.next().map(str::to_owned);
+        if parts.next().is_some() {
+            return None;
+        }
+        RpId::parse(&domain).ok()?;
+        (is_plain_id(&zone) && id.as_deref().is_none_or(is_plain_id)).then_some(Self {
+            domain,
+            zone,
+            id,
+        })
+    }
+}
+
+fn is_plain_id(text: &str) -> bool {
+    !text.is_empty()
+        && text
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_'))
+}
+
+pub(in crate::deploy) fn parse_marks(all: &Variables) -> Vec<Mark> {
+    let Some(raw) = all.get(MAIL_DOMAIN) else {
+        return Vec::new();
+    };
+    raw.split(';').filter_map(Mark::parse).collect()
+}
+
+pub(in crate::deploy) fn write_marks(all: &mut Variables, marks: &[Mark]) {
+    let mut kept: Vec<Mark> = Vec::new();
+    for mark in marks {
+        if let Some(held) = kept
+            .iter_mut()
+            .find(|one| one.domain == mark.domain && one.zone == mark.zone)
+        {
+            if held.id.is_none() && mark.id.is_some() {
+                held.id.clone_from(&mark.id);
+            }
+        } else {
+            kept.push(mark.clone());
+        }
+    }
+    if kept.is_empty() {
+        all.remove(MAIL_DOMAIN);
+    } else {
+        let joined: Vec<_> = kept.iter().map(Mark::encode).collect();
+        all.insert(MAIL_DOMAIN.to_owned(), joined.join(";"));
+    }
+}
+
+pub(in crate::deploy) fn sender_domain(all: &Variables) -> Option<String> {
+    let from = all.get(Variable::MailFrom.name())?;
+    let (_, domain) = from.split_once('@')?;
+    let domain = domain.to_ascii_lowercase();
+    RpId::parse(&domain).ok().map(|_| domain)
+}
+
+#[derive(Deserialize)]
+struct Zone {
+    id: String,
+    name: String,
+}
+
+#[derive(Clone, Deserialize)]
+struct Subdomain {
+    tag: String,
+    name: String,
+    enabled: bool,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+pub(in crate::deploy) struct Record {
+    #[serde(rename = "type")]
+    kind: Option<String>,
+    name: Option<String>,
+    content: Option<String>,
+    priority: Option<u16>,
+}
+
+impl Record {
+    fn shown(&self) -> String {
+        let kind = self.kind.as_deref().unwrap_or("record");
+        let name = self.name.as_deref().unwrap_or("");
+        let content = self.content.as_deref().unwrap_or("");
+        match self.priority {
+            Some(priority) => format!("{kind} {name} {priority} {content}"),
+            None => format!("{kind} {name} {content}"),
+        }
+    }
+}
+
+#[derive(Deserialize)]
+struct Issue {
+    code: String,
+    conflicting_subdomain: Option<String>,
+    existing: Option<Record>,
+    missing: Option<Record>,
+    #[serde(default)]
+    multiple: Vec<Record>,
+}
+
+impl Issue {
+    fn is_missing(&self) -> bool {
+        MISSING_CODES.contains(&self.code.as_str())
+    }
+
+    fn conflict_lines(&self) -> Vec<String> {
+        let mut lines = Vec::new();
+        if let Some(existing) = &self.existing {
+            lines.push(format!("{} ({})", existing.shown(), self.code));
+        }
+        for one in &self.multiple {
+            lines.push(format!("{} ({})", one.shown(), self.code));
+        }
+        if let Some(subdomain) = &self.conflicting_subdomain {
+            lines.push(format!("sending domain {subdomain} ({})", self.code));
+        }
+        if lines.is_empty() {
+            lines.push(self.code.clone());
+        }
+        lines
+    }
+}
+
+#[derive(Deserialize)]
+struct Preview {
+    #[serde(default)]
+    records: Vec<Record>,
+    #[serde(default)]
+    errors: Vec<Issue>,
+}
+
+#[derive(Serialize)]
+struct Named<'a> {
+    name: &'a str,
+}
+
+fn suffixes(domain: &str) -> Vec<&str> {
+    let mut all = Vec::new();
+    let mut rest = domain;
+    while rest.contains('.') {
+        all.push(rest);
+        let Some((_, tail)) = rest.split_once('.') else {
+            break;
+        };
+        rest = tail;
+    }
+    all
+}
+
+fn zone_for(
+    machine: &mut impl Machine,
+    account: &Account,
+    domain: &str,
+) -> Result<Option<Zone>, Failed> {
+    for candidate in suffixes(domain) {
+        let path = format!("zones?account.id={}&name={candidate}", account.id());
+        let zones: Vec<Zone> = account.zone_get(machine, &path)?;
+        if let Some(zone) = zones
+            .into_iter()
+            .find(|zone| zone.name.eq_ignore_ascii_case(candidate) && is_plain_id(&zone.id))
+        {
+            return Ok(Some(zone));
+        }
+    }
+    Ok(None)
+}
+
+fn list_subdomains(
+    machine: &mut impl Machine,
+    account: &Account,
+    zone: &str,
+) -> Result<Vec<Subdomain>, Failed> {
+    let path = format!("zones/{zone}/email/sending/subdomains");
+    account.zone_get(machine, &path)
+}
+
+fn preview_subdomain(
+    machine: &mut impl Machine,
+    account: &Account,
+    zone: &str,
+    domain: &str,
+) -> Result<Preview, Failed> {
+    let path = format!("zones/{zone}/email/sending/subdomains/preview");
+    let body = json(&Named { name: domain })?;
+    account.zone_post(machine, &path, &Body::Json(&body))
+}
+
+pub(in crate::deploy) fn create_subdomain(
+    machine: &mut impl Machine,
+    account: &Account,
+    zone: &str,
+    domain: &str,
+) -> Result<String, Failed> {
+    let path = format!("zones/{zone}/email/sending/subdomains");
+    let body = json(&Named { name: domain })?;
+    let made: Subdomain = account.zone_post(machine, &path, &Body::Json(&body))?;
+    if !is_plain_id(&made.tag) {
+        return Err(Failed::Unknown(
+            "Cloudflare returned a sending domain id that this command does not read.".to_owned(),
+        ));
+    }
+    Ok(made.tag)
+}
+
+pub(in crate::deploy) fn fix_dns(
+    machine: &mut impl Machine,
+    account: &Account,
+    zone: &str,
+    id: &str,
+) -> Result<(), Failed> {
+    let path = format!("zones/{zone}/email/sending/subdomains/{id}/dns");
+    account.zone_send(machine, Method::Post, &path, &Body::None)
+}
+
+pub(in crate::deploy) fn delete_subdomain(
+    machine: &mut impl Machine,
+    account: &Account,
+    zone: &str,
+    id: &str,
+) -> Result<(), Failed> {
+    let path = format!("zones/{zone}/email/sending/subdomains/{id}");
+    match account.zone_send(machine, Method::Delete, &path, &Body::None) {
+        Ok(()) => Ok(()),
+        Err(why) if why.missing(&NO_SENDING_SUBDOMAIN) => Ok(()),
+        Err(why) => Err(why),
+    }
+}
+
+#[derive(Default)]
+pub(in crate::deploy) enum Make {
+    #[default]
+    None,
+    AlreadyThere(String),
+    Create {
+        domain: String,
+        zone: String,
+        apex: bool,
+        records: Vec<Record>,
+        /// True when an earlier run already wrote the pending mark before stopping.
+        pending: bool,
+    },
+    /// An earlier run recorded the pending mark and created the domain before stopping.
+    Finish {
+        domain: String,
+        zone: String,
+        tag: String,
+    },
+    NoRight(String),
+    NoZone(String),
+}
+
+pub(in crate::deploy) struct Removal {
+    pub(in crate::deploy) domain: String,
+    pub(in crate::deploy) zone: String,
+    pub(in crate::deploy) id: String,
+}
+
+#[derive(Default)]
+pub(in crate::deploy) struct MailPlan {
+    pub(in crate::deploy) make: Make,
+    pub(in crate::deploy) remove: Vec<Removal>,
+    pub(in crate::deploy) kept: Vec<String>,
+    /// Marks that stay on the Worker after the deploy completes.
+    pub(in crate::deploy) keep_marks: Vec<Mark>,
+    /// Marks that stay on the Worker until removals finish, then go.
+    pub(in crate::deploy) old_marks: Vec<Mark>,
+}
+
+struct Cached {
+    zones: BTreeMap<String, Result<Vec<Subdomain>, bool>>,
+}
+
+impl Cached {
+    fn new() -> Self {
+        Self {
+            zones: BTreeMap::new(),
+        }
+    }
+
+    fn list(
+        &mut self,
+        machine: &mut impl Machine,
+        account: &Account,
+        zone: &str,
+    ) -> Result<Option<&[Subdomain]>, String> {
+        if !self.zones.contains_key(zone) {
+            let entry = match list_subdomains(machine, account, zone) {
+                Ok(all) => Ok(all),
+                Err(why) if why.denied() => Err(true),
+                Err(why) => {
+                    return Err(format!(
+                        "The mail domains in Cloudflare Email Sending could not be read. Nothing was changed.\n\n{}",
+                        String::from(why)
+                    ));
+                }
+            };
+            self.zones.insert(zone.to_owned(), entry);
+        }
+        Ok(self
+            .zones
+            .get(zone)
+            .and_then(|res| res.as_ref().ok())
+            .map(Vec::as_slice))
+    }
+}
+
+impl MailPlan {
+    pub(in crate::deploy) fn look(
+        machine: &mut impl Machine,
+        account: &Account,
+        before: Option<&Variables>,
+        all: &Variables,
+    ) -> Result<Self, String> {
+        let before_marks = before.map(parse_marks).unwrap_or_default();
+        let before_sender = before.and_then(sender_domain);
+        let wanted = sender_domain(all);
+        let mut plan = Self::default();
+        let mut cache = Cached::new();
+
+        if let Some(domain) = &wanted {
+            let own = before_marks.iter().find(|mark| mark.domain == *domain);
+            plan.inspect_wanted(machine, account, domain, own, &mut cache)?;
+        }
+
+        for mark in &before_marks {
+            if wanted.as_deref() == Some(mark.domain.as_str()) {
+                continue;
+            }
+            match cache.list(machine, account, &mark.zone)? {
+                None => {
+                    plan.keep_marks.push(mark.clone());
+                    plan.kept.push(format!(
+                        "The mail domain {} stays: this token lacks {RIGHT}. Remove it in the dashboard under {DASHBOARD}, or run this again with that right.",
+                        mark.domain
+                    ));
+                }
+                Some(list) => {
+                    let found = list
+                        .iter()
+                        .find(|one| one.name.eq_ignore_ascii_case(&mark.domain) && one.enabled);
+                    if let Some(sub) = found {
+                        let fits = mark.id.as_deref().is_none_or(|id| id == sub.tag);
+                        if fits && is_plain_id(&sub.tag) {
+                            plan.remove.push(Removal {
+                                domain: mark.domain.clone(),
+                                zone: mark.zone.clone(),
+                                id: sub.tag.clone(),
+                            });
+                            plan.old_marks.push(mark.clone());
+                        } else {
+                            plan.kept.push(format!(
+                                "The mail domain {} stays, since its id at Cloudflare is not the one this command made. Remove it in the dashboard under {DASHBOARD}, if nothing uses it.",
+                                mark.domain
+                            ));
+                        }
+                    }
+                }
+            }
+        }
+
+        if let Some(old) = before_sender
+            && wanted.as_deref() != Some(old.as_str())
+            && !before_marks.iter().any(|mark| mark.domain == old)
+        {
+            plan.kept.push(format!(
+                "The mail domain {old} was not made by this command, so it stays. Remove it in the dashboard under {DASHBOARD}, if nothing uses it."
+            ));
+        }
+
+        Ok(plan)
+    }
+
+    fn inspect_wanted(
+        &mut self,
+        machine: &mut impl Machine,
+        account: &Account,
+        domain: &str,
+        own: Option<&Mark>,
+        cache: &mut Cached,
+    ) -> Result<(), String> {
+        let zone = match zone_for(machine, account, domain) {
+            Ok(Some(zone)) => zone,
+            Ok(None) => {
+                if let Some(mark) = own {
+                    self.keep_marks.push(mark.clone());
+                }
+                self.make = Make::NoZone(domain.to_owned());
+                return Ok(());
+            }
+            Err(why) if why.denied() => {
+                if let Some(mark) = own {
+                    self.keep_marks.push(mark.clone());
+                }
+                self.make = Make::NoRight(domain.to_owned());
+                return Ok(());
+            }
+            Err(why) => {
+                return Err(format!(
+                    "The Cloudflare zone for the mail domain {domain} could not be read. Nothing was changed.\n\n{}",
+                    String::from(why)
+                ));
+            }
+        };
+        let Some(list) = cache.list(machine, account, &zone.id)? else {
+            if let Some(mark) = own {
+                self.keep_marks.push(mark.clone());
+            }
+            self.make = Make::NoRight(domain.to_owned());
+            return Ok(());
+        };
+        let found = list
+            .iter()
+            .find(|one| one.name.eq_ignore_ascii_case(domain) && one.enabled);
+        if let Some(sub) = found {
+            match own {
+                Some(mark)
+                    if mark.zone == zone.id && mark.id.as_deref() == Some(sub.tag.as_str()) =>
+                {
+                    self.keep_marks.push(mark.clone());
+                    self.make = Make::None;
+                }
+                Some(mark)
+                    if mark.zone == zone.id && mark.id.is_none() && is_plain_id(&sub.tag) =>
+                {
+                    self.make = Make::Finish {
+                        domain: domain.to_owned(),
+                        zone: zone.id,
+                        tag: sub.tag.clone(),
+                    };
+                }
+                _ => {
+                    self.make = Make::AlreadyThere(domain.to_owned());
+                }
+            }
+            return Ok(());
+        }
+
+        let preview = match preview_subdomain(machine, account, &zone.id, domain) {
+            Ok(preview) => preview,
+            Err(why) if why.denied() => {
+                if let Some(mark) = own {
+                    self.keep_marks.push(mark.clone());
+                }
+                self.make = Make::NoRight(domain.to_owned());
+                return Ok(());
+            }
+            Err(why) => {
+                return Err(format!(
+                    "The DNS records for the mail domain {domain} could not be previewed. Nothing was changed.\n\n{}",
+                    String::from(why)
+                ));
+            }
+        };
+        let conflicts: Vec<_> = preview
+            .errors
+            .iter()
+            .filter(|issue| !issue.is_missing())
+            .flat_map(Issue::conflict_lines)
+            .collect();
+        if !conflicts.is_empty() {
+            return Err(format!(
+                "The mail domain {domain} conflicts with DNS records that are there already:\n  {}\nThis command never replaces or merges existing mail records. Fix them yourself or choose another sender domain. Nothing was changed.",
+                conflicts.join("\n  ")
+            ));
+        }
+        let missing: Vec<_> = preview
+            .errors
+            .into_iter()
+            .filter_map(|issue| issue.missing)
+            .collect();
+        let records = if missing.is_empty() {
+            preview.records
+        } else {
+            missing
+        };
+        let apex = domain.eq_ignore_ascii_case(&zone.name);
+        let pending = own.is_some_and(|mark| mark.zone == zone.id && mark.id.is_none());
+        self.make = Make::Create {
+            domain: domain.to_owned(),
+            zone: zone.id,
+            apex,
+            records,
+            pending,
+        };
+        Ok(())
+    }
+
+    pub(in crate::deploy) fn lines(&self) -> Vec<String> {
+        let mut out = Vec::new();
+        match &self.make {
+            Make::None => {}
+            Make::AlreadyThere(domain) => {
+                out.push(format!(
+                    "The mail domain {domain} is set up for Email Sending already, so this command leaves it as it is and will not remove it later."
+                ));
+            }
+            Make::Finish { domain, .. } => {
+                out.push(format!(
+                    "It finishes setting up the mail domain {domain} in Cloudflare Email Sending."
+                ));
+            }
+            Make::Create {
+                domain,
+                apex,
+                records,
+                ..
+            } => {
+                if records.is_empty() {
+                    out.push(format!(
+                        "It enables the mail domain {domain} in Cloudflare Email Sending."
+                    ));
+                } else {
+                    let list: Vec<_> = records
+                        .iter()
+                        .map(|rec| format!("  {}", rec.shown()))
+                        .collect();
+                    out.push(format!(
+                        "It sets up the mail domain {domain} in Cloudflare Email Sending with these DNS records:\n{}",
+                        list.join("\n")
+                    ));
+                }
+                if *apex {
+                    out.push(format!(
+                        "WARNING: {domain} is the apex of its zone. An SPF or DMARC record there concerns all mail of {domain}. Only go on if nothing else sends mail for {domain}, or these records fit it."
+                    ));
+                }
+            }
+            Make::NoRight(domain) => {
+                out.push(format!(
+                    "This token cannot check or set up the mail domain {domain}: that needs {RIGHT}. If {domain} is not onboarded yet, onboard it in the dashboard under {DASHBOARD}."
+                ));
+            }
+            Make::NoZone(domain) => {
+                out.push(format!(
+                    "This token sees no zone for the mail domain {domain}. Onboard it in the dashboard under {DASHBOARD}, or give the token access to its zone."
+                ));
+            }
+        }
+        for one in &self.remove {
+            out.push(format!(
+                "It deletes the mail domain {} and its Email Sending DNS records, after the Worker stops sending from it. Another program may send from it by now, which this command cannot see.",
+                one.domain
+            ));
+        }
+        out.extend(self.kept.iter().cloned());
+        out
+    }
+
+    /// At the apex of a zone, `--yes` alone is not enough.
+    pub(in crate::deploy) fn confirm_apex(&self, machine: &mut impl Machine) -> Result<(), String> {
+        let Make::Create {
+            domain, apex: true, ..
+        } = &self.make
+        else {
+            return Ok(());
+        };
+        if !machine.attended() {
+            return Err(format!(
+                "Setting up the apex mail domain {domain} changes DNS that concerns all mail of {domain}, so it needs confirmation at a terminal. (--yes alone does not confirm it.) Nothing was changed."
+            ));
+        }
+        let question = format!(
+            "\n{domain} is the apex of its zone, and an SPF or DMARC record there concerns all mail of {domain}. Type {domain} to go on (Enter alone stops):"
+        );
+        let answer = machine.ask(&question).unwrap_or_default();
+        if answer.trim().eq_ignore_ascii_case(domain) {
+            return Ok(());
+        }
+        Err(format!(
+            "Stopped: setting up the apex mail domain {domain} requires typing {domain}. (--yes alone does not confirm it.) Nothing was changed."
+        ))
+    }
+
+    pub(in crate::deploy) fn remove_all(
+        &self,
+        machine: &mut impl Machine,
+        account: &Account,
+    ) -> Result<(), String> {
+        for one in &self.remove {
+            let what = format!("Deleting the mail domain {}", one.domain);
+            step(machine, &what, |machine| {
+                delete_subdomain(machine, account, &one.zone, &one.id)
+            })?;
+        }
+        Ok(())
+    }
+}
+
+/// What `take-away` finds of the deployment's mail domain.
+#[derive(Default)]
+pub(in crate::deploy) struct LeavingMail {
+    pub(in crate::deploy) remove: Vec<Removal>,
+    pub(in crate::deploy) kept: Vec<String>,
+}
+
+impl LeavingMail {
+    pub(in crate::deploy) fn look(
+        machine: &mut impl Machine,
+        account: &Account,
+        main: Option<&Variables>,
+    ) -> Result<Self, String> {
+        let Some(main) = main else {
+            return Ok(Self::default());
+        };
+        let marks = parse_marks(main);
+        let sender = sender_domain(main);
+        let mut out = Self::default();
+        let mut cache = Cached::new();
+
+        for mark in &marks {
+            match cache.list(machine, account, &mark.zone)? {
+                None => {
+                    out.kept.push(format!(
+                        "The mail domain {} stays: this token lacks {RIGHT}. Remove it in the dashboard under {DASHBOARD}.",
+                        mark.domain
+                    ));
+                }
+                Some(list) => {
+                    let found = list
+                        .iter()
+                        .find(|one| one.name.eq_ignore_ascii_case(&mark.domain) && one.enabled);
+                    if let Some(sub) = found {
+                        let fits = mark.id.as_deref().is_none_or(|id| id == sub.tag);
+                        if fits && is_plain_id(&sub.tag) {
+                            out.remove.push(Removal {
+                                domain: mark.domain.clone(),
+                                zone: mark.zone.clone(),
+                                id: sub.tag.clone(),
+                            });
+                        } else {
+                            out.kept.push(format!(
+                                "The mail domain {} stays, since its id at Cloudflare is not the one this command made. Remove it in the dashboard under {DASHBOARD}, if nothing uses it.",
+                                mark.domain
+                            ));
+                        }
+                    }
+                }
+            }
+        }
+
+        if let Some(sender) = sender
+            && !marks.iter().any(|mark| mark.domain == sender)
+        {
+            out.kept.push(format!(
+                "The mail domain {sender} was not made by this command, so it stays. Remove it in the dashboard under {DASHBOARD}, if nothing uses it."
+            ));
+        }
+
+        Ok(out)
+    }
+
+    pub(in crate::deploy) fn names(&self) -> Vec<String> {
+        self.remove
+            .iter()
+            .map(|one| {
+                format!(
+                    "the mail domain {} and its Email Sending DNS records (another program may send from it by now, which this command cannot see)",
+                    one.domain
+                )
+            })
+            .collect()
+    }
+
+    pub(in crate::deploy) fn delete(
+        &self,
+        machine: &mut impl Machine,
+        account: &Account,
+    ) -> Result<(), String> {
+        for one in &self.remove {
+            let what = format!("Deleting the mail domain {}", one.domain);
+            step(machine, &what, |machine| {
+                delete_subdomain(machine, account, &one.zone, &one.id)
+            })?;
+        }
+        Ok(())
+    }
+}
+
+/// Format a refusal from `create_subdomain` when the token lacked write permission.
+pub(in crate::deploy) fn create_failed(domain: &str, why: Failed) -> String {
+    if why.denied() {
+        format!(
+            "Setting up the mail domain {domain} was refused: this token needs {RIGHT}. Give it that right and run this again, or onboard {domain} in the dashboard under {DASHBOARD}.\n\n{}",
+            String::from(why)
+        )
+    } else {
+        format!(
+            "Setting up the mail domain {domain}: this did not work.\n\n{}\n\n{AGAIN}",
+            String::from(why)
+        )
+    }
+}
