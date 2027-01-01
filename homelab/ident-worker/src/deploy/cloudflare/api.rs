@@ -284,8 +284,9 @@ fn answered(
 ) -> Result<Vec<u8>, Failed> {
     let said = asked(machine, token, method, path, body, To::Here)?;
     let envelope = serde_json::from_slice::<Envelope>(&said.body);
-    // of a Worker that is deleted, the description says that nothing comes back
-    let bare = matches!(method, Method::Delete) && said.status == "200" && said.body.is_empty();
+    // nothing comes back for a Worker that is deleted (200) and for a domain (204)
+    let done = matches!(said.status.as_str(), "200" | "204");
+    let bare = matches!(method, Method::Delete) && done && said.body.is_empty();
     if said.ok && (bare || envelope.is_ok_and(|all| all.success)) {
         return Ok(said.body);
     }

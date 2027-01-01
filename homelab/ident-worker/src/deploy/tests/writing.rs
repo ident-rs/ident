@@ -262,7 +262,10 @@ impl Fake {
         let gone = match *parts {
             ["workers", "domains", id] => {
                 let host = id.strip_prefix("of-")?;
-                self.domains.remove(host).map(drop)
+                if self.domains.remove(host).is_some() {
+                    return Some(answer(true, "\n204"));
+                }
+                None
             }
             ["workers", "scripts", name] => {
                 let (name, forced) = match name.strip_suffix("?force=true") {
