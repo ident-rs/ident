@@ -24,6 +24,7 @@ const wordsOf = (device: boolean) => ({
     spent: 'The history of this service takes no more today, so nothing is set up yet. Delete the passkey if you just made one, and try again after midnight UTC. Ask the person who runs this service for a new link then.',
     known: 'This device has a passkey for you already. Sign in with it.',
     breached: 'This password is on a list of stolen ones. Choose another.',
+    unchecked: 'This password could not be checked against the list of leaked passwords, so it was not set. Try again later.',
     'key-copied': 'Key copied.',
     'key-uncopied': 'Copying did not work. Type the key into your app.',
     miscoded: 'This code does not fit. Type the newest one, and check the clock of the device it is on.',
@@ -65,7 +66,7 @@ export const Enrolment = <S extends string>({ seen: given, words, acts, children
     const on = view === 'passkey';
     return (
         <>
-            <Says said={given.said} words={{ ...wordsOf(device), ...words }} refers={['failed', 'lost'] as (S | At)[]} />
+            <Says said={given.said} words={{ ...wordsOf(device), ...words }} refers={['failed', 'lost', 'unchecked'] as (S | At)[]} />
             {children}
             <Place on={on}>
                 <p {...(on && COMES)}>{device ? 'This adds a device to your account at' : 'Set up your sign-in to'} <Service />{whose !== '' && <> as <strong>{whose}</strong></>}.</p>

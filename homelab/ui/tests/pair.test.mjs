@@ -15,7 +15,7 @@ const PASSWORD = 'correct horse battery';
 const URI = 'otpauth://totp/Ident%20demo:ada?secret=JBSWY3DPEHPK3PXPJB&issuer=Ident%20demo&algorithm=SHA1&digits=6&period=30';
 
 const json = (body) => () => new Response(JSON.stringify(body));
-const problem = (slug, status, headers) => () => new Response(JSON.stringify({ type: `https://ident.rs/problem/${slug}`, title: 'A title', status }), { status, headers });
+const problem = (slug, status, headers, more = {}) => () => new Response(JSON.stringify({ type: `https://ident.rs/problem/${slug}`, title: 'A title', status, ...more }), { status, headers });
 const silent = () => Promise.reject(new TypeError('no network'));
 
 const over = (t, answers) => {
@@ -111,6 +111,7 @@ test('a setup takes a password, shows its key and ends with a code', async (t) =
 test('a setup says why a password or a code is not taken, and marks the field', async (t) => {
     for (const [press, path, answer, want, marked] of [
         ['password', START, problem('breached', 422), 'breached', [[], ['password']]],
+        ['password', START, problem('unavailable', 503, undefined, { reason: 'unchecked', detail: 'Could not check.' }), 'unchecked', [[]]],
         ['password', START, problem('unavailable', 503), 'busy', [[]]],
         ['password', START, problem('gone', 410), 'ended', [[]]],
         ['password', START, problem('cookieless', 400), 'cookieless', [[]]],

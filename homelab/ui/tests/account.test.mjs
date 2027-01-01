@@ -19,7 +19,7 @@ const PROOF = ['POST /api/v1/login/passkey/start {}', 'POST /api/v1/step-up/pass
 
 const json = (body) => () => new Response(JSON.stringify(body));
 const gone = () => new Response(null, { status: 204 });
-const problem = (slug, status, headers) => () => new Response(JSON.stringify({ type: `https://ident.rs/problem/${slug}`, title: 'A title', status }), { status, headers });
+const problem = (slug, status, headers, more = {}) => () => new Response(JSON.stringify({ type: `https://ident.rs/problem/${slug}`, title: 'A title', status, ...more }), { status, headers });
 const silent = () => Promise.reject(new TypeError('no network'));
 const STALE = problem('step-up', 403);
 
@@ -392,6 +392,7 @@ test('a password counts once a code of its key is taken', async (t) => {
 test('a password that is refused, or an enrolment that is over, sets nothing', async (t) => {
     for (const [change, want] of [
         [{ 'POST /api/v1/enrol/pair/start': problem('breached', 422) }, 'breached'],
+        [{ 'POST /api/v1/enrol/pair/start': problem('unavailable', 503, undefined, { reason: 'unchecked', detail: 'Could not check.' }) }, 'unchecked'],
         [{ 'POST /api/v1/enrol/pair/start': problem('unavailable', 503) }, 'busy'],
         [{ 'POST /api/v1/enrol/pair/start': problem('gone', 410) }, 'over'],
     ]) {

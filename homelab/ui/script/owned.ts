@@ -39,6 +39,7 @@ const SAYS: Partial<Record<State, Says>> = {
     checking: 'Checking.',
     added: 'Passkey added.',
     breached: 'This password is on a list of stolen ones. Choose another.',
+    unchecked: { text: 'This password could not be checked against the list of leaked passwords, so it was not set. Try again later.', refers: true },
     'key-copied': 'Key copied.',
     'key-uncopied': 'Copying did not work. Type the key into your app.',
     miscoded: 'This code does not fit. Type the newest one, and check the clock of the device it is on.',

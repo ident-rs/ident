@@ -101,7 +101,7 @@ impl ProblemType {
             Refusal::LastAdmin => Self::LastAdmin,
             Refusal::Taken => Self::Taken,
             Refusal::Breached => Self::Breached,
-            Refusal::Unavailable => Self::Unavailable,
+            Refusal::Unchecked | Refusal::Unavailable => Self::Unavailable,
             Refusal::Missing => Self::Missing,
             Refusal::Full => Self::Full,
             Refusal::Busy => Self::Busy,
@@ -191,6 +191,14 @@ pub(crate) fn refused(kind: ProblemType) -> Response<Vec<u8>> {
 pub(crate) fn refusing(refusal: Refusal) -> Response<Vec<u8>> {
     match refusal {
         Refusal::NoPasskey => passkey_wanted("Confirm with a passkey to change a role."),
+        Refusal::Unchecked => explained(
+            ProblemType::Unavailable,
+            &Why {
+                member: None,
+                reason: "unchecked",
+                detail: "The password could not be checked against the list of leaked passwords. Try again later.",
+            },
+        ),
         refusal => refused(ProblemType::of(refusal)),
     }
 }
@@ -286,5 +294,15 @@ mod tests {
                 .as_bytes()
             );
         }
+    }
+
+    #[test]
+    fn an_unchecked_password_explains_what_could_not_be_done() {
+        let got = refusing(Refusal::Unchecked);
+        assert_eq!(got.status().as_u16(), 503);
+        assert_eq!(
+            got.body().as_slice(),
+            br#"{"type":"https://ident.rs/problem/unavailable","title":"Temporarily unavailable","status":503,"reason":"unchecked","detail":"The password could not be checked against the list of leaked passwords. Try again later."}"#
+        );
     }
 }
