@@ -135,6 +135,7 @@ It keeps the accounts, the keys and every setting that you do not give. At the e
 - Its command has no word `cloudflare`, so step 1 is `ident backup --now` there, and it still needs Wrangler. The new one does not, and takes no log-in of Wrangler: make [a token](#an-api-token) first.
 - A service in no group was seen by everybody, and is seen by nobody after the update. The page Services names each of them to the administrators, until you pick its groups or say there that nobody shall see it.
 - An `apps.json` with `"groups": "everybody"`, also the one that is deployed, is refused before anything changes. On the page People, first put whom you let in into a group. Then write its name there, such as `["family"]`, and deploy with `--clients`.
+- A group that only an application reads, and that no service or application in ident names, has to be made on the page Groups before anybody can be invited or put into it.
 
 ### Go back
 
