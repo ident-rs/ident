@@ -113,3 +113,26 @@ pub(crate) fn private_info(key: &Private) -> (Fam, usize) {
         Private::MlDsa65(_) => (Fam::Akp, 0),
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use core::mem::needs_drop;
+
+    use super::Private;
+
+    const fn wipes<T>(_: fn(T) -> Private) -> bool {
+        needs_drop::<T>()
+    }
+
+    // needs_drop is always true of a key on the heap, so RSA is not here
+    #[test]
+    fn a_private_key_of_a_fixed_size_is_wiped_on_drop() {
+        assert!(wipes(Private::P256));
+        assert!(wipes(Private::P384));
+        #[cfg(feature = "es512")]
+        assert!(wipes(Private::P521));
+        assert!(wipes(Private::Ed25519));
+        #[cfg(feature = "ml-dsa")]
+        assert!(needs_drop::<ml_dsa::ExpandedSigningKey<ml_dsa::MlDsa65>>());
+    }
+}

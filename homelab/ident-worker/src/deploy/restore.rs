@@ -10,6 +10,7 @@ use ident_oidc_provider::IssuerUrl;
 use ident_webauthn_rp::RpId;
 
 use super::cloudflare::api::Failed;
+use super::cloudflare::mail;
 use super::cloudflare::objects::Unread;
 use super::cloudflare::upload::{Own, Upload};
 use super::cloudflare::{Account, Storage};
@@ -84,6 +85,7 @@ fn passing<M: Machine, E: From<Failed>>(
     with: impl FnOnce(&mut M, &str) -> Result<(), E>,
 ) -> Result<(), E> {
     let wrong = |e| Failed::Refused {
+        status: 0,
         codes: Vec::new(),
         why: format!("A file in the temporary folder cannot be written: {e}."),
     };
@@ -753,9 +755,10 @@ This makes the Worker {MAIN}, with the hashing Worker {HASHER} beside it, out of
                 "\nThe applications of {count} people could not be told that their logins from before have ended. There they stay signed in until that ends by itself."
             ),
         };
+        let mail = mail::restored_note(machine, self.account, &self.all).unwrap_or_default();
         machine.say(&format!(
             "
-Done: https://{} serves again.{tidied}{untold}
+Done: https://{} serves again.{tidied}{untold}{mail}
 {GONE_SINCE}
 {}
 Everybody but the administrators whom you chose is held until one of these opens their account. How: {}.

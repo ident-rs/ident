@@ -128,6 +128,9 @@ impl Fake {
         request: &Request,
     ) -> Option<Answer> {
         let parts = &request.parts;
+        if path.starts_with("zones/") {
+            return self.mail_changed(method, path, body);
+        }
         let path = path.strip_prefix("accounts/a1/")?;
         let named = match (method, path) {
             ("POST", "queues") => from_str::<Queue>(body).ok()?.queue_name,

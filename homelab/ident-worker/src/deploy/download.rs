@@ -7,6 +7,7 @@ use super::cloudflare::objects::Unread;
 use super::keys_file::Place;
 use super::operate::when;
 use super::{BUCKET, MAIN, served_host};
+use crate::config::Variable;
 use crate::machine::Machine;
 
 const FIRST: &str = "The first is made in the night after `ident cloudflare deploy` has said that it makes them, or by `ident cloudflare backup --now`.";
@@ -123,15 +124,25 @@ Keep a copy of the folder {} away from this computer.",
     }
 }
 
-fn placed(machine: &mut impl Machine, host: &str) -> Result<Place, String> {
+fn placed(
+    machine: &mut impl Machine,
+    host: &str,
+    recipient: Option<&String>,
+) -> Result<Place, String> {
     let place = Place::of(machine, host)?;
-    if place.held() {
-        return Ok(place);
+    if !place.held() {
+        return Err(format!(
+            "This computer has no keys file for {host}, and a backup is of no use without it. Copy its folder to {} and run this again.",
+            place.folder
+        ));
     }
-    Err(format!(
-        "This computer has no keys file for {host}, and a backup is of no use without it. Copy its folder to {} and run this again.",
-        place.folder
-    ))
+    if !place.is_of(machine, recipient) {
+        return Err(format!(
+            "The backup is sealed for another secret line than that of the folder {}. Look for the folder and the paper of the run that made this deployment.",
+            place.folder
+        ));
+    }
+    Ok(place)
 }
 
 /// Gives the domain that it is of.
@@ -141,13 +152,7 @@ pub(super) fn copy(
     latest: &LatestBackup,
 ) -> Result<String, String> {
     let (host, stamp) = checked(latest)?;
-    let place = placed(machine, &host)?;
-    if !place.is_of(machine, Some(&latest.recipient)) {
-        return Err(format!(
-            "The backup is sealed for another secret line than that of the folder {}. Look for the folder and the paper of the run that made this deployment.",
-            place.folder
-        ));
-    }
+    let place = placed(machine, &host, Some(&latest.recipient))?;
     let one = One {
         name: &latest.name,
         stamp: &stamp,
@@ -192,26 +197,29 @@ fn nights(machine: &mut impl Machine, account: &Account) -> Result<Vec<(String, 
     Ok(all)
 }
 
-/// The domain that the backups are of, and the last of them where the bucket names it.
+/// The domain that the backups are of, their recipient, and the last of them where the bucket names it.
 fn of_whom(
     machine: &mut impl Machine,
     account: &Account,
-) -> Result<(String, Option<LatestBackup>), String> {
+) -> Result<(String, Option<String>, Option<LatestBackup>), String> {
     if let Some(note) = note(machine, account)?
-        && let Ok(latest) = serde_json::from_slice(&note)
+        && let Ok(latest) = serde_json::from_slice::<LatestBackup>(&note)
         && let Ok((host, _)) = checked(&latest)
     {
-        return Ok((host, Some(latest)));
+        let recipient = Some(latest.recipient.clone());
+        return Ok((host, recipient, Some(latest)));
     }
-    let host = account.deployed(machine).and_then(|all| {
-        served_host(&all)
+    let found = account.deployed(machine).and_then(|all| {
+        let host = served_host(&all)
             .map(str::to_owned)
-            .ok_or_else(|| format!("The Worker {MAIN} has no address."))
+            .ok_or_else(|| format!("The Worker {MAIN} has no address."))?;
+        let recipient = all.get(Variable::ExportTo.name()).cloned();
+        Ok((host, recipient))
     });
-    let host = host.map_err(|why| {
+    let (host, recipient) = found.map_err(|why| {
         format!("Neither the bucket nor a Worker {MAIN} says which address these backups are of. Download the one you want in the dashboard under R2, {BUCKET}, {BACKUP_PREFIX}, and give its path to `ident cloudflare restore --from`.\n\n{why}")
     })?;
-    Ok((host, None))
+    Ok((host, recipient, None))
 }
 
 fn lines(all: &[(String, u64)], here: impl Fn(&str) -> bool) -> String {
@@ -224,9 +232,14 @@ fn lines(all: &[(String, u64)], here: impl Fn(&str) -> bool) -> String {
 
 pub(super) fn list(machine: &mut impl Machine, account: &Account) -> Result<(), String> {
     let all = nights(machine, account)?;
-    let place = of_whom(machine, account).and_then(|(host, _)| Place::of(machine, &host));
+    let place = of_whom(machine, account).and_then(|(host, recipient, _)| {
+        let place = Place::of(machine, &host)?;
+        Ok((place, recipient))
+    });
     let mut held = Vec::new();
-    if let Ok(place) = place {
+    if let Ok((place, recipient)) = place
+        && place.is_of(machine, recipient.as_ref())
+    {
         for (stamp, bytes) in &all {
             let digest = machine.digest(&kept_at(&place, stamp));
             if digest.is_ok_and(|(length, _)| length == *bytes) {
@@ -256,11 +269,11 @@ pub(super) fn night(
         ));
     };
     let name = format!("{BACKUP_PREFIX}{stamp}.age");
-    let (host, latest) = of_whom(machine, account)?;
+    let (host, recipient, latest) = of_whom(machine, account)?;
     if let Some(latest) = latest.filter(|latest| latest.name == name) {
         return copy(machine, account, &latest);
     }
-    let place = placed(machine, &host)?;
+    let place = placed(machine, &host, recipient.as_ref())?;
     let one = One {
         name: &name,
         stamp,

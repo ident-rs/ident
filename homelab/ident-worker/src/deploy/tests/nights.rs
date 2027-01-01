@@ -59,6 +59,13 @@ fn the_nights_are_listed_the_newest_first_and_nothing_else_of_the_bucket() -> Ch
     let next = "ident cloudflare backup --night 2026-12-27\n";
     assert!(machine.said.ends_with(next), "{}", machine.said);
     assert_eq!(machine.files, files);
+
+    machine
+        .files
+        .insert(format!("{FOLDER}/recipient.txt"), "age1other".to_owned());
+    machine.said.clear();
+    typed(&mut machine, "cloudflare backup --list")?;
+    assert!(!machine.said.contains("in your folder"), "{}", machine.said);
     Ok(())
 }
 
@@ -95,7 +102,7 @@ fn the_night_that_was_asked_for_is_copied_and_no_other() -> Check {
 #[test]
 fn a_night_that_is_not_there_or_does_not_arrive_leaves_no_file() -> Check {
     type Case = (fn(&mut Fake), &'static str, &'static str);
-    let cases: [Case; 8] = [
+    let cases: [Case; 10] = [
         (|_| {}, "2026-12-24", "It has these:\n  2026-12-27 "),
         (|_| {}, "../../2026-12-24", "no backup \"../../2026-12-24\""),
         (
@@ -127,6 +134,22 @@ fn a_night_that_is_not_there_or_does_not_arrive_leaves_no_file() -> Check {
             |machine| machine.remove(FOLDER),
             "2026-12-25",
             "no keys file for",
+        ),
+        (
+            |machine| {
+                let recipient = format!("{FOLDER}/recipient.txt");
+                machine.files.insert(recipient, "age1other".to_owned());
+            },
+            "2026-12-25",
+            "another secret line",
+        ),
+        (
+            |machine| {
+                machine.objects.remove("latest.json");
+                set(machine, &[("IDENT_EXPORT_TO", "age1other")]);
+            },
+            "2026-12-25",
+            "another secret line",
         ),
     ];
     for (change, night, word) in cases {
@@ -271,7 +294,7 @@ fn set(machine: &mut Fake, all: &[(&str, &str)]) {
 #[test]
 fn settings_that_cannot_be_told_are_not_written_over_and_the_backup_is_there() -> Check {
     type Case = (fn(&mut Fake), &'static str);
-    let cases: [Case; 4] = [
+    let cases: [Case; 5] = [
         (|machine| machine.workers.clear(), "could not be read"),
         (
             |machine| machine.broken = (1, "/deployments", NO_RIGHT),
@@ -288,6 +311,10 @@ fn settings_that_cannot_be_told_are_not_written_over_and_the_backup_is_there() -
             "is not at https://id.example.org",
         ),
         (
+            |machine| set(machine, &[("IDENT_EXPORT_TO", "age1other")]),
+            "is not that of the Worker ident",
+        ),
+        (
             |machine| set(machine, &[("IDENT_RESTORE", "x")]),
             "A restore into this deployment is not over",
         ),
@@ -297,12 +324,15 @@ fn settings_that_cannot_be_told_are_not_written_over_and_the_backup_is_there() -
         machine
             .files
             .insert(SETTINGS.to_owned(), "before".to_owned());
+        machine.files.insert(LIST.to_owned(), "apps".to_owned());
         change(&mut machine);
         typed(&mut machine, "cloudflare backup")?;
         let held = machine.files.get(COPY).map(|text| hashed(text));
         assert_eq!(held, Some(hashed("sealed rows")));
         let kept = machine.files.get(SETTINGS).map(String::as_str);
         assert_eq!(kept, Some("before"), "{why}");
+        let kept_list = machine.files.get(LIST).map(String::as_str);
+        assert_eq!(kept_list, Some("apps"), "{why}");
         for word in ["was not saved", why] {
             assert!(machine.said.contains(word), "{word}: {}", machine.said);
         }

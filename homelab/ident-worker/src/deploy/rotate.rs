@@ -260,7 +260,7 @@ fn list(
         peppers: Some(versions.to_owned()),
         ..Asked::default()
     };
-    deploy_to(machine, target, &asked, Some(of.account.clone()))
+    deploy_to(machine, target, &asked, Some(of.account.clone()), true)
 }
 
 fn delete(

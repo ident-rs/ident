@@ -382,6 +382,46 @@ fn a_refresh_by_an_end_user_outside_the_groups_ends_the_family() -> Result {
 }
 
 #[test]
+fn without_a_secret_that_refusal_ends_the_last_access_token_too() -> Result {
+    let mut r = Refreshing::public()?;
+    let token = r.issue()?.refresh_token.ok_or("no refresh_token")?;
+    r.f.rig.remove(Key::Client(digest_of(RC)))?;
+    let admission = Admission::groups(named(&OUTSIDE)?)?;
+    r.f.rig.add(Client::public(registered(RC, admission)?))?;
+    let request = rotation(RC, "", &token, None)?;
+    let (answer, _) = r.asking(&request, Some(active()?), NOW)?;
+    assert_eq!(error_of(&answer), gone());
+    let rows = r.f.rows(NOW);
+    assert!(!rows.keys().any(|key| matches!(key, Key::Access(_))));
+    Ok(())
+}
+
+#[test]
+fn without_a_secret_refusal_for_an_ended_account_or_session_ends_the_last_access_token_too()
+-> Result {
+    let ended = ident_oidc_provider::SubjectState::new(
+        ident_oidc_provider::Generation::new(common::rig::GENERATION.get() + 1),
+        true,
+        common::rig::profile()?,
+    );
+    let disabled = ident_oidc_provider::SubjectState::new(
+        common::rig::GENERATION,
+        false,
+        common::rig::profile()?,
+    );
+    for state in [None, Some(ended), Some(disabled)] {
+        let mut r = Refreshing::public()?;
+        let token = r.issue()?.refresh_token.ok_or("no refresh_token")?;
+        let request = rotation(RC, "", &token, None)?;
+        let (answer, _) = r.asking(&request, state, NOW)?;
+        assert_eq!(error_of(&answer), gone());
+        let rows = r.f.rows(NOW);
+        assert!(!rows.keys().any(|key| matches!(key, Key::Access(_))));
+    }
+    Ok(())
+}
+
+#[test]
 fn a_device_code_approved_by_an_end_user_outside_the_groups_gives_no_token() -> Result {
     for (groups, status) in [(&OUTSIDE[..], 400), (&INSIDE, 200)] {
         let mut rig = DeviceRig::new()?;

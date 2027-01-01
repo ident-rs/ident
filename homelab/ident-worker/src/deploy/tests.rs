@@ -20,6 +20,7 @@ use crate::machine::{Answer, Machine};
 
 mod guides;
 mod leaving;
+mod mail;
 mod nights;
 mod operating;
 mod requests;
@@ -69,6 +70,7 @@ struct Fake {
     names_reader: Option<&'static str>,
     /// Each domain with its Worker.
     domains: BTreeMap<String, String>,
+    mail: mail::MailFake,
     bucket: bool,
     objects: BTreeMap<String, Vec<u8>>,
     /// What is in the temporary folder now.

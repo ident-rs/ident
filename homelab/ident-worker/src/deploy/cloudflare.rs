@@ -1,4 +1,5 @@
 pub(crate) mod api;
+pub(in crate::deploy) mod mail;
 pub(super) mod objects;
 pub(super) mod status;
 pub(super) mod take_away;
@@ -11,7 +12,7 @@ use ident_base::b64url_encode;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
-use self::api::{Body, Failed, Method, Token, call, send};
+use self::api::{Body, Failed, Method, Page, Token, call, page, send};
 use self::upload::Binding;
 use super::{BUCKET, MAIN, QUEUES, Variables};
 use crate::machine::Machine;
@@ -254,6 +255,45 @@ impl Account {
 
     fn delete(&self, machine: &mut impl Machine, path: &str) -> Result<(), Failed> {
         self.send(machine, Method::Delete, path, &Body::None)
+    }
+
+    fn id(&self) -> &str {
+        &self.id
+    }
+
+    fn zone_get<T: DeserializeOwned>(
+        &self,
+        machine: &mut impl Machine,
+        path: &str,
+    ) -> Result<T, Failed> {
+        call(machine, &self.token, Method::Get, path, &Body::None)
+    }
+
+    fn zone_page<T: DeserializeOwned>(
+        &self,
+        machine: &mut impl Machine,
+        path: &str,
+    ) -> Result<Page<T>, Failed> {
+        page(machine, &self.token, path)
+    }
+
+    fn zone_post<T: DeserializeOwned>(
+        &self,
+        machine: &mut impl Machine,
+        path: &str,
+        body: &Body<'_>,
+    ) -> Result<T, Failed> {
+        call(machine, &self.token, Method::Post, path, body)
+    }
+
+    fn zone_send(
+        &self,
+        machine: &mut impl Machine,
+        method: Method,
+        path: &str,
+        body: &Body<'_>,
+    ) -> Result<(), Failed> {
+        send(machine, &self.token, method, path, body)
     }
 
     pub(super) fn put_secret(

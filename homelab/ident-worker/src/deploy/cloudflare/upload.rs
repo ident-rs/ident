@@ -233,7 +233,7 @@ pub(in crate::deploy) struct Own {
 pub(in crate::deploy) struct Upload {
     pub(in crate::deploy) worker: &'static str,
     built: Built,
-    own: Own,
+    pub(in crate::deploy) own: Own,
     modules: Vec<Module>,
 }
 

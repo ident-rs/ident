@@ -5,7 +5,10 @@ use ident_oidc_provider::{Provider, Route};
 use crate::authorize;
 
 const fn open(route: Route) -> bool {
-    matches!(route, Route::Metadata | Route::Jwks)
+    matches!(
+        route,
+        Route::Metadata | Route::AuthorizationServer | Route::Jwks
+    )
 }
 
 fn shared(answer: Option<Response<Vec<u8>>>) -> Response<Vec<u8>> {
@@ -35,8 +38,9 @@ mod tests {
     use http::header::CACHE_CONTROL;
 
     #[test]
-    fn only_the_two_public_documents_are_opened() {
+    fn only_the_three_public_documents_are_opened() {
         assert!(open(Route::Metadata));
+        assert!(open(Route::AuthorizationServer));
         assert!(open(Route::Jwks));
         for route in [
             Route::Authorize,

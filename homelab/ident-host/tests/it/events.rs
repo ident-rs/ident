@@ -159,6 +159,12 @@ fn no_token_in_a_log_line() -> Check {
             "provider metadata",
             200,
         ),
+        (
+            "GET",
+            "/.well-known/oauth-authorization-server",
+            "provider authorization-server",
+            200,
+        ),
         ("GET", "/userinfo", "provider userinfo", 401),
     ] {
         let got = told(&site, marked(method, path, JSON, &body, &browser)?, route)?;

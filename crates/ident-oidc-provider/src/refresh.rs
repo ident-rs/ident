@@ -163,6 +163,7 @@ fn attempt(
         .clone();
     let (ctx, rq, role) = (ctx.clone(), rq.clone(), client.role_claim().cloned());
     let (sub, generation) = (token.sub.clone(), token.generation);
+    let last = client.rotates().then_some(Key::Access(token.access));
     Ok(Next::Subject(SubjectWait::new(
         sub,
         move |state| match state.filter(|state| state.admits(generation)) {
@@ -189,7 +190,7 @@ fn attempt(
                     )
                 })
             }
-            None => Step::Load(refused(&ctx, &rq)),
+            None => Step::Load(refused(&ctx, &rq, last)),
         },
     )))
 }
@@ -226,6 +227,8 @@ fn sign(
         account,
     };
     let (rctx, rrq, expires_in) = (ctx.clone(), rq.clone(), ctx.lifetimes.access_token());
+    let rotates = rq.token.as_ref().map(|old| old.digest) != Some(refresh.digest);
+    let last = rotates.then_some(Key::Access(token.access));
     signed(ctx, signing, fields, move |id_token| {
         let body = respond::serialized(&Body {
             access_token: &issued.text,
@@ -245,15 +248,19 @@ fn sign(
             body,
             groups,
         };
-        Step::Load(Load::new(keys(&rrq), move |rows, mut e| {
+        let mut keys = keys(&rrq);
+        keys.extend(last);
+        Step::Load(Load::new(keys, move |rows, mut e| {
             settle(&rctx, &rrq, &prepared, rows, &mut e).unwrap_or_else(|next| next)
         }))
     })
 }
 
-fn refused(ctx: &Ctx, rq: &Rotation) -> Load {
+fn refused(ctx: &Ctx, rq: &Rotation, last: Option<Key>) -> Load {
     let (ctx, rq) = (ctx.clone(), rq.clone());
-    Load::new(ending(&rq), move |rows, mut e| {
+    let mut keys = ending(&rq);
+    keys.extend(last);
+    Load::new(keys, move |rows, mut e| {
         refusal(&ctx, &rq, rows, &mut e).unwrap_or_else(|next| next)
     })
 }
@@ -272,6 +279,10 @@ fn refusal(
     let builder = Effect::builder(&mut e)
         .expect(client_key(&rq.client), client)
         .update(Key::Refresh(digest), row, ended, expiry);
+    let builder = match rows.get(&Key::Access(token.access)) {
+        Some(_) => removing(rows, token.access, builder)?,
+        None => builder,
+    };
     Ok(commit(
         builder,
         Outcome::Respond(ErrorCode::InvalidGrant.response()),
@@ -312,9 +323,10 @@ fn settle(
             ..token.clone()
         });
         let successor_expiry = successor.expiry();
-        builder
+        let builder = builder
             .update(Key::Refresh(digest), row, spent, spent_expiry)
-            .create(Key::Refresh(prepared.refresh), successor, successor_expiry)
+            .create(Key::Refresh(prepared.refresh), successor, successor_expiry);
+        removing(rows, token.access, builder)?
     };
     let builder = prepared
         .access

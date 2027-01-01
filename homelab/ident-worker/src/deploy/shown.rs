@@ -2,6 +2,7 @@
 
 use std::collections::BTreeSet;
 
+use super::cloudflare::mail::MAIL_DOMAIN;
 use super::{ANY, LIFETIMES, Lists, MADE_BY, NONE, Variables, settings};
 use crate::config::{self, Variable};
 
@@ -75,7 +76,12 @@ pub(super) fn differences(before: &Variables, all: &Variables) -> Vec<String> {
     let names: BTreeSet<_> = before.keys().chain(all.keys()).collect();
     let mut said: Vec<_> = names
         .into_iter()
-        .filter(|name| !list(name) && *name != Variable::Commit.name() && *name != MADE_BY)
+        .filter(|name| {
+            !list(name)
+                && *name != Variable::Commit.name()
+                && *name != MADE_BY
+                && *name != MAIL_DOMAIN
+        })
         .filter(|name| before.get(*name) != all.get(*name))
         .map(|name| {
             let of = |all: &Variables| all.get(name).cloned().unwrap_or(NONE.to_owned());
