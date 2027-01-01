@@ -94,7 +94,8 @@ fn an_overview_shows_the_accounts_own_rows() -> Check {
         T0
     );
     assert_eq!(site.get(ACCOUNT, &site.first, 210)?, json(want));
-    assert_eq!(site.rig.mem.calls(), vec![(site.home(), "load")]);
+    let calls = [(site.home(), "load"), (Object::Provider, "load")];
+    assert_eq!(site.rig.mem.calls(), calls);
     assert!(site.rig.mem.core_contents(&site.home()) == rows);
     Ok(())
 }

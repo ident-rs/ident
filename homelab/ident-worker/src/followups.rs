@@ -2,14 +2,17 @@ use ident_host::{Counter, OutboxError};
 
 pub const FOLLOWUP_QUEUE: &str = "ident-followups";
 
-pub const FOLLOWUP_RETRIES: u32 = 12;
+/// As often as the platform allows.
+pub const FOLLOWUP_RETRIES: u32 = 100;
 
-pub const FOLLOWUP_RETRY_SECS: u32 = 300;
+/// The seconds before a followup comes again after its event broke off:
+/// with `FOLLOWUP_RETRIES`, longer than its age limit.
+pub const FOLLOWUP_RETRY_SECS: u32 = 900;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Fate {
     Finished,
-    Again,
+    Again(u32),
     Lost,
 }
 
@@ -17,11 +20,15 @@ pub(crate) const fn last(attempts: u32) -> bool {
     attempts > FOLLOWUP_RETRIES
 }
 
-pub(crate) const fn fate(answer: Result<(), OutboxError>, attempts: u32) -> Fate {
-    match answer {
-        Ok(()) => Fate::Finished,
-        Err(_) if last(attempts) => Fate::Lost,
-        Err(_) => Fate::Again,
+pub(crate) const fn fate(
+    answer: Result<(), OutboxError>,
+    attempts: u32,
+    wait: Option<u32>,
+) -> Fate {
+    match (answer, wait) {
+        (Ok(()), _) => Fate::Finished,
+        (Err(_), Some(wait)) if !last(attempts) => Fate::Again(wait),
+        (Err(_), _) => Fate::Lost,
     }
 }
 
@@ -32,6 +39,7 @@ pub(crate) const fn dropped(counter: Counter) -> Option<&'static str> {
         | Counter::FollowupUnqueued
         | Counter::FollowupUndecided
         | Counter::MailRefused
+        | Counter::LinkEnded
         | Counter::NoticeCapped => Some(counter.name()),
         _ => None,
     }
@@ -47,6 +55,9 @@ pub(crate) fn line(counter: Counter) -> String {
         return format!(
             "IDENT_CLIENTS: {kind} {at}, counted from 0, is refused and the others are served: no key of its algorithm signs yet"
         );
+    }
+    if counter == Counter::GroupUnfollowed {
+        return "an account cannot be read: it may keep the old name of a group that was renamed or removed".to_owned();
     }
     match dropped(counter) {
         Some(name) => format!("a followup is lost: {name}"),
@@ -64,14 +75,16 @@ mod tests {
 
     #[test]
     fn a_message_is_finished_with_only_by_the_hosts_answer() {
-        for attempts in [1, 12, 13, u32::MAX] {
-            assert_eq!(fate(Ok(()), attempts), Fate::Finished);
+        let failed = Err(OutboxError::Unavailable);
+        for attempts in [1, 100, 101, u32::MAX] {
+            assert_eq!(fate(Ok(()), attempts, None), Fate::Finished);
+            assert_eq!(fate(failed, attempts, None), Fate::Lost);
         }
-        for attempts in [0, 1, 12] {
-            assert_eq!(fate(Err(OutboxError::Unavailable), attempts), Fate::Again);
+        for attempts in [0, 1, 100] {
+            assert_eq!(fate(failed, attempts, Some(30)), Fate::Again(30));
         }
-        for attempts in [13, 14] {
-            assert_eq!(fate(Err(OutboxError::Unavailable), attempts), Fate::Lost);
+        for attempts in [101, 102] {
+            assert_eq!(fate(failed, attempts, Some(30)), Fate::Lost);
         }
     }
 
@@ -88,9 +101,9 @@ mod tests {
     }
 
     #[test]
-    fn the_last_retry_comes_before_a_followup_is_past_its_age() {
+    fn a_followup_whose_event_breaks_off_each_time_comes_again_until_it_is_past_its_age() {
         let last = u64::from(FOLLOWUP_RETRIES) * u64::from(FOLLOWUP_RETRY_SECS);
-        assert_eq!(last, 3_600);
-        assert!(last < FOLLOWUP_MAX_AGE_SECS);
+        assert_eq!(last, 90_000);
+        assert!(last > FOLLOWUP_MAX_AGE_SECS);
     }
 }

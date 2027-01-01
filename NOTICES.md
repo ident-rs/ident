@@ -39,7 +39,7 @@ The waiver asks for nothing; its text comes with the work.
 - **Community Cryptography Test Vectors: age**, by the age Authors: <https://github.com/C2SP/CCTV>
   - notice: Copyright (c) 2022 The age Authors
   - licence: 0BSD OR CC0-1.0 OR Unlicense, taken here under CC0-1.0
-  - copied to `vectors/cctv-age/`; changes: six files of age/testdata written as JSON (2026-12-27)
+  - copied to `vectors/cctv-age/`; changes: files of age/testdata written as JSON (2026-12-27 and 2027-01-01)
 
 ## IETF Trust Legal Provisions Relating to IETF Documents (BCP 78)
 
@@ -328,6 +328,21 @@ The notice: [vectors/acvp/LICENSE](vectors/acvp/LICENSE).
   - notice: Copyright (c) 2020 Matthew Miller
   - licence: MIT, in [vectors/webauthn-recorded/LICENSE.simplewebauthn](vectors/webauthn-recorded/LICENSE.simplewebauthn)
   - copied to `vectors/webauthn-recorded/simplewebauthn.json`; changes: made once (2026-12-27): the responses written as cases of this crate, their octets unchanged as hexadecimal; `source` names the file each is in
+
+The scripts of the administrators' pages hold the packages below, which `homelab/ui/package-lock.json` names with their versions. Their licence has the words of [LICENSE](LICENSE) under these notices; changes: bundled and made smaller.
+
+- **React**, the packages `react`, `react-dom`, `scheduler` and `use-sync-external-store`: <https://github.com/facebook/react>
+  - notice: Copyright (c) Meta Platforms, Inc. and affiliates.
+- **Base UI**, the packages `@base-ui/react` and `@base-ui/utils`: <https://github.com/mui/base-ui>
+  - notice: Copyright (c) 2019 Material-UI SAS
+- **Floating UI**, the packages `@floating-ui/core`, `@floating-ui/dom`, `@floating-ui/react-dom` and `@floating-ui/utils`: <https://github.com/floating-ui/floating-ui>
+  - notice: Copyright (c) 2021-present Floating UI contributors
+- **Lexical**, the packages `lexical`, `@lexical/a11y`, `@lexical/clipboard`, `@lexical/dragon`, `@lexical/extension`, `@lexical/history`, `@lexical/html`, `@lexical/list`, `@lexical/rich-text`, `@lexical/selection` and `@lexical/utils`: <https://github.com/facebook/lexical>
+  - notice: Copyright (c) Meta Platforms, Inc. and affiliates.
+- **Preact Signals**, the package `@preact/signals-core`: <https://github.com/preactjs/signals>
+  - notice: Copyright (c) 2022-present Preact Team
+- **Rolldown**, of whose package `rolldown` the scripts have the few lines that join them: <https://github.com/rolldown/rolldown>
+  - notice: Copyright (c) 2024-present VoidZero Inc. & Contributors
 
 ## BSD 2-Clause License
 

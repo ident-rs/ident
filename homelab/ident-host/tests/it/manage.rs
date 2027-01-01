@@ -4,13 +4,13 @@ use crate::applications::{Home, told};
 use crate::common;
 use crate::token;
 
-use common::{Check, Script, digest, ok, request, resume_request, shape};
+use common::{Check, Script, at, block_on, counted, digest, ok, request, resume_request, shape};
 use http::header::CACHE_CONTROL;
-use ident_host::{ProviderKey, RpcError};
-use ident_oidc_provider::Key;
-use serde::Deserialize;
+use ident_host::{Asked, ProviderKey, RpcError, Run, run_schedule};
+use ident_oidc_provider::{EMERGENCY_LEAD_SECS, Key};
+use serde::{Deserialize, Serialize};
 use serde_json::value::RawValue;
-use token::{ID, code_in, entry_of, listing};
+use token::{ID, behead, code_in, entry_of, listing};
 
 const PATH: &str = "/api/v1/admin/applications";
 const CB: &str = "https://app.example/cb";
@@ -27,7 +27,8 @@ struct Got {
     version: Option<u64>,
     applications: Vec<One>,
     secret: Option<String>,
-    entries: Vec<Entry>,
+    algorithms: Vec<String>,
+    signs_from: Option<u64>,
 }
 
 #[derive(Deserialize)]
@@ -47,12 +48,6 @@ struct Named {
 #[derive(Deserialize)]
 struct Fault {
     reason: String,
-}
-
-#[derive(Deserialize)]
-struct Entry {
-    event: String,
-    application: Option<String>,
 }
 
 fn read(text: &str) -> Result<Got, String> {
@@ -129,13 +124,9 @@ fn refused(member: Option<&str>, reason: &str, (status, text): &(u16, String)) -
 }
 
 fn log(home: &Home) -> Result<Vec<(String, String)>, String> {
-    let path = format!("{ID}/api/v1/admin/users/{}/audit", home.site.account);
-    let got = home.send(&request("GET", &path, &home.cookies())?)?;
-    let entries: Got = ok(serde_json::from_slice(got.body()))?;
-    let named = entries.entries.into_iter();
-    Ok(named
-        .filter_map(|entry| Some((entry.event, entry.application?)))
-        .collect())
+    let acts = common::log::acts(&home.site.rig.mem)?.into_iter();
+    let done = acts.filter(|(.., how)| how != "missing");
+    Ok(done.map(|(act, on, _)| (act, on)).collect())
 }
 
 fn digest_text(home: &Home) -> Result<String, String> {
@@ -148,8 +139,7 @@ fn digest_text(home: &Home) -> Result<String, String> {
 #[test]
 fn an_application_is_added_changed_given_another_secret_and_removed() -> Check {
     let home = Home::new()?;
-    home.site.put_in(&["staff"], 90)?;
-    let empty = r#"{"applications":[],"algorithms":["ES256","RS256"],"device_grant":false,"issuer":"https://example.org"}"#;
+    let empty = r#"{"since":0,"applications":[],"algorithms":["ES256","RS256"],"device_grant":false,"issuer":"https://example.org"}"#;
     assert_eq!(listed(&home)?.1, empty);
 
     let id = digest("app").to_b64url();
@@ -166,7 +156,7 @@ fn an_application_is_added_changed_given_another_secret_and_removed() -> Check {
     let own = digest_text(&home)?;
     let at = version(&home)?;
     let shown = format!(
-        r#"{{"version":{at},"applications":[{{"id":"{id}","declared":false,"enters":"nobody","application":{{"client_id":"app","redirect_uris":["{CB}"],"post_logout_redirect_uris":[],"token_endpoint_auth_method":"client_secret_basic","id_token_signed_response_alg":"ES256","pkce_optional":false,"preauthorized":false,"refresh":false,"groups":[],"resources":[],"client_name":"Notes","backchannel_logout_session_required":false,"device_grant":false}}}}],"algorithms":["ES256","RS256"],"device_grant":false,"issuer":"https://example.org"}}"#
+        r#"{{"version":{at},"since":1,"applications":[{{"id":"{id}","declared":false,"enters":"nobody","application":{{"client_id":"app","redirect_uris":["{CB}"],"post_logout_redirect_uris":[],"token_endpoint_auth_method":"client_secret_basic","id_token_signed_response_alg":"ES256","pkce_optional":false,"preauthorized":false,"refresh":false,"groups":[],"resources":[],"client_name":"Notes","backchannel_logout_session_required":false,"device_grant":false}}}}],"algorithms":["ES256","RS256"],"device_grant":false,"issuer":"https://example.org"}}"#
     );
     assert_eq!(listed(&home)?.1, shown);
 
@@ -212,7 +202,7 @@ fn an_application_is_added_changed_given_another_secret_and_removed() -> Check {
 
     let want = [
         "application-removed",
-        "application-secret-renewed",
+        "secret-renewed",
         "application-changed",
         "application-changed",
         "application-added",
@@ -221,6 +211,24 @@ fn an_application_is_added_changed_given_another_secret_and_removed() -> Check {
         log(&home)?,
         want.map(|event| (event.to_owned(), "app".to_owned()))
     );
+    Ok(())
+}
+
+#[test]
+fn passkey_only_is_set_and_taken_away_by_a_request_that_says_so() -> Check {
+    let home = Home::new()?;
+    let path = format!("/{}", digest("app").to_b64url());
+    let on = app(&[("passkey_only", "true")]);
+    assert_eq!(ask(&home, "POST", "", &form(&home, &on)?)?.0, SAVED);
+    let shown = r#""passkey_only":true"#;
+    assert!(listed(&home)?.1.contains(shown));
+    let (status, text) = ask(&home, "PUT", &path, &form(&home, &app(&[]))?)?;
+    let changed = "https://ident.rs/problem/changed";
+    assert_eq!((status, read(&text)?.kind.as_str()), (409, changed));
+    assert!(listed(&home)?.1.contains(shown));
+    let off = app(&[("passkey_only", "false")]);
+    assert_eq!(ask(&home, "PUT", &path, &form(&home, &off)?)?.0, SAVED);
+    assert!(!listed(&home)?.1.contains("passkey_only"));
     Ok(())
 }
 
@@ -264,7 +272,9 @@ fn a_refusal_names_the_member_and_says_nothing_that_was_sent() -> Check {
         ("backchannel_logout_session_required", "true", "value"),
         ("groups", r#"["marked","marked"]"#, "value"),
         ("groups", "null", "value"),
+        ("passkey_only", r#""marked""#, "value"),
         ("groups", r#""marked""#, "value"),
+        ("groups", r#""everybody""#, "value"),
         ("client_id", r#""marked id""#, "value"),
         ("client_id", "7", "value"),
         ("client_id", r#""own""#, "declared"),
@@ -322,20 +332,41 @@ fn a_refusal_names_the_member_and_says_nothing_that_was_sent() -> Check {
 }
 
 #[test]
+fn before_a_key_signs_the_list_says_from_when_and_no_algorithm_is_to_blame() -> Check {
+    let mut home = Home::new()?;
+    home.list = listing(&format!(r#"{{"clients":[{}]}}"#, entry_of("picked")))?;
+    behead(&home.site)?;
+    let refused_until = |from: Option<u64>| -> Check {
+        let list = listed(&home)?.0;
+        assert_eq!((list.algorithms.len(), list.signs_from), (0, from));
+        let [one] = list.applications.as_slice() else {
+            return Err("the declared one is not listed alone".to_owned());
+        };
+        let fault = one.fault.as_ref().map(|fault| fault.reason.as_str());
+        assert_eq!((one.declared, fault), (true, Some("keyless")));
+        let got = ask(&home, "POST", "", &form(&home, &app(&[]))?)?;
+        assert!(!got.1.contains("Choose"), "{}", got.1);
+        refused(None, "keyless", &got)
+    };
+    refused_until(None)?;
+    let now = home.site.rig.mem.now.get();
+    home.site.rig.mem.seed.set(home.site.seed());
+    let ran = block_on(run_schedule(&home.site.shell(), &Asked::UNKNOWN, at(now)))?;
+    assert!(matches!(ran, Ok(Run::Started(_))), "{ran:?}");
+    refused_until(Some(now + EMERGENCY_LEAD_SECS))
+}
+
+#[test]
 fn a_declared_application_is_shown_and_changed_by_no_route() -> Check {
     let mut home = Home::new()?;
-    let open = entry_of("open");
-    let with = |id: &str, groups: &str| {
-        open.replace("open", id)
-            .replace(r#","groups":"everybody""#, groups)
-    };
-    let (closed, unsaid) = (with("closed", r#","groups":["staff"]"#), with("unsaid", ""));
-    let keyless = open
-        .replace("open", "keyless")
+    let picked = entry_of("picked");
+    let unsaid = picked
+        .replace("picked", "unsaid")
+        .replace(r#","groups":["staff"]"#, "");
+    let keyless = picked
+        .replace("picked", "keyless")
         .replace("ES256", "ML-DSA-65");
-    home.list = listing(&format!(
-        r#"{{"clients":[{open},{closed},{unsaid},{keyless}]}}"#
-    ))?;
+    home.list = listing(&format!(r#"{{"clients":[{picked},{unsaid},{keyless}]}}"#))?;
     let (list, text) = listed(&home)?;
     let seen = |one: &One| {
         let entry = one.application.as_ref()?;
@@ -350,8 +381,13 @@ fn a_declared_application_is_shown_and_changed_by_no_route() -> Check {
     };
     let staff = Some(vec!["staff".to_owned()]);
     let want = [
-        Some((true, "everybody".to_owned(), "open".to_owned(), None, None)),
-        Some((true, "groups".to_owned(), "closed".to_owned(), staff, None)),
+        Some((
+            true,
+            "groups".to_owned(),
+            "picked".to_owned(),
+            staff.clone(),
+            None,
+        )),
         Some((
             true,
             "nobody".to_owned(),
@@ -361,9 +397,9 @@ fn a_declared_application_is_shown_and_changed_by_no_route() -> Check {
         )),
         Some((
             true,
-            "everybody".to_owned(),
+            "groups".to_owned(),
             "keyless".to_owned(),
-            None,
+            staff.clone(),
             Some("keyless".to_owned()),
         )),
     ];
@@ -371,8 +407,8 @@ fn a_declared_application_is_shown_and_changed_by_no_route() -> Check {
     assert!(!text.contains("client_secret_sha256"));
     assert!(!text.contains(&digest(token::SECRET).to_b64url()));
 
-    let id = digest("open").to_b64url();
-    let entry = app(&[("client_id", r#""open""#)]);
+    let id = digest("picked").to_b64url();
+    let entry = app(&[("client_id", r#""picked""#)]);
     let put = format!(r#"{{"version":1,"application":{entry}}}"#);
     for (method, rest, body) in [
         ("PUT", format!("/{id}"), put.as_str()),
@@ -449,8 +485,12 @@ fn only_an_administrator_with_a_fresh_sign_in_reads_or_changes_them() -> Check {
 fn a_change_whose_answer_is_lost_says_to_look_again() -> Check {
     let home = Home::new()?;
     let body = form(&home, &app(&[]))?;
-    home.site.rig.mem.script(6, Script::Lose);
-    for nth in 7..10 {
+    let twin = Home::new()?;
+    let body_there = form(&twin, &app(&[]))?;
+    assert_eq!(ask(&twin, "POST", "", &body_there)?.0, SAVED);
+    let last = twin.site.rig.mem.calls().len() - 3;
+    home.site.rig.mem.script(last, Script::Lose);
+    for nth in last + 1..last + 4 {
         home.site.rig.mem.script(nth, Script::Fail(RpcError::Store));
     }
     let (status, text) = ask(&home, "POST", "", &body)?;
@@ -615,5 +655,96 @@ fn each_ready_setting_is_taken_as_it_is_filled_in() -> Check {
         .now
         .set(now + ident_accounts::FRESH_SECS + 1);
     assert_eq!(refused(&home.cookies())?, kind("step-up"));
+    Ok(())
+}
+
+#[test]
+fn an_application_that_says_everybody_has_a_fault_in_the_list_until_it_is_saved() -> Check {
+    let home = Home::new()?;
+    let entry = crate::applications::text("app", r#","client_name":"Notes","groups":["staff"]"#);
+    let got = ask(&home, "POST", "", &format!(r#"{{"application":{entry}}}"#))?;
+    assert_eq!(got.0, SAVED, "{}", got.1);
+    crate::applications::open_to_everybody(&home, "app")?;
+    let id = digest("app").to_b64url();
+    let listed = read(&ask(&home, "GET", "", "")?.1)?;
+    let one = listed.applications.first().ok_or("no application")?;
+    assert_eq!(one.enters.as_deref(), Some("nobody"));
+    let fault = one.fault.as_ref().map(|fault| fault.reason.as_str());
+    assert_eq!(fault, Some("everybody"));
+    let shown = one.application.as_ref().and_then(|app| app.groups.clone());
+    assert_eq!(shown, Some(Vec::new()));
+
+    let version = listed.version.ok_or("no version")?;
+    let form = format!(r#"{{"version":{version},"application":{entry}}}"#);
+    let got = ask(&home, "PUT", &format!("/{id}"), &form)?;
+    assert_eq!(got.0, 200, "{}", got.1);
+    let listed = read(&ask(&home, "GET", "", "")?.1)?;
+    assert!(listed.applications.iter().all(|one| one.fault.is_none()));
+    Ok(())
+}
+
+/// `on` is the version that the change was made on, if not the one of now. Both numbers of a list read 1. A secret reads `made`.
+#[derive(Deserialize, Serialize)]
+struct Told {
+    ask: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    on: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    application: Option<Box<RawValue>>,
+    status: u16,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    body: Option<Box<RawValue>>,
+}
+
+/// The tests of the page have a host of their own, which has to answer the same.
+#[test]
+fn the_host_that_the_page_is_tested_with_answers_as_this_one() -> Check {
+    let mut home = Home::new()?;
+    home.list = listing(
+        r#"{"clients":[{"client_id":"wall","redirect_uris":["https://wall.example/cb"],"token_endpoint_auth_method":"none","id_token_signed_response_alg":"ES256","groups":["staff"]}]}"#,
+    )?;
+    let want = include_str!("../applications.json");
+    let asked: Vec<Told> = ok(serde_json::from_str(want))?;
+    let mut got = Vec::new();
+    for told in asked {
+        let (method, rest) = told.ask.split_once(' ').unwrap_or((&told.ask, ""));
+        let (id, more) = rest.split_once(' ').unwrap_or((rest, ""));
+        let on = match told.on {
+            Some(on) => Some(on),
+            None => listed(&home)?.0.version,
+        };
+        let mut members: Vec<_> = on.iter().map(|on| format!(r#""version":{on}"#)).collect();
+        if let Some(entry) = &told.application {
+            members.push(format!(r#""application":{entry}"#));
+        }
+        let to = match id {
+            "" => String::new(),
+            id => format!("/{}{more}", digest(id).to_b64url()),
+        };
+        let (status, text) = match method {
+            "DELETE" => {
+                let to = format!("{to}?version={}", on.unwrap_or_default());
+                ask(&home, method, &to, "")?
+            }
+            _ => ask(&home, method, &to, &format!("{{{}}}", members.join(",")))?,
+        };
+        let text = match read(&text).ok().and_then(|got| got.secret) {
+            Some(secret) => text.replace(&secret, "made"),
+            None => text,
+        };
+        let text = counted(&counted(&text, "version"), "since");
+        let body = match text.as_str() {
+            "" => None,
+            _ => Some(ok(RawValue::from_string(text))?),
+        };
+        let told = Told {
+            status,
+            body,
+            ..told
+        };
+        got.push(ok(serde_json::to_string(&told))?);
+    }
+    let got = format!("[\n{}\n]\n", got.join(",\n"));
+    assert!(got == want, "tests/applications.json has to be:\n{got}");
     Ok(())
 }

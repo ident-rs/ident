@@ -1,29 +1,42 @@
+pub(crate) mod action;
+mod beside;
+pub(crate) mod cloudflare;
 mod download;
+mod guide;
+mod health;
 mod keys_file;
+mod learn;
 pub(crate) mod operate;
 pub(crate) mod restore;
 mod rotate;
+mod settings;
+mod shown;
 
 use std::collections::BTreeMap;
 
-use ident_accounts::{ErrorKind, ServiceName, SetupToken};
+use ident_accounts::{ErrorKind, SESSION_MAX_SECS, SESSION_MIN_SECS, ServiceName, SetupToken};
 use ident_base::b64url_encode;
 use ident_host::{
     Bundle, ClientsError, MAX_LIST_BYTES, PEPPERS, SETUP_DIGEST, SecretKind, misread, parse_name,
 };
-use serde::de::{DeserializeOwned, IgnoredAny};
-use serde::{Deserialize, Serialize};
+use ident_oidc_provider::MAX_REFRESH_SECS;
+use serde::Deserialize;
+use serde::de::IgnoredAny;
 
-use crate::backups::BACKUPS;
 use crate::config::{self, Refused, Settings, Variable};
-use crate::cron::RESTORE_CRON;
 use crate::entropy::source;
 use crate::followups::FOLLOWUP_QUEUE;
 use crate::logouts::LOGOUT_QUEUE;
-use crate::machine::{Answer, Machine};
+use crate::machine::Machine;
 use crate::operator::{ANSWER_QUEUE, COMMAND_QUEUE};
 use crate::outbound::RangeUrl;
+use cloudflare::api::Failed;
+use cloudflare::upload::{Own, Upload};
+use cloudflare::{Account, Storage};
+use guide::Guide;
+use health::{Health, Updated};
 use keys_file::Place;
+use learn::{ADMINISTERED, learn};
 
 const MAIN: &str = "ident";
 
@@ -39,8 +52,6 @@ const MAX_VARIABLE: usize = 5 * 1024;
 /// Cloudflare's 5 KB can be read as 5,000 bytes too.
 const MAX_PIECE: usize = 5_000;
 
-const SECRETS: [&str; 2] = ["--secrets-file", "/dev/stdin"];
-
 const ANY: &str = "any";
 
 const NONE: &str = "none";
@@ -51,10 +62,42 @@ const PUBLIC_RANGES: &str = "https://api.pwnedpasswords.com/range/";
 
 const AGAIN: &str = "Run the same command again: it goes on where this one stopped.";
 
-const KEPT: &str = "If you have the keys files and the paper that opens them, they still hold every pepper and every key-encryption key. This command cannot put them back yet, so keep both and delete nothing. With a backup they make a new deployment: homelab/DEPLOY.md says how to restore.";
+const UNOPENED: &str = "If the paper is lost and nobody uses this deployment, take away what is there of it with `ident cloudflare take-away`, move that folder away and run this again.";
+
+struct Lifetime {
+    flag: &'static str,
+    variable: Variable,
+    /// The range of the Worker's builder, for the words of a refusal; `config` is what refuses.
+    min: u64,
+    max: u64,
+}
+
+impl Lifetime {
+    const fn session(flag: &'static str, variable: Variable) -> Self {
+        Self {
+            flag,
+            variable,
+            min: SESSION_MIN_SECS,
+            max: SESSION_MAX_SECS,
+        }
+    }
+}
+
+const LIFETIMES: [Lifetime; 5] = [
+    Lifetime {
+        flag: "--refresh-secs",
+        variable: Variable::RefreshSecs,
+        min: 1,
+        max: MAX_REFRESH_SECS,
+    },
+    Lifetime::session("--passkey-absolute-secs", Variable::PasskeyAbsoluteSecs),
+    Lifetime::session("--passkey-idle-secs", Variable::PasskeyIdleSecs),
+    Lifetime::session("--pair-absolute-secs", Variable::PairAbsoluteSecs),
+    Lifetime::session("--pair-idle-secs", Variable::PairIdleSecs),
+];
 
 pub(crate) const USAGE: &str = "\
-usage: ident deploy [flags]
+usage: ident cloudflare deploy [flags]
   --address DOMAIN     where people sign in, such as id.example.org: a domain of your Cloudflare account
   --name NAME          what people see the service called, in their password manager too; without one it is the address
   --near REGION        where its objects are made, for good: enam, weur and others, or any; a first deploy without it lists
@@ -64,23 +107,38 @@ usage: ident deploy [flags]
                        deploy without it. When somebody sets a password, the first five digits of its hash go to a service
                        that lists leaked ones, never the password: for on that is api.pwnedpasswords.com. For another give
                        its https address, ending in /
+  --refresh-secs SECONDS
+                       how long an application with refresh keeps its access
+  --passkey-absolute-secs SECONDS, --passkey-idle-secs SECONDS
+                       how long a sign-in with a passkey lasts, in all and unused
+  --pair-absolute-secs SECONDS, --pair-idle-secs SECONDS
+                       the same for a password with its code. For each of these five, none is the default, as is a first
+                       deploy without it
   --clients FILE       the applications, one JSON object
+  --settings FILE      the settings of this list down to here and the account, as one JSON object, where no flag gives them:
+                       { \"address\": \"id.example.org\", \"refresh_secs\": 86400, \"clients\": \"apps.json\",
+                         \"cloudflare\": { \"account\": \"...\", \"near\": \"enam\" } }
   --account ID         the Cloudflare account, when you have several
-  --replace-address    take the address although the DNS has it already
-  --new-link           a new setup link in the place of one that was lost
+  --replace-address    take the address although the DNS or another Worker has it already
+  --new-link           a new setup link, where the one before was lost or nobody made a passkey in time with it. It takes
+                       the place of an account that was never finished, and of no other
   --yes                do not ask before changing anything; a first deploy asks for its secret line all the same
-  --dry-run            build and show; needs no account, makes no key and changes nothing
-A later run keeps the address, the name, the region, the sender, the passwords and the applications that you do not give again.";
+  --dry-run            build and show, makes no key and changes nothing. With CLOUDFLARE_API_TOKEN set it reads what is
+                       deployed and says what would change; without that it needs no account
+A later run keeps the address, the name, the region, the sender, the passwords, the lifetimes and the applications that neither a flag nor the settings file gives.";
 
-#[derive(Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct Asked {
     address: Option<String>,
     name: Option<String>,
     near: Option<String>,
     mail_from: Option<String>,
     passwords: Option<String>,
+    /// In the order of `LIFETIMES`.
+    lifetimes: [Option<String>; LIFETIMES.len()],
     clients: Option<String>,
     account: Option<String>,
+    settings: Option<String>,
     replace_address: bool,
     new_link: bool,
     yes: bool,
@@ -92,117 +150,100 @@ impl Asked {
     pub(crate) fn parse(mut args: impl Iterator<Item = String>) -> Result<Self, String> {
         let mut asked = Self::default();
         while let Some(flag) = args.next() {
-            let slot = match flag.as_str() {
-                "--address" => &mut asked.address,
-                "--name" => &mut asked.name,
-                "--near" => &mut asked.near,
-                "--mail-from" => &mut asked.mail_from,
-                "--passwords" => &mut asked.passwords,
-                "--clients" => &mut asked.clients,
-                "--account" => &mut asked.account,
-                other => {
-                    let switch = match other {
-                        "--replace-address" => &mut asked.replace_address,
-                        "--new-link" => &mut asked.new_link,
-                        "--yes" => &mut asked.yes,
-                        "--dry-run" => &mut asked.dry_run,
-                        _ => return Err(format!("there is no flag {other}")),
-                    };
-                    *switch = true;
-                    continue;
-                }
+            if let Some(slot) = asked.slot(&flag) {
+                *slot = Some(args.next().ok_or_else(|| format!("{flag} needs a value"))?);
+                continue;
+            }
+            let switch = match flag.as_str() {
+                "--replace-address" => &mut asked.replace_address,
+                "--new-link" => &mut asked.new_link,
+                "--yes" => &mut asked.yes,
+                "--dry-run" => &mut asked.dry_run,
+                _ => return Err(format!("there is no flag {flag}")),
             };
-            *slot = Some(args.next().ok_or_else(|| format!("{flag} needs a value"))?);
+            *switch = true;
         }
         Ok(asked)
     }
-}
 
-#[derive(Deserialize)]
-struct Who {
-    accounts: Vec<Account>,
-}
+    /// Where the value of a flag goes.
+    fn slot(&mut self, flag: &str) -> Option<&mut Option<String>> {
+        Some(match flag {
+            "--address" => &mut self.address,
+            "--name" => &mut self.name,
+            "--near" => &mut self.near,
+            "--mail-from" => &mut self.mail_from,
+            "--passwords" => &mut self.passwords,
+            "--clients" => &mut self.clients,
+            "--account" => &mut self.account,
+            "--settings" => &mut self.settings,
+            _ => {
+                let mut lifetimes = LIFETIMES.iter().zip(&mut self.lifetimes);
+                lifetimes.find(|(one, _)| one.flag == flag)?.1
+            }
+        })
+    }
 
-#[derive(Deserialize)]
-struct Account {
-    id: String,
-    name: String,
-}
+    /// With what the settings file states where no flag does.
+    fn settled(&self, machine: &mut impl Machine) -> Result<Self, String> {
+        let file = settings::read(machine, self.settings.as_deref())?;
+        let mut asked = self.clone();
+        for (slot, given) in [
+            (&mut asked.address, file.address),
+            (&mut asked.name, file.name),
+            (&mut asked.near, file.near),
+            (&mut asked.mail_from, file.mail_from),
+            (&mut asked.passwords, file.passwords),
+            (&mut asked.clients, file.clients),
+            (&mut asked.account, file.account),
+        ]
+        .into_iter()
+        .chain(asked.lifetimes.iter_mut().zip(file.lifetimes))
+        {
+            if slot.is_none() {
+                *slot = given;
+            }
+        }
+        Ok(asked)
+    }
 
-#[derive(Deserialize)]
-struct Named {
-    name: String,
-}
-
-#[derive(Deserialize)]
-struct Deployment {
-    versions: Vec<Share>,
-}
-
-#[derive(Deserialize)]
-struct Share {
-    version_id: String,
-}
-
-#[derive(Deserialize)]
-struct Version {
-    resources: Resources,
-}
-
-#[derive(Deserialize)]
-struct Resources {
-    bindings: Vec<Binding>,
-}
-
-#[derive(Deserialize)]
-struct Binding {
-    name: String,
-    #[serde(rename = "type")]
-    kind: String,
-    text: Option<String>,
+    /// How a flag of a deploy is given: `rotate pepper`, which deploys too, takes none.
+    fn with(&self, flag: &str) -> String {
+        if self.peppers.is_some() {
+            format!("run `ident cloudflare deploy {flag}` and then this again")
+        } else {
+            format!("run this again with {flag}")
+        }
+    }
 }
 
 type Variables = BTreeMap<String, String>;
 
-#[expect(
-    clippy::disallowed_types,
-    reason = "the members `just worker` wrote pass through as they are"
-)]
-type Members = BTreeMap<String, serde_json::Value>;
-
-#[derive(Serialize)]
-struct Configuration<'a> {
-    name: &'a str,
-    routes: [Route<'a>; 1],
-    vars: &'a Variables,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    send_email: Option<[Mail; 1]>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    r2_buckets: Option<[Bucket; 1]>,
-    #[serde(flatten)]
-    built: Members,
-}
-
-#[derive(Serialize)]
-struct Route<'a> {
-    pattern: &'a str,
-    custom_domain: bool,
-}
-
-#[derive(Serialize)]
-struct Mail {
-    name: &'static str,
-}
-
-#[derive(Serialize)]
-struct Bucket {
-    binding: &'static str,
-    bucket_name: &'static str,
-}
+/// Says which command made the deployment. Without `IDENT_`, or a Worker of a release before it would refuse it.
+const MADE_BY: &str = "MADE_BY";
+const BY_DEPLOY: &str = "deploy";
+const BY_RESTORE: &str = "restore";
 
 struct Main {
     variables: Variables,
     digest: bool,
+    administered: bool,
+}
+
+impl Main {
+    fn made_by(&self, command: &str) -> bool {
+        self.variables.get(MADE_BY).is_some_and(|by| by == command)
+    }
+
+    /// Nothing there says whether there is an administrator.
+    fn unknown(&self) -> bool {
+        !self.administered && !self.made_by(BY_RESTORE) && !self.linkless()
+    }
+
+    /// Without a link nobody can have set it up.
+    fn linkless(&self) -> bool {
+        !self.digest && self.made_by(BY_DEPLOY)
+    }
 }
 
 #[derive(Default)]
@@ -224,118 +265,17 @@ impl Found {
     }
 }
 
-#[derive(Clone, Copy, Default, PartialEq, Eq)]
-enum Storage {
-    There,
-    #[default]
-    Missing,
-    Off,
-}
-
-fn failed(what: &str, answer: &Answer) -> String {
-    let said = if answer.err.trim().is_empty() {
-        &answer.out
-    } else {
-        &answer.err
-    };
-    format!("{what} Wrangler says:\n\n{}", said.trim())
-}
-
-fn wrangler(
-    machine: &mut impl Machine,
-    account: Option<&Account>,
-    config: &str,
-    args: &[&str],
-    input: &str,
-) -> Result<Answer, String> {
-    let args = [args, &["--config", config, "--env", ""]].concat();
-    machine
-        .wrangler(account.map(|one| one.id.as_str()), &args, input)
-        .map_err(unstarted)
-}
-
-fn unstarted(e: std::io::Error) -> String {
+fn kept() -> String {
     format!(
-        "Wrangler does not start ({e}). ./setup.sh installs it, and its last line says how to have it on your PATH."
+        "If you have the keys files and the paper that opens them, they still hold every pepper and every key-encryption key. This command cannot put them back yet, so keep both and delete nothing. With a backup they make a new deployment: {}.",
+        Guide::Restore
     )
 }
 
-fn told<T: DeserializeOwned>(answer: &Answer, what: &str) -> Result<T, String> {
-    let read = answer
-        .ok
-        .then(|| serde_json::from_str(&answer.out).ok())
-        .flatten();
-    read.ok_or_else(|| failed(what, answer))
-}
-
-fn account(machine: &mut impl Machine, bare: &str, asked: Option<&str>) -> Result<Account, String> {
-    let answer = wrangler(machine, None, bare, &["whoami", "--json"], "")?;
-    let what = "Your Cloudflare account could not be read. Run `wrangler login` first; an API token needs the right Account Settings: Read. Nothing was changed.";
-    let Who { mut accounts } = told(&answer, what)?;
-    if let Some(id) = asked {
-        accounts.retain(|one| one.id == id);
-    }
-    if accounts.len() > 1 {
-        let list: Vec<_> = accounts
-            .iter()
-            .map(|one| format!("  --account {}  {}", one.id, one.name))
-            .collect();
-        return Err(format!(
-            "You have several accounts. Name one:\n{}",
-            list.join("\n")
-        ));
-    }
-    accounts
-        .pop()
-        .ok_or_else(|| "Wrangler is logged in to no such account. An API token sees one only with the right Account Settings: Read. Nothing was changed.".to_owned())
-}
-
-fn secrets(
-    machine: &mut impl Machine,
-    account: Option<&Account>,
-    bare: &str,
-    name: &str,
-    so: &str,
-) -> Result<Option<Vec<String>>, String> {
-    let args = ["secret", "list", "--name", name, "--format", "json"];
-    let answer = wrangler(machine, account, bare, &args, "")?;
-    if !answer.ok && answer.err.contains(&format!("Worker \"{name}\" not found")) {
-        return Ok(None);
-    }
-    let what = format!(
-        "The Worker {name} could not be read. An API token needs the right Workers Scripts: Edit. {so}"
-    );
-    let named: Vec<Named> = told(&answer, &what)?;
-    Ok(Some(named.into_iter().map(|one| one.name).collect()))
-}
-
-fn deployed(
-    machine: &mut impl Machine,
-    account: &Account,
-    bare: &str,
-) -> Result<Variables, String> {
-    let what = "What is deployed could not be read. Nothing was changed.";
-    let args = ["deployments", "status", "--name", MAIN, "--json"];
-    let answer = wrangler(machine, Some(account), bare, &args, "")?;
-    let deployment: Deployment = told(&answer, what)?;
-    let [Share { version_id }] = deployment.versions.as_slice() else {
-        return Err("Two versions of the Worker ident share its requests. Finish that with `wrangler versions deploy --name ident`, then run this again.".to_owned());
-    };
-    let args = ["versions", "view", version_id, "--name", MAIN, "--json"];
-    let answer = wrangler(machine, Some(account), bare, &args, "")?;
-    let version: Version = told(&answer, what)?;
-    let texts = version.resources.bindings.into_iter();
-    Ok(texts
-        .filter(|one| one.kind == "plain_text")
-        .filter_map(|one| Some((one.name, one.text?)))
-        .collect())
-}
-
-fn look(machine: &mut impl Machine, bare: &str, asked: &Asked) -> Result<Found, String> {
-    let account = account(machine, bare, asked.account.as_deref())?;
-    let so = "Nothing was changed.";
-    let hasher = secrets(machine, Some(&account), bare, HASHER, so)?;
-    let main = secrets(machine, Some(&account), bare, MAIN, so)?;
+fn look(machine: &mut impl Machine, account: Account) -> Result<Found, String> {
+    let (so, kept) = ("Nothing was changed.", kept());
+    let hasher = account.secrets(machine, HASHER, so)?;
+    let main = account.secrets(machine, MAIN, so)?;
     let mut peppers: Vec<u32> = hasher
         .iter()
         .flatten()
@@ -347,60 +287,39 @@ fn look(machine: &mut impl Machine, bare: &str, asked: &Asked) -> Result<Found, 
     peppers.sort_unstable();
     if hasher.is_some() && peppers.is_empty() {
         return Err(format!(
-            "Your account has a Worker ident-hasher without a pepper, which this command did not make so. If it is another project's, use another account. If its pepper was deleted, no password that was set under it works without it. {KEPT} Nothing was changed."
+            "Your account has a Worker ident-hasher without a pepper, which this command did not make so. If it is another project's, use another account. If its pepper was deleted, no password that was set under it works without it. {kept} Nothing was changed."
         ));
     }
     let main = match main {
         None => None,
         Some(_) if peppers.is_empty() => {
             return Err(format!(
-                "The Worker ident is there and its hashing Worker is not. A new pepper would open none of the passwords, so none was made. {KEPT} Only if nobody uses this deployment yet, take it away as homelab/DEPLOY.md says and run this again. Nothing was changed."
+                "The Worker ident is there and its hashing Worker is not. A new pepper would open none of the passwords, so none was made. {kept} Only if nobody uses this deployment yet, take it away with `ident cloudflare take-away` and run this again. Nothing was changed."
             ));
         }
         Some(names) => {
             let kek = |name: &String| matches!(parse_name(name), Some((SecretKind::Kek, _)));
-            let variables = deployed(machine, &account, bare)?;
+            let variables = account.deployed(machine)?;
             if !names.iter().any(kek) || !variables.contains_key(Variable::Issuer.name()) {
                 return Err(format!(
-                    "Your account has a Worker ident without a key-encryption key or an address, which this command did not make so. If it is another project's, use another account. If its key was deleted, a new one would open nothing that the old one closed. {KEPT} Nothing was changed."
+                    "Your account has a Worker ident without a key-encryption key or an address, which this command did not make so. If it is another project's, use another account. If its key was deleted, a new one would open nothing that the old one closed. {kept} Nothing was changed."
                 ));
             }
             let digest = names.iter().any(|name| name == SETUP_DIGEST);
-            Some(Main { variables, digest })
+            let administered = names.iter().any(|name| name == ADMINISTERED);
+            Some(Main {
+                variables,
+                digest,
+                administered,
+            })
         }
     };
-    let mut missing = Vec::new();
-    for queue in QUEUES {
-        let args = ["queues", "info", queue];
-        let answer = wrangler(machine, Some(&account), bare, &args, "")?;
-        let absent = format!("Queue \"{queue}\" does not exist");
-        if !answer.ok && answer.err.contains(&absent) {
-            missing.push(queue);
-        } else if !answer.ok {
-            let why = "The queues could not be read. An API token needs the right Queues: Edit. Nothing was changed.";
-            return Err(failed(why, &answer));
-        }
-    }
-    let args = ["r2", "bucket", "info", BUCKET, "--json"];
-    let answer = wrangler(machine, Some(&account), bare, &args, "")?;
-    // no such bucket, an account without R2, a login without the right to ask
-    let bucket = match &answer {
-        Answer { ok: true, .. } => Storage::There,
-        Answer { err, .. } if err.contains("[code: 10006]") => Storage::Missing,
-        Answer { err, .. } if err.contains("[code: 10042]") => Storage::Off,
-        Answer { err, .. } if err.contains("[code: 10000]") => {
-            return Err(failed(
-                "Cloudflare does not let this login read the R2 buckets. Nothing was changed. If you use an API token, give it the permission to edit Workers R2 Storage. If you used `wrangler login`, run it again and allow all it asks for. Then give this command again.",
-                &answer,
-            ));
-        }
-        _ => {
-            return Err(failed(
-                "The buckets could not be read. Nothing was changed.",
-                &answer,
-            ));
-        }
-    };
+    let there = account.own_queues(machine)?;
+    let missing = QUEUES
+        .into_iter()
+        .filter(|queue| !there.iter().any(|one| one.name == *queue))
+        .collect();
+    let bucket = account.bucket(machine)?;
     Ok(Found {
         account: Some(account),
         peppers,
@@ -427,30 +346,12 @@ fn variables(
         .or_else(|| machine.ask(question))
         .filter(|text| !text.is_empty())
         .ok_or("--address is needed. Nothing was changed.")?;
-    let host = address
-        .strip_prefix("https://")
-        .unwrap_or(&address)
-        .to_ascii_lowercase();
-    if host.contains(['/', ':']) {
-        return Err(format!(
-            "{address} is not a domain alone, such as id.example.org. Nothing was changed."
-        ));
-    }
+    let host = domain_of(&address)?;
     let issuer = format!("https://{host}");
     if before.as_ref() != Some(&issuer) {
         if let Some(before) = before {
             return Err(format!(
-                "This account's ident is at {before}. At another address no passkey made there works, every application is turned away and its keys file is of no use, so its address does not change. If nobody uses it yet, take it away as homelab/DEPLOY.md says and run this again. Nothing was changed."
-            ));
-        }
-        if found.account.is_some()
-            && !asked.replace_address
-            && machine.resolves(&host).map_err(|why| format!(
-                "Whether the DNS has an address for {host} already could not be found out ({why}). Try again, or, if you know that nothing you need is there, run this with --replace-address. Nothing was changed."
-            ))?
-        {
-            return Err(format!(
-                "The DNS has an address for {host} already, and this would take its place. Choose another, or delete the record. If nothing you need is there, or the record is one for every name (*), run this again with --replace-address. Nothing was changed."
+                "This account's ident is at {before}. At another address no passkey made there works, every application is turned away and its keys file is of no use, so its address does not change. If nobody uses it yet, take it away with `ident cloudflare take-away` and run this again. Nothing was changed."
             ));
         }
         all.insert(Variable::RpId.name().to_owned(), host.clone());
@@ -500,6 +401,13 @@ fn variables(
             all.insert(ranges.to_owned(), url.to_owned());
         }
     }
+    for (one, given) in LIFETIMES.iter().zip(&asked.lifetimes) {
+        match given.as_deref() {
+            None => {}
+            Some(NONE) => drop(all.remove(one.variable.name())),
+            Some(secs) => drop(all.insert(one.variable.name().to_owned(), secs.to_owned())),
+        }
+    }
     if let Some(path) = &asked.clients {
         let text = machine
             .read(path)
@@ -538,16 +446,31 @@ fn variables(
             "The hashing Worker has no pepper {gone}, which {PEPPERS} names. Nothing was changed."
         ));
     }
+    lifetimes(&all)?;
     judged(&all).map_err(|wrong| {
         let list = asked.clients.is_none() && wrong.starts_with("IDENT_CLIENTS is ");
         let way = if list {
-            " Run this again with --clients and the file of your applications, which replaces the whole list."
+            format!(
+                " To replace the whole list, {}.",
+                asked.with("--clients FILE")
+            )
         } else {
-            ""
+            String::new()
         };
         format!("{wrong}.{way} Nothing was changed.")
     })?;
     Ok((all, host))
+}
+
+fn domain_of(address: &str) -> Result<String, String> {
+    let host = address.strip_prefix("https://").unwrap_or(address);
+    if host.contains(['/', ':']) {
+        return Err(
+            "The address has to be a domain alone, such as id.example.org. Nothing was changed."
+                .to_owned(),
+        );
+    }
+    Ok(host.to_ascii_lowercase())
 }
 
 fn compact(text: &str) -> serde_json::Result<String> {
@@ -684,9 +607,39 @@ fn judged(all: &Variables) -> Result<(), String> {
     })
 }
 
+/// Each lifetime is tried alone, as the Worker reads it at its start, so that the refusal can name its flag.
+fn lifetimes(all: &Variables) -> Result<(), String> {
+    let mut rest = all.clone();
+    for one in &LIFETIMES {
+        rest.remove(one.variable.name());
+    }
+    let Ok(_) = settings(&rest) else {
+        // something else is wrong, which `judged` names
+        return Ok(());
+    };
+    for Lifetime {
+        flag,
+        variable,
+        min,
+        max,
+    } in &LIFETIMES
+    {
+        let name = variable.name();
+        let Some(secs) = all.get(name) else { continue };
+        let mut with = rest.clone();
+        with.insert(name.to_owned(), secs.clone());
+        settings(&with).map_err(|_| {
+            format!(
+                "{name} is refused. {flag} takes whole seconds from {min} to {max}, or {NONE} for the default. Nothing was changed."
+            )
+        })?;
+    }
+    Ok(())
+}
+
 fn passwords(all: &Variables) -> String {
     all.get(Variable::BreachRangeUrl.name()).map_or_else(
-        || "not offered, only passkeys. `ident deploy --passwords on` offers them".to_owned(),
+        || "not offered, only passkeys. `ident cloudflare deploy --passwords on` offers them".to_owned(),
         |url| format!("offered, always with a one-time code. When somebody sets one, the first five digits of its hash go to {url}, never the password"),
     )
 }
@@ -702,24 +655,34 @@ fn plan(
 ) -> String {
     let text = |variable: Variable| all.get(variable.name()).map_or("", String::as_str);
     let account = found.account.as_ref().map_or_else(
-        || "none: this is a dry run".to_owned(),
-        |one| format!("{} ({})", one.name, one.id),
+        || "not asked, since CLOUDFLARE_API_TOKEN is not set".to_owned(),
+        Account::to_string,
     );
-    let mail = match text(Variable::MailFrom) {
-        "" => "none: you hand over each invitation and recovery link yourself",
-        from => from,
-    };
+    let unread = found.account.is_none();
     let before = found.main.as_ref().map(|main| &main.variables);
-    let near = match text(Variable::Near) {
-        "" if asked.dry_run && asked.near.is_none() => "not given: a first deploy asks".to_owned(),
-        "" => format!("{ANY}: each object is made near whoever first needs it"),
-        name => format!("{name}, {}", config::region(name).unwrap_or_default()),
+    let near = if asked.dry_run && asked.near.is_none() && before.is_none() {
+        "not given: a first deploy asks".to_owned()
+    } else {
+        shown::region(all)
     };
-    let offered = if asked.dry_run && asked.passwords.is_none() {
+    let offered = if unread && asked.passwords.is_none() {
         "not given: as deployed, and none on a first deploy".to_owned()
     } else {
         passwords(all)
     };
+    let others = if unread {
+        "as deployed, and the default on a first deploy"
+    } else {
+        "the default"
+    };
+    let mut lasting = all.clone();
+    if unread {
+        for (one, given) in LIFETIMES.iter().zip(&asked.lifetimes) {
+            if let Some(secs) = given {
+                lasting.insert(one.variable.name().to_owned(), secs.clone());
+            }
+        }
+    }
     let clients = match (text(Variable::Clients), &asked.clients) {
         ("", _) => "none yet",
         (_, Some(path)) => path,
@@ -736,14 +699,12 @@ fn plan(
         format!("Address       {}", text(Variable::Issuer)),
         format!("Name          {}", text(Variable::ServiceName)),
         format!("Region        {near}"),
-        format!("Mail from     {mail}"),
+        format!("Mail from     {}", shown::mail(all)),
         format!("Passwords     {offered}"),
+        format!("Lifetimes     {}", shown::lifetimes(&lasting, others)),
         format!("Applications  {clients}"),
         format!("Backups       {backups}"),
-        format!(
-            "Commit        {}",
-            commit.unwrap_or("not known, so no backup says which version of the code reads it")
-        ),
+        format!("Commit        {}", shown::commit(before, commit)),
         String::new(),
     ];
     let lists = settings(all).map(|settings| Lists::of(&settings));
@@ -753,7 +714,7 @@ fn plan(
     let closed: Vec<_> = closed.map(|client| client.client_id).collect();
     if !closed.is_empty() {
         lines.push(format!(
-            "NOBODY CAN ENTER these applications, since the list names no groups for them: {}. Give each its \"groups\", or \"groups\": \"everybody\" to let every account in.",
+            "NOBODY CAN ENTER these applications, since the list names no groups for them: {}. Give each its \"groups\".",
             closed.join(", ")
         ));
     }
@@ -765,6 +726,12 @@ fn plan(
     lines.push(format!(
         "This {verb} the Worker {MAIN}, with the hashing Worker {HASHER} beside it."
     ));
+    if let Some(before) = before {
+        lines.extend(shown::changes(before, all));
+    }
+    if found.main.is_some() {
+        lines.push("A service in no group is seen by nobody. If a release before 0.1.2 is deployed, everybody saw it until now: afterwards the page Services names each of them.".to_owned());
+    }
     if !found.missing.is_empty() {
         let queues = found.missing.join(" and ");
         lines.push(format!("It makes the queue {queues} in your account."));
@@ -774,7 +741,8 @@ fn plan(
     }
     let issuer = Variable::Issuer.name();
     if before.and_then(|all| all.get(issuer)) != all.get(issuer) {
-        lines.push("The address gets a DNS record and a certificate. A record or another Worker's domain that is there already is replaced. Passkeys work at this address alone, so choose it for good.".to_owned());
+        let taken = replaced(asked.replace_address);
+        lines.push(format!("The address gets a DNS record and a certificate. {taken} Passkeys work at this address alone, so choose it for good."));
     }
     let near = Variable::Near.name();
     if before.is_none_or(|before| before.get(near) != all.get(near)) {
@@ -795,8 +763,21 @@ fn plan(
     });
     if link {
         lines.push("It shows a setup link at the end.".to_owned());
+    } else if found.main.as_ref().is_some_and(Main::unknown) {
+        lines.push(
+            "It asks the deployment whether there is an administrator, and notes it there if so."
+                .to_owned(),
+        );
     }
     lines.join("\n")
+}
+
+const fn replaced(asked: bool) -> &'static str {
+    if asked {
+        "A record or another Worker's domain that is there already is replaced."
+    } else {
+        "A record or another Worker's domain that is there already is not replaced: then this stops."
+    }
 }
 
 /// The commit of the release that this command is of, or `None` in a clone.
@@ -836,67 +817,57 @@ fn build(machine: &mut impl Machine) -> Result<(), String> {
     Ok(())
 }
 
-fn configured(
-    machine: &mut impl Machine,
-    target: &str,
-    all: &Variables,
-    host: &str,
-    backs: bool,
-    restoring: bool,
-) -> Result<(String, String), String> {
-    let from = format!("{target}/worker/worker/wrangler.json");
-    let to = format!("{target}/worker/worker/deploy.json");
-    let configuration = |text: &str| {
-        let sends = all.contains_key(Variable::MailFrom.name());
-        let mut built: Members = serde_json::from_str(text)?;
-        if restoring {
-            let crons = built
-                .get_mut("triggers")
-                .and_then(|all| all.get_mut("crons"));
-            let crons = crons.and_then(|all| all.as_array_mut());
-            let crons = crons.ok_or_else(|| serde::de::Error::custom("it has no triggers"))?;
-            crons.push(RESTORE_CRON.into());
-        }
-        serde_json::to_string_pretty(&Configuration {
-            name: MAIN,
-            routes: [Route {
-                pattern: host,
-                custom_domain: true,
-            }],
-            vars: all,
-            send_email: sends.then_some([Mail { name: "MAIL" }]),
-            r2_buckets: backs.then_some([Bucket {
-                binding: BACKUPS,
-                bucket_name: BUCKET,
-            }]),
-            built,
-        })
-    };
-    let text = machine.read(&from).map_err(|e| format!("{from}: {e}"))?;
-    let text = configuration(&text).map_err(|e| format!("{from}: {e}"))?;
-    machine
-        .write(&to, &text)
-        .map_err(|e| format!("{to}: {e}"))?;
-    Ok((format!("{target}/worker/worker-hasher/wrangler.json"), to))
+/// `ident-hasher` and `ident`, as they are sent.
+fn read(machine: &mut impl Machine, target: &str, own: Own) -> Result<(Upload, Upload), String> {
+    let folder = |name: &str| format!("{target}/worker/{name}");
+    let hasher = Upload::read(machine, &folder("worker-hasher"), HASHER, Own::default())?;
+    let main = Upload::read(machine, &folder("worker"), MAIN, own)?;
+    Ok((hasher, main))
 }
 
-fn step(
-    machine: &mut impl Machine,
-    account: Option<&Account>,
+fn step<M: Machine>(
+    machine: &mut M,
     what: &str,
-    config: &str,
-    args: &[&str],
-    input: &str,
+    call: impl FnOnce(&mut M) -> Result<(), Failed>,
 ) -> Result<(), String> {
     machine.say(&format!("{what} ..."));
-    let answer = wrangler(machine, account, config, args, input)?;
-    if answer.ok {
+    call(machine).map_err(|why| {
+        let why = String::from(why);
+        format!("{what}: this did not work.\n\n{why}\n\n{AGAIN}")
+    })
+}
+
+fn domains_unread(why: Failed) -> String {
+    format!(
+        "The domains of your Workers could not be read. The token needs the right Workers Scripts: Edit. Nothing was changed.\n\n{}",
+        String::from(why)
+    )
+}
+
+/// Refuses a domain that another Worker or a DNS record has.
+fn unclaimed(
+    machine: &mut impl Machine,
+    account: &Account,
+    asked: &Asked,
+    host: &str,
+) -> Result<(), String> {
+    let other = account.domain(machine, host).map_err(domains_unread)?;
+    if asked.replace_address {
         return Ok(());
     }
-    Err(format!(
-        "{}\n\n{AGAIN}",
-        failed(&format!("{what}: this did not work."), &answer)
-    ))
+    let way = asked.with("--replace-address");
+    match other.as_ref().map(|one| one.service.as_str()) {
+        Some(MAIN) => Ok(()),
+        Some(other) => Err(format!(
+            "The address {host} leads to another Worker of your account, {other}, and this would take it away from that. Choose another, or, if that Worker does not need it, {way}. Nothing was changed."
+        )),
+        None if machine.resolves(host).map_err(|why| format!(
+            "Whether the DNS has an address for {host} already could not be found out ({why}). Try again, or, if you know that nothing you need is there, {way}. Nothing was changed."
+        ))? => Err(format!(
+            "The DNS has an address for {host} already, and this would take its place. Choose another, or delete the record. If nothing you need is there, or the record is one for every name (*), {way}. Nothing was changed."
+        )),
+        None => Ok(()),
+    }
 }
 
 pub(crate) fn deploy(
@@ -904,22 +875,40 @@ pub(crate) fn deploy(
     target: &str,
     asked: &Asked,
 ) -> Result<(), String> {
-    let commit = commit(machine)?;
-    let bare = &format!("{target}/ident-bare.json");
-    let found = if asked.dry_run {
-        Found::default()
+    let asked = &asked.settled(machine)?;
+    // a dry run asks nobody for a token
+    let account = if asked.dry_run && machine.token().is_none() {
+        None
     } else {
-        machine
-            .write(bare, "{}")
-            .map_err(|e| format!("{bare}: {e}. Nothing was changed."))?;
-        look(machine, bare, asked)?
+        Some(Account::of(machine, asked.account.as_deref())?)
+    };
+    deploy_to(machine, target, asked, account)
+}
+
+/// A dry run can be without an account.
+fn deploy_to(
+    machine: &mut impl Machine,
+    target: &str,
+    asked: &Asked,
+    account: Option<Account>,
+) -> Result<(), String> {
+    let commit = commit(machine)?;
+    let found = match account {
+        None => Found::default(),
+        Some(account) => look(machine, account)?,
     };
     let main = found.main.as_ref();
     if main.is_some_and(|main| main.variables.contains_key(Variable::Restore.name())) {
-        return Err("A restore into this deployment is not over, and an update now would stop it. Run the restore again, with the same command: it goes on with it. Or take the deployment away as homelab/DEPLOY.md says. Nothing was changed.".to_owned());
+        return Err("A restore into this deployment is not over, and an update now would stop it. Run the restore again, with the same command: it goes on with it. Or take the deployment away with `ident cloudflare take-away`. Nothing was changed.".to_owned());
     }
     let (mut all, host) = variables(machine, asked, &found)?;
-    let link = asked.new_link || !found.main.as_ref().is_some_and(|main| main.digest);
+    if let Some(account) = &found.account {
+        unclaimed(machine, account, asked, &host)?;
+    }
+    if main.is_none() {
+        all.insert(MADE_BY.to_owned(), BY_DEPLOY.to_owned());
+    }
+    let link = asked.new_link || main.is_none_or(Main::linkless);
     let place = place(machine, asked, &found, &host)?;
     let sealed = place.is_some() || all.contains_key(Variable::ExportTo.name());
     let backs = sealed && found.bucket != Storage::Off;
@@ -938,8 +927,14 @@ pub(crate) fn deploy(
             return Err("Nothing was changed. (--yes answers beforehand.)".to_owned());
         }
     }
+    // one that nobody can have set up is not well yet, and has no version to go back to
+    let running = found.main.as_ref().filter(|main| !main.linkless());
+    let before = match running {
+        Some(_) if !asked.dry_run => Health::of(machine, &host).ok(),
+        _ => None,
+    };
     let keys = match &place {
-        Some(place) if !asked.dry_run => Some(keys_file::keys(machine, place, &host)?),
+        Some(place) if !asked.dry_run => Some(keys_file::keys(machine, place, &host, UNOPENED)?),
         _ => None,
     };
     let (mut peppers, mut keks) = (None, None);
@@ -952,41 +947,59 @@ pub(crate) fn deploy(
         }
     }
     all.remove(Variable::Commit.name());
-    if let Some(commit) = commit {
-        all.insert(Variable::Commit.name().to_owned(), commit);
+    if let Some(commit) = &commit {
+        all.insert(Variable::Commit.name().to_owned(), commit.clone());
     }
     build(machine)?;
-    let (hasher, main) = configured(machine, target, &all, &host, backs, false)?;
-    if asked.dry_run {
-        for (name, config) in [(HASHER, &hasher), (MAIN, &main)] {
-            let what = format!("Trying {name} without an account");
-            step(machine, None, &what, config, &["deploy", "--dry-run"], "")?;
-        }
-        machine.say(&format!(
-            "\nThis was a dry run: nothing was changed. {main} is the configuration."
-        ));
-        return Ok(());
-    }
-
     let offered = format!("Passwords are {}.", passwords(&all));
-    let account = found.account.as_ref();
+    let own = Own {
+        variables: all,
+        backs,
+        restoring: false,
+    };
+    let (hasher, main) = read(machine, target, own)?;
+    let Some(account) = found.account.as_ref().filter(|_| !asked.dry_run) else {
+        for one in [hasher, main] {
+            let shown = one.shown()?;
+            machine.say(&shown);
+        }
+        machine.say("\nThis was a dry run: nothing was changed.");
+        return Ok(());
+    };
+
     let absent = found.unmade();
     let secrets = peppers.map(|given| (given, absent));
-    upload(machine, account, bare, HASHER, &hasher, secrets)?;
-    stores(machine, &found, bare, backs)?;
-    let secrets = keks.map(|given| (given, MAIN));
-    upload(machine, account, bare, MAIN, &main, secrets)?;
+    upload(machine, account, &hasher, secrets)?;
+    stores(machine, account, &found, backs)?;
+    let domain = Claim::of(&host, asked);
+    upload_main(machine, account, &main, keks, &domain)?;
+    let updated = running.map(|main| Updated {
+        host: &host,
+        before,
+        was: main
+            .variables
+            .get(Variable::Commit.name())
+            .map(String::as_str),
+        own: commit.as_deref(),
+    });
     if !link {
-        machine.say(&format!("\nDone: https://{host} is up to date. Its setup link was shown by an earlier run. Was it lost before anybody used it? Then: ident deploy --new-link\n{offered}"));
+        let seen = match &updated {
+            Some(updated) => updated.seen(machine, account)?,
+            None => String::new(),
+        };
+        let unlinked = running.map_or("", |main| without_link(machine, account, main));
+        machine.say(&format!(
+            "\nDone: ident at https://{host} is updated. {seen}{unlinked}\n{offered}"
+        ));
         return Ok(());
     }
     let token = SetupToken::generate(&mut source());
     let digest = b64url_encode(token.digest().as_bytes());
-    let args = ["secret", "put", SETUP_DIGEST, "--name", MAIN];
-    let what = "Making the setup link";
-    step(machine, account, what, bare, &args, &digest)?;
+    step(machine, "Making the setup link", |machine| {
+        account.put_secret(machine, MAIN, SETUP_DIGEST, &digest)
+    })?;
     let useless = if asked.new_link {
-        " If there is an administrator already, this link opens nothing and does no harm."
+        " It takes the place of an account that was never finished, and of no other: if somebody finished with an earlier link, this one opens nothing and does no harm."
     } else {
         ""
     };
@@ -996,28 +1009,51 @@ Done. This is the setup link, shown this once:
     https://{host}/setup#{}
 
 Open it yourself, now: whoever uses it becomes the administrator.{useless} It works once, and until then it does not run out. After you give your names you have 15 minutes to make your passkey. A new address can take up to half an hour to answer where the DNS was asked for it before it was there, as this computer may have done: a phone on mobile data can be sooner.
-Lost before anybody used it? Then: ident deploy --new-link
-Keep the secret line on paper, and a copy of the folder ~/ident-backup away from this computer: homelab/DEPLOY.md says why.
-{offered}", token.display()));
+Lost, or the 15 minutes have passed? Then: ident cloudflare deploy --new-link
+Keep the secret line on paper, and a copy of the folder ~/ident-backup away from this computer. Why: {}.
+{offered}", token.display(), Guide::Keep));
+    if let Some(updated) = updated {
+        let seen = updated.seen(machine, account)?;
+        machine.say(&format!("\n{seen}"));
+    }
     Ok(())
+}
+
+const NOBODY: &str = " It has no administrator who can sign in. What helps depends on how that came:
+- Nobody gave their names with a setup link yet, or somebody did and did not finish in the 15 minutes after it. A new link: ident cloudflare deploy --new-link
+- It was restored from a backup, and the restore holds every administrator who is left. No link opens there: run `ident cloudflare backup --now`, then `ident cloudflare take-away`, restore that backup with `ident cloudflare restore`, and choose an administrator who can still sign in.";
+
+fn without_link(machine: &mut impl Machine, account: &Account, main: &Main) -> &'static str {
+    if main.administered {
+        ""
+    } else if !main.unknown() {
+        " It was restored from a backup, with its administrators, so it needs no setup link."
+    } else {
+        match learn(machine, account) {
+            Some(true) => " It has an administrator, so it needs no setup link.",
+            Some(false) => NOBODY,
+            None => {
+                " This command cannot tell whether there is an administrator: if nobody has finished the setup yet, run ident cloudflare deploy --new-link."
+            }
+        }
+    }
 }
 
 fn stores(
     machine: &mut impl Machine,
+    account: &Account,
     found: &Found,
-    bare: &str,
     backs: bool,
 ) -> Result<(), String> {
-    let account = found.account.as_ref();
     for queue in &found.missing {
         let what = format!("Creating the queue {queue}");
-        let args = ["queues", "create", queue];
-        step(machine, account, &what, bare, &args, "")?;
+        step(machine, &what, |machine| {
+            account.create_queue(machine, queue)
+        })?;
     }
     if backs && found.bucket == Storage::Missing {
         let what = format!("Creating the bucket {BUCKET}");
-        let args = ["r2", "bucket", "create", BUCKET];
-        step(machine, account, &what, bare, &args, "")?;
+        step(machine, &what, |machine| account.create_bucket(machine))?;
     }
     Ok(())
 }
@@ -1036,14 +1072,14 @@ fn place(
                 machine.say(&format!("\nThe folder {} is not that of the deployed keys: its recipient.txt is not what the Worker {MAIN} has as {}. So neither this folder nor the paper that opens it is known to keep the keys in use. Look for the folder and the paper of the run that made this deployment, perhaps on another computer. An update needs neither.", place.folder, Variable::ExportTo.name()));
             }
         } else {
-            machine.say(&format!("\nThis computer has no keys file for {host}. Update as you like, but see that you still have a copy: homelab/DEPLOY.md says what is lost without it."));
+            machine.say(&format!("\nThis computer has no keys file for {host}. Update as you like, but see that you still have a copy. What is lost without it: {}.", Guide::Keep));
         }
         return Ok(None);
     }
     let place = place?;
     if !place.held() && !found.peppers.is_empty() {
         return Err(format!(
-            "The hashing Worker {HASHER} is there and the Worker {MAIN} is not, so an earlier run stopped half way, and this computer has no keys file for {host}. If that run was on another computer, copy its folder to {}. Otherwise, since nobody can have an account yet, take away what is there as homelab/DEPLOY.md says and run this again. Nothing was changed.",
+            "The hashing Worker {HASHER} is there and the Worker {MAIN} is not, so an earlier run stopped half way, and this computer has no keys file for {host}. If that run was on another computer, copy its folder to {}. Otherwise, since nobody can have an account yet, take away what is there with `ident cloudflare take-away` and run this again. Nothing was changed.",
             place.folder
         ));
     }
@@ -1053,7 +1089,7 @@ fn place(
     Ok(Some(place))
 }
 
-struct Secrets(String);
+struct Secrets(Variables);
 
 impl Secrets {
     fn of(
@@ -1068,13 +1104,12 @@ impl Secrets {
                 given.insert(keys_file::mark(*version, value)?, "mark".to_owned());
             }
         }
-        serde_json::to_string(&given).ok().map(Self)
+        Some(Self(given))
     }
 
-    fn and(self, more: Variables) -> Option<Self> {
-        let mut all: Variables = serde_json::from_str(&self.0).ok()?;
-        all.extend(more);
-        serde_json::to_string(&all).ok().map(Self)
+    fn and(mut self, more: Variables) -> Self {
+        self.0.extend(more);
+        self
     }
 
     fn newest(kind: SecretKind, all: &BTreeMap<u32, String>) -> Option<Self> {
@@ -1083,53 +1118,74 @@ impl Secrets {
     }
 }
 
-fn unmark(
-    machine: &mut impl Machine,
-    account: Option<&Account>,
-    bare: &str,
-    texts: &str,
-) -> Result<(), String> {
-    let held = secrets(machine, account, bare, HASHER, AGAIN)?;
-    let stale = |name: &String| name.contains("_MARK_") && !texts.contains(name.as_str());
+fn unmark(machine: &mut impl Machine, account: &Account, given: &Variables) -> Result<(), String> {
+    let held = account.secrets(machine, HASHER, AGAIN)?;
+    let stale = |name: &String| name.contains("_MARK_") && !given.contains_key(name);
     let stale: Vec<_> = held.into_iter().flatten().filter(stale).collect();
     if stale.is_empty() {
         return Ok(());
     }
     let what = "Deleting the marks of the peppers before";
-    step(machine, account, what, bare, &BULK, &deleting(&stale))
+    step(machine, what, |machine| {
+        account.change_secrets(machine, HASHER, deleting(&stale))
+    })
 }
 
-const BULK: [&str; 4] = ["secret", "bulk", "--name", HASHER];
-
-fn deleting(names: &[String]) -> String {
-    let names: Vec<_> = names.iter().map(|name| format!("{name:?}:null")).collect();
-    format!("{{{}}}", names.join(","))
+fn deleting(names: &[String]) -> impl Iterator<Item = (&String, Option<&String>)> {
+    names.iter().map(|name| (name, None))
 }
 
 fn upload(
     machine: &mut impl Machine,
-    account: Option<&Account>,
-    bare: &str,
-    name: &str,
-    config: &str,
+    account: &Account,
+    one: &Upload,
     given: Option<(Secrets, &str)>,
 ) -> Result<(), String> {
-    let mut args = vec!["deploy"];
-    let mut input = String::new();
-    if let Some((Secrets(texts), absent)) = given {
-        if secrets(machine, account, bare, absent, AGAIN)?.is_some() {
+    let mut secrets = Variables::new();
+    if let Some((Secrets(given), absent)) = given {
+        if account.secrets(machine, absent, AGAIN)?.is_some() {
             return Err(format!(
                 "Another run has made the Worker {absent} since this one looked, so this one left it as it is. Run the same command again: it reads what is there now."
             ));
         }
-        if name == HASHER {
-            unmark(machine, account, bare, &texts)?;
+        if one.worker == HASHER {
+            unmark(machine, account, &given)?;
         }
-        args.extend(SECRETS);
-        input = texts;
+        secrets = given;
     }
-    let what = format!("Deploying {name}");
-    step(machine, account, &what, config, &args, &input)
+    one.send(machine, account, &secrets)
+}
+
+/// The domain that is to lead to `ident`.
+struct Claim<'a> {
+    host: &'a str,
+    /// Also where a record or another Worker has it.
+    replace: bool,
+    way: String,
+}
+
+impl<'a> Claim<'a> {
+    fn of(host: &'a str, asked: &Asked) -> Self {
+        Self {
+            host,
+            replace: asked.replace_address,
+            way: asked.with("--replace-address"),
+        }
+    }
+}
+
+/// The Worker `ident`, and then what leads to it: the domain, the queues and the schedules.
+fn upload_main(
+    machine: &mut impl Machine,
+    account: &Account,
+    main: &Upload,
+    given: Option<Secrets>,
+    domain: &Claim<'_>,
+) -> Result<(), String> {
+    upload(machine, account, main, given.map(|given| (given, MAIN)))?;
+    account.lead(machine, domain)?;
+    main.consume(machine, account)?;
+    main.schedule(machine, account)
 }
 
 #[cfg(test)]

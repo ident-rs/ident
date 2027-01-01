@@ -122,6 +122,7 @@ pub enum Counter {
     ClientKeyless(usize),
     ResourceKeyless(usize),
     MailRefused,
+    LinkEnded,
     NoticeCapped,
     LogoutRefused,
     LogoutUnreached,
@@ -131,6 +132,7 @@ pub enum Counter {
     MailCapped,
     PepperMissing,
     FirstKeysFailed,
+    GroupUnfollowed,
 }
 
 impl Counter {
@@ -154,6 +156,7 @@ impl Counter {
             Self::ClientKeyless(_) => "client-keyless",
             Self::ResourceKeyless(_) => "resource-keyless",
             Self::MailRefused => "mail-refused",
+            Self::LinkEnded => "link-ended",
             Self::NoticeCapped => "notice-capped",
             Self::LogoutRefused => "logout-refused",
             Self::LogoutUnreached => "logout-unreached",
@@ -163,6 +166,7 @@ impl Counter {
             Self::MailCapped => "mail-capped",
             Self::PepperMissing => "pepper-missing",
             Self::FirstKeysFailed => "first-keys-failed",
+            Self::GroupUnfollowed => "group-unfollowed",
         }
     }
 }

@@ -2,7 +2,14 @@
 {{bar}}
 <div id="home">
 <div id="listed" data-part="list empty" hidden>
+{{reminders}}
+<div id="seen-by" class="box" hidden><div><p id="seen-by-heading" tabindex="-1">As <strong data-field="name"></strong> sees it<small>Without guides and reminders.</small></p><div class="choice"><a class="button plain" href="#as">Somebody else</a><a class="button plain" href="#">Back to yours</a></div></div></div>
 <div id="text"></div>
+<div id="tools">
+<div id="finding" hidden><label for="find">Find a service</label><input id="find" type="search" autocomplete="off" spellcheck="false"></div>
+<p id="matches" role="status"><span data-found="some" hidden><span data-field="n"></span> of <span data-field="all"></span> services</span><span data-found="none" hidden>No service matches.</span></p>
+<a class="quiet" href="#as" data-admin="yes" hidden>See it as somebody else</a>
+</div>
 <div id="sections" data-part="list" hidden></div>
 <div class="only" data-part="empty" hidden>
 <p data-admin="no">Nothing here for you yet.</p>
@@ -23,20 +30,35 @@
 <ul id="here"></ul>
 <details id="others"><summary>Apps for other devices</summary><ul id="rest"></ul></details>
 </section>
-<div id="write-up"></div>
+<div id="write-up" class="text"></div>
 </article>
 {{picture}}
-<div class="only" data-part="again" hidden><button id="again" type="button">Try again</button></div>
+<section class="only" data-part="as" hidden aria-labelledby="as-heading">
+<h2 id="as-heading" tabindex="-1">See it as somebody else</h2>
+<p id="as-partly" hidden>Some people could not be read, so this list is not complete.</p>
+<label for="as-find">Find a person or a group</label>
+<input id="as-find" type="search" autocomplete="off" spellcheck="false">
+<p id="as-matches" role="status"><span data-found="some" hidden><span data-field="n"></span> of <span data-field="all"></span></span><span data-found="none" hidden>Nobody and nothing matches.</span></p>
+<ul id="as-list" class="box"></ul>
+<p><a class="button plain" href="#">Back to yours</a></p>
+</section>
+<div class="only" data-part="again" hidden><button id="again" class="plain" type="button">Read again</button></div>
 </div>
+<dialog id="over" class="ask">
+{{proof}}
+</dialog>
 <template id="section"><section><h2 data-heading="own" data-field="heading"></h2><h2 data-heading="other">Other services</h2><ul class="tiles"></ul></section></template>
 <template id="text-of"><div class="text"></div><button class="quiet" type="button" aria-expanded="false" hidden><span data-open="false">More</span><span data-open="true">Less</span><span class="unseen">, <span data-field="name"></span></span></button></template>
 <template id="tile"><li><span class="mark" aria-hidden="true"></span><div><a class="name" data-field="name"></a><p data-field="description"></p></div><a class="quiet">Guide<span class="unseen"> to <span data-field="name"></span></span></a></li></template>
 <template id="app"><li><span class="mark" aria-hidden="true"></span><div><strong data-field="name"></strong><span class="recommended">Recommended</span><small>For <span data-device="iphone">iPhone and iPad</span><span data-device="android">Android</span><span data-device="mac">Mac</span><span data-device="windows">Windows</span><span data-device="linux">Linux</span></small></div><a class="button plain">Get<span class="unseen"> <span data-field="name"></span></span></a></li></template>
+<template id="eyes"><li><a data-field="name"></a><small><span data-kind="group">Group</span><span data-kind="person" class="mono" data-field="username"></span></small></li></template>
 <template id="say-loading">Reading.</template>
 <template id="say-reading">Reading.</template>
 <template id="say-signed-out"><p>You are signed out. <a href="/login">Sign in</a></p></template>
 <template id="say-missing"><p>No such service. <a href="#">All services</a></p></template>
+<template id="say-nobody"><p>No such person or group. <a href="#as">Choose another</a></p></template>
+<template id="say-check"><p>Fill in the marked field.</p></template>
 <template id="say-busy"><p>The service is busy. Try again in a moment.</p></template>
 <template id="say-limited"><p>Too many requests. Try again in <span data-field="seconds"></span> seconds.</p></template>
-<template id="say-unreachable"><p>No answer. Check your connection.</p></template>
-<template id="say-failed"><p>Something went wrong here. Try again later.</p></template>
+<template id="say-unreachable"><p>No answer. Check your connection.</p><p data-reference>Reference: <strong data-field="reference"></strong></p></template>
+<template id="say-failed"><p>Something went wrong here. Try again later.</p><p data-reference>Reference: <strong data-field="reference"></strong></p></template>

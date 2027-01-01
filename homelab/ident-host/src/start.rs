@@ -12,6 +12,7 @@ use crate::{CookieName, ProblemType, SetCookie, Shell, cookie, layer};
 
 pub const PASSKEY_START_PATH: &str = "/api/v1/login/passkey/start";
 
+#[track_caller]
 pub(crate) fn offered(written: Option<Vec<u8>>, fresh: Option<&BrowserToken>) -> Response<Vec<u8>> {
     let Some(body) = written else {
         return refused(ProblemType::Server);

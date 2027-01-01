@@ -9,6 +9,15 @@ SubtleCrypto.prototype.unwrapKey = function (...args) {
 };
 
 const { now } = Date;
+const Answer = Response;
+const planted = (what) => {
+  if (!events[what]) return;
+  events[what] -= 1;
+  throw new TypeError(`planted: ${what}`);
+};
+globalThis.Response = new Proxy(Answer, { construct: (_, args) => (planted("answers"), new Answer(...args)) });
+const { log } = console;
+console.log = (...said) => (planted("lines"), log(...said));
 const alarms = new Map();
 const hex = (value) => (value instanceof ArrayBuffer ? [...new Uint8Array(value)].map((byte) => byte.toString(16).padStart(2, "0")).join("") : value);
 let events = {};
@@ -190,7 +199,7 @@ export default {
     }
     if (url.pathname === "/gate/events") {
       events = await request.json();
-      return new Response();
+      return new Answer();
     }
     if (url.pathname === "/gate/limits") {
       if (request.method === "GET") return Response.json(asked);

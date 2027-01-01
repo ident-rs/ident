@@ -170,10 +170,8 @@ fn a_client_id_that_reads_as_an_account_id_is_refused() -> Check {
 fn one_refused_entry_refuses_the_whole_list() -> Check {
     assert_eq!(read(&list(&[web(), native()], &[api()]))?, Ok(()));
     assert_eq!(read(r#"{"clients":[]}"#)?, Ok(()));
-    for groups in ["[]", "\"everybody\""] {
-        let entry = but(native(), "groups", groups);
-        assert_eq!(read(&list(&[entry], &[]))?, Ok(()), "{groups}");
-    }
+    let entry = but(native(), "groups", "[]");
+    assert_eq!(read(&list(&[entry], &[]))?, Ok(()));
     let long = quoted(&"a".repeat(256));
     let zero = quoted(&format!("{}A", Digest::from_bytes([0; 32]).to_b64url()));
     let (empty, api_id, own) = (quoted(&digest("").to_b64url()), quoted(API), quoted(ID));
@@ -189,6 +187,7 @@ fn one_refused_entry_refuses_the_whole_list() -> Check {
         ("redirect_uris", "[]", EntryError::Value),
         ("redirect_uris", r#"["web"]"#, EntryError::Value),
         ("redirect_uris", r#"["http://a.org/cb"]"#, EntryError::Value),
+        ("groups", "\"everybody\"", EntryError::Everybody),
         ("post_logout_redirect_uris", r#"["out"]"#, EntryError::Value),
         (
             "post_logout_redirect_uris",

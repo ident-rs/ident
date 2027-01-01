@@ -18,49 +18,20 @@
 </form>
 </details>
 </div>
-<form id="confirming" data-part="key" hidden novalidate method="post" aria-labelledby="key-heading">
-<h2 id="key-heading" tabindex="-1">Add this key to your authenticator app</h2>
-<p>If the app is on another device, scan the QR code with it. You see the key only now. The app then shows a new code every 30 seconds.</p>
-<div id="key-ways">
-<div id="qr" role="img" aria-label="QR code of the key" hidden></div>
-<p id="key"></p>
-<p><a id="open" class="button plain">Open in an app on this device</a></p>
-<p class="tools"><button id="copy-key" class="plain" type="button">Copy the key</button></p>
-</div>
-<label for="otp">Code from the app</label>
-<input id="otp" type="text" inputmode="numeric" autocomplete="one-time-code" required data-secret aria-describedby="otp-rule">
-<p id="otp-rule" class="rule">Six digits.</p>
-<div class="choice"><button id="no-key" class="plain" type="button">Back</button><button id="confirm" type="submit">Finish</button></div>
-</form>
-<section data-part="codes" hidden aria-labelledby="codes-heading">
-<h2 id="codes-heading" tabindex="-1">Keep your recovery codes</h2>
-<p class="screen" data-past="removed" hidden>Your older <span data-ways="passkeys">passkeys</span><span data-ways="both"> and </span><span data-ways="password">password</span> cannot sign in any more.</p>
-<p class="screen" data-past="kept" hidden>Your older <span data-ways="passkeys">passkeys</span><span data-ways="both"> and </span><span data-ways="password">password</span> can still sign in. Remove what was on a lost device under Your account.</p>
-<p>If you lose your device, one of these lets you back in. <span class="screen">You see them only now.<span data-past="removed kept none" hidden> Older codes no longer work.</span></span></p>
-<p id="sheet"><span data-field="page"></span><span data-field="username"></span><span data-field="day"></span><span>Each code works once.</span></p>
-<ol id="list"></ol>
-<div class="choice tools"><button id="copy" class="plain" type="button">Copy</button><button id="print" class="plain" type="button">Print</button></div>
-<p class="tools"><button id="kept" type="button">I have kept them</button></p>
-</section>
 <p data-part="over" hidden><a id="over-heading" class="button" href="/login?new">Sign in</a></p>
-<template id="code"><li></li></template>
 <template id="say-check"><p>Change the marked field.</p></template>
 <template id="say-waiting">Waiting for your device.</template>
 <template id="say-checking">Checking.</template>
 <template id="say-rejected"><p>This passkey was not accepted. Delete it on your device, then make another.</p></template>
 <template id="say-full"><p>You have no room for another passkey beside the older ones. Delete the new one on your device. Then <span data-cause="other">tick the box</span><span data-cause="device" hidden>remove an older one under Your account</span> and try again.</p></template>
+<template id="say-spent"><p>The history of this service takes no more today, so nothing is set up yet. Delete the passkey if you just made one, and try again after midnight UTC. Ask the person who runs this service for a new link then.</p></template>
 <template id="say-known"><p>This device has a passkey for you already. Sign in with it.</p></template>
 <template id="say-breached"><p>This password is on a list of stolen ones. Choose another.</p></template>
-<template id="say-key-copied">Key copied.</template>
-<template id="say-key-uncopied"><p>Copying did not work. Type the key into your app.</p></template>
-<template id="say-miscoded"><p>This code does not fit. Type the newest one, and check the clock of the device it is on.</p></template>
 <template id="say-codes">You can sign in now.</template>
-<template id="say-copied">Codes copied.</template>
-<template id="say-uncopied"><p>Copying did not work. Print the codes, or write them down.</p></template>
 <template id="say-done">You can sign in now.</template>
 <template id="say-unmailed"><p>You can sign in now.<span data-cause="other"> Then make new recovery codes under Your account.</span></p></template>
-<template id="say-lost"><p>No answer came. Try to <a href="/login?new">sign in</a><span data-cause="other">, then make new recovery codes under Your account</span>. If you cannot sign in, go on here.</p></template>
+<template id="say-lost"><p>No answer came. Try to <a href="/login?new">sign in</a><span data-cause="other">, then make new recovery codes under Your account</span>. If you cannot sign in, go on here.</p><p data-reference>Reference: <strong data-field="reference"></strong></p></template>
 <template id="say-busy"><p>The service is busy. Try again in a moment.</p></template>
 <template id="say-limited"><p>Too many tries. Wait <span data-field="seconds"></span> seconds.</p></template>
 <template id="say-unreachable"><p>No answer came. Check your connection, then try again.</p></template>
-<template id="say-failed"><p>Something went wrong here. Try again later, or tell the person who runs this service.</p></template>
+<template id="say-failed"><p>Something went wrong here. Try again later, or tell the person who runs this service.</p><p data-reference>Reference: <strong data-field="reference"></strong></p></template>

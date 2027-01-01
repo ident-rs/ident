@@ -42,16 +42,15 @@ pub enum AuditEvent {
     Disabled,
     Enabled,
     Opened,
-    /// This admin set out to open every held account of a page.
+    /// No longer written: what an administrator does is in the log of the host. So are
+    /// `ServicesChanged`, `Application` and `Acted`.
     AllOpened,
     Deleted,
     /// A relying party was given a fresh login.
     Witnessed,
-    /// This admin set out to change the services.
+    /// The services, or a message on their page.
     ServicesChanged,
-    /// This admin set out to do this to an application.
     Application(ApplicationAction),
-    /// This admin set out to do this to an account.
     Acted {
         target: AccountId,
         action: AdminAction,

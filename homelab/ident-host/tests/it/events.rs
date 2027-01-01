@@ -4,10 +4,12 @@ use common::ring::{full, seeded_ring};
 use common::setup::{JSON, OWN};
 use common::site::Site;
 use common::table::TABLE;
-use common::{Check, Script, browser_cookie, ok, query, token_text};
+use common::{Check, Script, T0, at, browser_cookie, ok, query, token_text};
 use http::header::{AUTHORIZATION, CONTENT_TYPE, COOKIE, LOCATION, ORIGIN, USER_AGENT};
 use http::{HeaderValue, Request, Response};
-use ident_host::{API_PREFIX, Reached};
+use ident_base::{Effect, Store};
+use ident_host::{API_PREFIX, Event, ProviderKey, Reached, RpcError};
+use ident_testkit::seeded;
 use serde::Deserialize;
 
 const MARK: &str = "m4rked-secret";
@@ -63,6 +65,15 @@ fn found(text: &str, secrets: &[String]) -> bool {
 }
 
 fn told(site: &Site, request: Request<Vec<u8>>, route: &str) -> Result<Response<Vec<u8>>, String> {
+    told_why(site, request, route, "")
+}
+
+fn told_why(
+    site: &Site,
+    request: Request<Vec<u8>>,
+    route: &str,
+    cause: &str,
+) -> Result<Response<Vec<u8>>, String> {
     let secrets = secrets(site);
     assert!(found(&request.uri().to_string(), &secrets), "{route}");
     site.rig.mem.client.set(ok(ADDRESS.parse())?);
@@ -79,7 +90,7 @@ fn told(site: &Site, request: Request<Vec<u8>>, route: &str) -> Result<Response<
     };
     assert_eq!(
         event.line(),
-        format!(r#"{{"route":"{route}","status":{status},"problem":{problem}}}"#)
+        format!(r#"{{"route":"{route}","status":{status},"problem":{problem}{cause}}}"#)
     );
     for text in [event.line(), format!("{event:?}")] {
         assert!(!found(&text, &secrets), "{text}");
@@ -165,16 +176,54 @@ fn no_token_in_a_log_line() -> Check {
 }
 
 #[test]
+fn the_line_of_a_500_names_the_place_that_made_it() -> Check {
+    let site = site()?;
+    let spoilt = Effect::<ProviderKey, Vec<u8>>::created(
+        &mut seeded(4_242),
+        ProviderKey::Services,
+        MARK.as_bytes().to_vec(),
+        None,
+    );
+    ok(ok(site.rig.mem.store.borrow_mut().apply(&spoilt, at(T0)))?)?;
+    let path = format!("{API_PREFIX}/services");
+    let request = marked("GET", &path, JSON, "", &site.cookies(&site.first))?;
+    let got = site.send(request, 40)?;
+    assert_eq!(got.status().as_u16(), 500);
+    assert!(got.extensions().is_empty());
+    let line = site.rig.mem.events.borrow().last().map(Event::line);
+    let line = line.ok_or("no event")?;
+    assert!(
+        line.contains(r#","cause":"homelab/ident-host/src/services.rs:"#),
+        "{line}"
+    );
+    assert!(!found(&line, &secrets(&site)), "{line}");
+    Ok(())
+}
+
+#[test]
 fn an_event_of_a_failure_holds_no_text_of_it() -> Check {
     let site = site()?;
     let own = site.cookies(&site.first);
     let account = format!("{API_PREFIX}/account");
+    for path in [account.as_str(), "/api/v1/services"] {
+        for (failure, said) in [
+            (
+                Script::Reply(MARK.as_bytes().to_vec()),
+                "no answer that reads",
+            ),
+            (Script::Fail(RpcError::Store), "it failed"),
+        ] {
+            let cause = format!(r#","cause":"store: {said}""#);
+            site.rig.mem.forget();
+            site.rig.mem.stuck.borrow_mut().clear();
+            site.rig.mem.script(0, failure);
+            let request = marked("GET", path, JSON, "", &own)?;
+            let got = told_why(&site, request, &format!("GET {path}"), &cause)?;
+            assert_eq!(got.status().as_u16(), 503);
+        }
+    }
+    site.rig.mem.stuck.borrow_mut().clear();
     site.rig.mem.forget();
-    let reply = Script::Reply(MARK.as_bytes().to_vec());
-    site.rig.mem.script(0, reply);
-    let request = marked("GET", &account, JSON, "", &own)?;
-    let got = told(&site, request, "GET /api/v1/account")?;
-    assert_eq!(got.status().as_u16(), 503);
 
     site.rig.mem.room.set(Some(0));
     let request = marked("GET", &account, JSON, "", &own)?;
@@ -185,7 +234,14 @@ fn an_event_of_a_failure_holds_no_text_of_it() -> Check {
     let reply = Script::Reply(MARK.as_bytes().to_vec());
     site.rig.mem.script(0, reply);
     let request = marked("GET", "/jwks.json", JSON, "", &[])?;
-    let got = told(&site, request, "provider jwks")?;
+    let got = site.send(request, 40)?;
     assert_eq!(got.status().as_u16(), 503);
+    let line = site.rig.mem.events.borrow().last().map(Event::line);
+    let line = line.ok_or("no event")?;
+    assert!(
+        line.contains(r#","cause":"homelab/ident-host/src/"#),
+        "{line}"
+    );
+    assert!(!found(&line, &secrets(&site)), "{line}");
     Ok(())
 }

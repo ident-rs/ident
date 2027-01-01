@@ -31,7 +31,7 @@ pub use store::{
 };
 pub use time::UnixTime;
 pub use wire::{
-    After, Codec, Listed, Load, MAX_FRAME_BYTES, MAX_KEY_BYTES, MAX_PAGE_BYTES, MAX_RECORD_BYTES,
-    Outcome, PURGE_FRAME, PURGED_FRAME, Page, WIRE_VERSION, outcome_answer, page_answer,
-    purged_answer, rows_answer,
+    After, Codec, Listed, Load, MAX_FRAME_BYTES, MAX_KEY_BYTES, MAX_LOAD_KEYS, MAX_PAGE_BYTES,
+    MAX_RECORD_BYTES, Outcome, PURGE_FRAME, PURGED_FRAME, Page, WIRE_VERSION, outcome_answer,
+    page_answer, purged_answer, rows_answer,
 };

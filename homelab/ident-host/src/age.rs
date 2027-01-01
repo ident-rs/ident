@@ -1,6 +1,6 @@
 use core::fmt;
 
-use base64ct::{Base64Unpadded, Encoding as _};
+use base64ct::{Base64, Base64Unpadded, Encoding as _};
 use chacha20poly1305::{AeadInOut as _, ChaCha20Poly1305, KeyInit as _};
 use hkdf::Hkdf;
 use hmac::{Hmac, Mac as _};
@@ -19,7 +19,10 @@ pub const BACKUP_INFO: &[u8] = b"backup/v1/mac";
 
 const CHUNK: usize = 65_536;
 const TAG: usize = 16;
-const HRP: &str = "age1pq";
+const RECIPIENT: &str = "age1pq";
+const IDENTITY: &str = "age-secret-key-pq-";
+const BEGIN: &str = "-----BEGIN AGE ENCRYPTED FILE-----\n";
+const END: &str = "-----END AGE ENCRYPTED FILE-----\n";
 const BECH32: &[u8; 32] = b"qpzry9x8gf2tvdw0s3jn54khce6mua7l";
 const HPKE_INFO: &[u8] = b"age-encryption.org/mlkem768x25519";
 /// The RFC 9180 suite of MLKEM768-X25519, HKDF-SHA256 and ChaCha20Poly1305.
@@ -29,6 +32,7 @@ const SUITE: &[u8] = b"HPKE\x64\x7a\x00\x01\x00\x03";
 #[non_exhaustive]
 pub enum AgeError {
     Recipient,
+    Identity,
     Cipher,
 }
 
@@ -36,6 +40,7 @@ impl fmt::Display for AgeError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(match self {
             Self::Recipient => "not an age1pq recipient",
+            Self::Identity => "not an AGE-SECRET-KEY-PQ-1 identity",
             Self::Cipher => "the cipher refused",
         })
     }
@@ -58,10 +63,16 @@ impl AgeRecipient {
     }
 
     pub fn parse(text: &str) -> Result<Self, AgeError> {
-        bech32(HRP, text)
+        from_bech32(RECIPIENT, text)
             .and_then(|key| EncapsulationKey::try_from(key.as_slice()).ok())
             .map(Self)
             .ok_or(AgeError::Recipient)
+    }
+}
+
+impl fmt::Display for AgeRecipient {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&to_bech32(RECIPIENT, &self.0.to_bytes()))
     }
 }
 
@@ -80,11 +91,32 @@ impl AgeIdentity {
         Self(DecapsulationKey::from(*seed))
     }
 
+    pub fn parse(line: &str) -> Result<Self, AgeError> {
+        let mut text = Zeroizing::new(line.to_owned());
+        text.make_ascii_lowercase();
+        from_bech32(IDENTITY, &text)
+            .filter(|_| !line.contains(|c: char| c.is_ascii_lowercase()))
+            .and_then(|seed| {
+                <[u8; 32]>::try_from(seed.as_slice())
+                    .ok()
+                    .map(Zeroizing::new)
+            })
+            .map(|seed| Self(DecapsulationKey::from(*seed)))
+            .ok_or(AgeError::Identity)
+    }
+
+    /// The secret itself, as `age-keygen` writes it.
+    pub fn line(&self) -> Zeroizing<String> {
+        let mut line = to_bech32(IDENTITY, self.0.as_bytes());
+        line.make_ascii_uppercase();
+        line
+    }
+
     pub fn recipient(&self) -> AgeRecipient {
         AgeRecipient(self.0.encapsulation_key().clone())
     }
 
-    /// Opens a file of `AgeSealer`, and is no general reader of age files.
+    /// Opens a file for this one recipient, and is no general reader of age files.
     pub fn open(&self, file: &[u8]) -> Option<Zeroizing<Vec<u8>>> {
         let (key, payload) = self.file_key(file)?;
         let (nonce, payload) = payload.split_first_chunk()?;
@@ -247,18 +279,60 @@ pub fn backup_key(kek: &Secret<32>) -> Option<Secret<32>> {
     derived(kek, BACKUP_INFO)
 }
 
+/// Strict PEM (RFC 7468).
+pub fn age_armor(file: &[u8]) -> String {
+    let lines = file.chunks(48).map(Base64::encode_string);
+    let body: String = lines.flat_map(|line| [line, "\n".to_owned()]).collect();
+    [BEGIN, &body, END].concat()
+}
+
+/// Takes what `age_armor` writes and nothing else, but for CRLF and white space around it.
+pub fn age_unarmor(text: &str) -> Option<Vec<u8>> {
+    let text = text.trim_ascii().replace("\r\n", "\n") + "\n";
+    let body = text.strip_prefix(BEGIN)?.strip_suffix(END)?;
+    let file = Base64::decode_vec(&body.replace('\n', "")).ok()?;
+    (age_armor(&file) == text).then_some(file)
+}
+
 /// Bech32 (BIP 173), without its limit of length.
-fn bech32(prefix: &str, text: &str) -> Option<Vec<u8>> {
+fn from_bech32(prefix: &str, text: &str) -> Option<Zeroizing<Vec<u8>>> {
     let data = text.strip_prefix(prefix)?.strip_prefix('1')?;
-    let values = data
-        .bytes()
-        .map(|c| (0_u8..).zip(BECH32).find(|(_, one)| **one == c))
-        .map(|found| found.map(|(value, _)| value))
-        .collect::<Option<Vec<u8>>>()?;
+    let mut values = Zeroizing::new(Vec::with_capacity(data.len()));
+    for c in data.bytes() {
+        let (value, _) = (0_u8..).zip(BECH32).find(|(_, one)| **one == c)?;
+        values.push(value);
+    }
+    if bech32_sum(prefix, &values) != 1 {
+        return None;
+    }
+    let (values, _) = values.split_last_chunk::<6>()?;
+    let (bytes, rest, bits) = regrouped(values, 5, 8);
+    (bits < 5 && rest == 0).then_some(bytes)
+}
+
+fn to_bech32(prefix: &str, bytes: &[u8]) -> Zeroizing<String> {
+    let (mut values, rest, bits) = regrouped(bytes, 8, 5);
+    if bits > 0 {
+        values.push(rest << 5_u32.saturating_sub(bits));
+    }
+    let data = values.len();
+    values.extend([0; 6]);
+    let sum = bech32_sum(prefix, &values) ^ 1;
+    values.truncate(data);
+    values.extend([25, 20, 15, 10, 5, 0].map(|bit| low(sum >> bit, 5)));
+    let room = prefix.len().saturating_add(1).saturating_add(values.len());
+    let mut text = Zeroizing::new(String::with_capacity(room));
+    text.push_str(prefix);
+    text.push('1');
+    let letter = |value: &u8| BECH32.get(usize::from(*value));
+    text.extend(values.iter().filter_map(letter).copied().map(char::from));
+    text
+}
+
+fn bech32_sum(prefix: &str, values: &[u8]) -> u32 {
     let high = prefix.bytes().map(|c| c >> 5);
     let low = prefix.bytes().map(|c| c & 31);
-    let sum = high
-        .chain([0])
+    high.chain([0])
         .chain(low)
         .chain(values.iter().copied())
         .fold(1_u32, |sum, value| {
@@ -274,23 +348,29 @@ fn bech32(prefix: &str, text: &str) -> Option<Vec<u8>> {
                 .zip(generators)
                 .filter(|(bit, _)| (sum >> bit) & 1 == 1)
                 .fold(shifted, |sum, (_, generator)| sum ^ generator)
-        });
-    let (values, _) = values.split_last_chunk::<6>()?;
-    if sum != 1 {
-        return None;
-    }
-    let mut bytes = Vec::with_capacity(values.len());
+        })
+}
+
+/// Groups of `from` bits as groups of `to` bits, and the bits that are left with their number.
+fn regrouped(groups: &[u8], from: u32, to: u32) -> (Zeroizing<Vec<u8>>, u8, u32) {
+    // never grown, so that no copy in clear is left behind
+    let room = groups.len().saturating_mul(2).saturating_add(7);
+    let mut out = Zeroizing::new(Vec::with_capacity(room));
     let (mut held, mut bits) = (0_u32, 0_u32);
-    for value in values {
-        held = ((held << 5) | u32::from(*value)) & 0xfff;
-        bits = bits.saturating_add(5);
-        if bits >= 8 {
-            bits = bits.saturating_sub(8);
-            bytes.push(u8::try_from((held >> bits) & 0xff).ok()?);
+    for group in groups {
+        held = ((held << from) | u32::from(*group)) & 0xfff;
+        bits = bits.saturating_add(from);
+        while bits >= to {
+            bits = bits.saturating_sub(to);
+            out.push(low(held >> bits, to));
         }
     }
-    let rest = held & (1_u32 << bits).saturating_sub(1);
-    (bits < 5 && rest == 0).then_some(bytes)
+    (out, low(held, bits), bits)
+}
+
+const fn low(value: u32, bits: u32) -> u8 {
+    let [byte, ..] = (value & (1_u32 << bits).saturating_sub(1)).to_le_bytes();
+    byte
 }
 
 /// The one message of `SealBase` (RFC 9180 5.1).

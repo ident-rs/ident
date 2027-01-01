@@ -1,14 +1,21 @@
+use std::future::poll_fn;
+use std::pin::pin;
+use std::task::Poll;
+
 use ident_host::{BackupStore, LATEST_BACKUP, LastBackup, SecretSource, StorageError};
-use js_sys::{Array, Reflect, Uint8Array};
+use js_sys::{Array, Function, Promise, Reflect, Uint8Array};
 use wasm_bindgen::{JsCast, JsValue};
 use wasm_bindgen_futures::JsFuture;
 
 use crate::config::Variable;
-use crate::js::{Bucket, Held, MultipartUpload, console_error};
+use crate::js::{Bucket, Held, MultipartUpload, console_error, set_timeout};
 use crate::shell::binding;
 use crate::webcrypto::object;
 
 pub(crate) const BACKUPS: &str = "BACKUPS";
+
+/// An administrator's Services page waits for the answer.
+const LAST_MILLIS: u32 = 2_000;
 
 pub(crate) fn store(env: &JsValue) -> Option<Backups> {
     binding(env, BACKUPS).map(Backups)
@@ -30,10 +37,25 @@ pub(crate) async fn last(env: &JsValue, secrets: &impl SecretSource) -> LastBack
     let Some((store, to)) = backups(env) else {
         return LastBackup::Off;
     };
-    match store.get(LATEST_BACKUP).await {
-        Ok(note) => LastBackup::read(note.as_deref(), &to, secrets).await,
-        Err(StorageError) => LastBackup::Unknown,
-    }
+    let read = async {
+        match store.get(LATEST_BACKUP).await {
+            Ok(note) => LastBackup::read(note.as_deref(), &to, secrets).await,
+            Err(StorageError) => LastBackup::Unknown,
+        }
+    };
+    let late = Promise::new(&mut |resolve: Function, _| set_timeout(&resolve, LAST_MILLIS));
+    before(read, JsFuture::from(late))
+        .await
+        .unwrap_or(LastBackup::Unknown)
+}
+
+async fn before<T, L>(work: impl Future<Output = T>, late: impl Future<Output = L>) -> Option<T> {
+    let (mut work, mut late) = (pin!(work), pin!(late));
+    poll_fn(|cx| match work.as_mut().poll(cx) {
+        Poll::Ready(done) => Poll::Ready(Some(done)),
+        Poll::Pending => late.as_mut().poll(cx).map(|_| None),
+    })
+    .await
 }
 
 pub(crate) struct Backups(Bucket);
@@ -120,5 +142,23 @@ impl BackupStore for Backups {
     async fn delete(&self, name: &str) -> Result<(), StorageError> {
         done("delete", self.0.delete(name)).await?;
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::future::{pending, ready};
+    use std::pin::pin;
+    use std::task::{Context, Poll, Waker};
+
+    use super::before;
+
+    #[test]
+    fn a_read_that_hangs_is_given_up_once_it_is_late() {
+        let mut cx = Context::from_waker(Waker::noop());
+        let hung = pin!(before(pending::<u8>(), ready(())));
+        assert_eq!(hung.poll(&mut cx), Poll::Ready(None));
+        let done = pin!(before(ready(7), pending::<()>()));
+        assert_eq!(done.poll(&mut cx), Poll::Ready(Some(7)));
     }
 }

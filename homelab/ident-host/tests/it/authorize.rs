@@ -1,7 +1,7 @@
 use crate::common;
 
 use common::answer::{location, same};
-use common::passkey::{Authenticator, logged_in, login, run};
+use common::passkey::{Authenticator, login, run, staff_in};
 use common::{
     Check, Rig, Script, T0, authorize_request, binding, block_on, browser_cookie, browser_line,
     deployed, ok, posted_form, query, request, respond, set_cookie, shape, token_text,
@@ -324,7 +324,7 @@ fn the_provider_gets_the_claim_of_the_session_read_in_the_same_request() -> Chec
     let mut rig = Rig::new()?;
     let browser = BrowserToken::generate(&mut seeded(7));
     let mut device = Authenticator::new();
-    let first = logged_in(&rig.mem, &rig.core, &rig.setup, &browser, &mut device, T0)?;
+    let first = staff_in(&rig, &browser, &mut device, T0)?;
     let account = first.context().account().clone();
     let second = login(&rig.mem, &rig.core, &browser, &mut device, &account, 3, T0)?;
     let account = Object::Account(account);
@@ -354,6 +354,9 @@ fn the_provider_gets_the_claim_of_the_session_read_in_the_same_request() -> Chec
         rig.mem.calls(),
         vec![
             (account.clone(), "load"),
+            (Object::Provider, "load"),
+            (account.clone(), "load"),
+            (Object::Provider, "load"),
             (Object::Provider, "load"),
             (Object::Provider, "apply"),
         ]
@@ -386,8 +389,8 @@ fn the_provider_gets_the_claim_of_the_session_read_in_the_same_request() -> Chec
     let ticket = login_ticket(&mut rig, &req, 6)?;
     assert_eq!(again.status(), StatusCode::FOUND);
     assert_eq!(location(&again)?, format!("/login#ticket={ticket}"));
-    assert_eq!(rig.mem.calls().len(), 6);
-    assert_eq!(rig.mem.calls().get(3), Some(&(account, "load")));
+    assert_eq!(rig.mem.calls().len(), 9);
+    assert_eq!(rig.mem.calls().get(6), Some(&(account, "load")));
     rig.same_rows()?;
     Ok(())
 }
@@ -409,7 +412,7 @@ fn a_post_without_the_browsers_cookie_is_sent_back_as_a_get() -> Check {
     let mut rig = Rig::new()?;
     let browser = BrowserToken::generate(&mut seeded(7));
     let mut device = Authenticator::new();
-    let live = logged_in(&rig.mem, &rig.core, &rig.setup, &browser, &mut device, T0)?;
+    let live = staff_in(&rig, &browser, &mut device, T0)?;
     let session = rig.session_cookie(live.token());
     let pair = browser_cookie(7);
     let account = Object::Account(live.context().account().clone());

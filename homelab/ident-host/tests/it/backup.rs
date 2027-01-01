@@ -240,6 +240,9 @@ fn a_backup_holds_the_lasting_rows_of_every_object() -> Check {
         ProviderKey::Applications,
         ProviderKey::Application(common::digest("an application")),
         ProviderKey::Untold,
+        ProviderKey::Message(3),
+        ProviderKey::Log(7),
+        ProviderKey::LogHead,
     ]) {
         put(mem, seed, key, 9)?;
     }
@@ -284,6 +287,7 @@ fn a_backup_holds_the_lasting_rows_of_every_object() -> Check {
     assert_eq!(
         read,
         [
+            Object::Provider,
             Object::Directory,
             ada.clone(),
             bob.clone(),
@@ -294,7 +298,7 @@ fn a_backup_holds_the_lasting_rows_of_every_object() -> Check {
 
     let left = [0x02, 0x03, 0x04, 0x05, 0x0a, 0x15, 0x17];
     let mut rows = 0_usize;
-    for (part, object) in found.objects.iter().zip(&read) {
+    for (part, object) in found.objects.iter().zip(read.iter().skip(1)) {
         rows += part.rows.len();
         if *object != Object::Provider {
             assert_eq!(lines(part), core_rows(mem, object, &left), "{object:?}");
@@ -310,7 +314,7 @@ fn a_backup_holds_the_lasting_rows_of_every_object() -> Check {
     assert_eq!(
         tags,
         [
-            "0201", "04", "05", "0601", "0701", "0801", "09", "0a7b", "0b"
+            "0201", "04", "05", "0601", "0701", "0801", "09", "0a7b", "0b", "0d69", "0d69"
         ]
     );
     let (tidied, rows) = (Ok(()), ok(u64::try_from(rows))?);
@@ -364,7 +368,7 @@ fn a_run_that_fails_leaves_no_backup() -> Check {
     for (nth, (object, _)) in calls.iter().enumerate() {
         mem.script(nth, Script::Fail(RpcError::Frame));
         let want = match (nth, object) {
-            (0, _) => BackupError::Roster,
+            (1, _) => BackupError::Roster,
             (_, Object::Directory) => BackupError::Directory,
             (_, Object::Passkeys) => BackupError::Passkeys,
             (_, Object::Provider) => BackupError::Provider,
@@ -412,12 +416,14 @@ fn a_change_of_the_provider_under_the_walk_fails_the_run() -> Check {
     let member = member()?;
     let (mem, shelf) = (member.mem(), Shelf::default());
     ok(made(mem, &shelf, NIGHT)?)?;
-    let last = mem.calls().len() - 1;
+    let last = mem.calls().len() - 2;
     for (seed, key) in [
         (900, ProviderKey::Listed),
         (901, ProviderKey::Services),
         (902, ProviderKey::Ring(ident_host::RingKey::Head)),
         (903, ProviderKey::Applications),
+        (904, ProviderKey::Groups),
+        (905, ProviderKey::Regroup),
     ] {
         let hook = move |store: &mut MemStore<ProviderKey, Vec<u8>>| {
             let effect = Effect::created(&mut seeded(seed), key, vec![1], None);
@@ -430,6 +436,40 @@ fn a_change_of_the_provider_under_the_walk_fails_the_run() -> Check {
         made(mem, &shelf, NIGHT + DAY)?,
         Ok(Backup::Made { .. })
     ));
+    Ok(())
+}
+
+#[test]
+fn an_entry_made_during_a_backup_does_not_spoil_it() -> Check {
+    let member = member()?;
+    let (mem, shelf) = (member.mem(), Shelf::default());
+    ok(made(mem, &shelf, NIGHT)?)?;
+    let calls = mem.calls().len();
+    let mut landed = 0;
+    for nth in 1..calls {
+        let hook = move |store: &mut MemStore<ProviderKey, Vec<u8>>| {
+            for (seed, key) in [(900, ProviderKey::Log(0)), (901, ProviderKey::LogHead)] {
+                let effect = Effect::created(&mut seeded(seed), key, vec![1], None);
+                ok(ok(store.apply(&effect, at(T0)))?)?;
+            }
+            Ok(())
+        };
+        let member = self::member()?;
+        let mem = member.mem();
+        mem.forget();
+        mem.script(nth, Script::Hook(Box::new(hook)));
+        let got = made(mem, &Shelf::default(), NIGHT)?;
+        let provider = mem
+            .store
+            .borrow()
+            .contents(at(NIGHT))
+            .contains_key(&ProviderKey::LogHead);
+        if provider {
+            assert!(matches!(got, Ok(Backup::Made { .. })), "{nth}: {got:?}");
+            landed += 1;
+        }
+    }
+    assert!(landed > 1, "{landed}");
     Ok(())
 }
 

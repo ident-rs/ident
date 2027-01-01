@@ -25,19 +25,8 @@ export const headed = (part: HTMLElement): void => {
     for (const one of all('h1')) one.textContent = heading;
 };
 
-export const lost = (had: Element | null): boolean => had !== null && had !== document.body && !had.checkVisibility();
-
-/** `scroll-padding` in homelab/ui/style/base.css has the height of the bar. */
-export const uncovered = (): void => {
-    const at = document.activeElement;
-    if (at !== null && at.matches(':focus-visible:not(textarea)')) at.scrollIntoView({ block: 'nearest' });
-};
-
-export const uncovering = (within: HTMLElement): void => within.addEventListener('focusin', uncovered);
-
 export const hush = (): void => {
-    byId('status').replaceChildren();
-    byId('alert').replaceChildren();
+    for (const one of all('#status, #alert, [data-says]')) one.replaceChildren();
     byId('alert').blur();
 };
 
@@ -66,16 +55,30 @@ export const copied = (id: string, fields: Readonly<Record<string, string>>): Do
     return copy;
 };
 
-/** WCAG 2.2, 4.1.3: an alert takes the focus. */
-export const say = (region: 'status' | 'alert', name: string, fields: Readonly<Record<string, string>>): void => {
-    const copy = copied(`say-${name}`, fields);
-    hush();
-    byId(region).dataset['say'] = name;
-    byId(region).replaceChildren(copy);
-    if (region === 'alert') byId(region).focus();
+/** Has `want` in this order, and touches none that stays. */
+export const put = (box: HTMLElement, want: readonly Element[]): void => {
+    const stay = new Set(want);
+    for (const one of [...box.children]) if (!stay.has(one)) one.remove();
+    let next = box.firstElementChild;
+    for (const one of want) {
+        if (one === next) next = one.nextElementSibling;
+        else box.insertBefore(one, next);
+    }
 };
 
-export const initials = (name: string): string => name.split(/\s+/).filter(Boolean).slice(0, 2).map((word) => [...word][0]).join('').toUpperCase();
+/** WCAG 2.2, 4.1.3: an alert takes the focus. What lies over the page says it there, and the focus stays. */
+export const say = (region: 'status' | 'alert', name: string, fields: Readonly<Record<string, string>>): void => {
+    const copy = copied(`say-${name}`, fields);
+    for (const one of all('[data-reference]', copy)) one.hidden = !fields['reference'];
+    hush();
+    const above = [...all('dialog[open] [data-says]')].find((one) => one.parentElement?.checkVisibility());
+    const place = above ?? byId(region);
+    place.dataset['say'] = name;
+    place.replaceChildren(copy);
+    if (region === 'alert' && above === undefined) place.focus();
+};
+
+const initials = (name: string): string => name.split(/\s+/).filter(Boolean).slice(0, 2).map((word) => [...word][0]).join('').toUpperCase();
 
 export const marked = (place: Element | null, name: string, logo: string): void => {
     if (!(place instanceof HTMLElement)) throw new Error('no place for a logo');
@@ -126,4 +129,4 @@ export const dropping = (place: HTMLElement, take: (files: FileList, event: Drag
     });
 };
 
-export const time = (seconds: number): string => new Date(seconds * 1000).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' });
+export const day = (seconds: number): string => new Date(seconds * 1000).toLocaleDateString([], { day: 'numeric', month: 'long' });

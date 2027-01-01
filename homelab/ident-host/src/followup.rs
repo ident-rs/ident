@@ -1,10 +1,11 @@
 use ident_accounts::{
-    AccountId, Core, Email, Followup, LinkToken, Mail, MailTemplate, Refusal, Username,
+    AccountId, Core, EMAIL_LINK_SECS, Email, Followup, LinkToken, Mail, MailTemplate, Refusal,
+    Username,
 };
 use ident_base::{Entropy as _, UnixTime, b64url_encode};
 use zeroize::Zeroizing;
 
-use crate::logouts::forgotten;
+use crate::logouts::{forgotten, wait};
 use crate::sealed::{self, Plain};
 use crate::{Counter, Deployment, SecretKind, SecretSource as _, Shell, rpc};
 
@@ -126,6 +127,11 @@ impl QueuedMail {
 
     pub const fn end(&self) -> Option<UnixTime> {
         self.end
+    }
+
+    fn link_ended(&self, now: UnixTime) -> bool {
+        self.template == MailTemplate::Recovery
+            && now >= self.queued.saturating_add(EMAIL_LINK_SECS)
     }
 
     /// `/link#<token>`, to follow the deployment's origin.
@@ -280,8 +286,22 @@ pub async fn run_followup<S: Shell>(
     }
 }
 
+/// The seconds until a followup that failed is tried again, or nothing if it would be past its age by then.
+///
+/// `attempts` counts from 1.
+pub fn followup_wait(sealed: &[u8], attempts: u32, now: UnixTime) -> Option<u32> {
+    let wait = wait(attempts);
+    let next = now.saturating_add(u64::from(wait)).secs();
+    let past = sealed::parts(sealed).is_some_and(|sealed| sealed::expired(sealed.at(), next));
+    (!past).then_some(wait)
+}
+
 async fn deliver<S: Shell>(shell: &S, mail: &QueuedMail) -> Result<(), OutboxError> {
     let (now, mut e) = (shell.now(), shell.entropy());
+    if mail.link_ended(now) {
+        shell.count(Counter::LinkEnded);
+        return Ok(());
+    }
     let notice = mail.template.is_notice();
     if notice {
         match rpc::operate(shell, Core::count_notice(now), now, &mut e).await {

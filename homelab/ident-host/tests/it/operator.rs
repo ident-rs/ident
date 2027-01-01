@@ -1,7 +1,8 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use crate::backup::{Shelf, made, place, recipient};
 use crate::common;
+use crate::services::Home;
 
 use aes_gcm::aead::{Aead as _, Payload};
 use aes_gcm::{Aes256Gcm, KeyInit as _};
@@ -13,11 +14,11 @@ use common::{Check, Mem, Rig, Script, address, block_on, lent, ok};
 use ident_accounts::{
     Core, Delivery, Email, FullName, Groups, Invitee, KeyVersion, Role, Username,
 };
-use ident_base::{Secret, Store as _};
+use ident_base::{Secret, Store as _, UnixTime};
 use ident_host::{
-    Asked, Backup, BackupPlace, Command, CommandError, KeyCustody as _, KeyInfo, Left, Object,
-    Order, Reply, Rewrapped, Ring, RingEntry, SETTLED_SECS, SoftCustody, Tally, operator_key,
-    run_command, run_schedule,
+    Asked, Backup, BackupPlace, Command, CommandError, DEPLOY_KEY, KeyCustody as _, KeyInfo, Left,
+    Object, Order, Received, Reply, Rewrapped, Ring, RingEntry, Route, RpcError, SETTLED_SECS,
+    SoftCustody, Tally, operator_key, run_command, run_schedule,
 };
 use ident_oidc_provider::{KeyLead, KeyPurpose, TokenAlg};
 use ident_testkit::seeded;
@@ -50,7 +51,7 @@ fn run(
     ))
 }
 
-fn answer(
+pub(crate) fn answer(
     (mem, core): (&Mem, &Core),
     custody: &SoftCustody,
     version: u32,
@@ -68,7 +69,7 @@ fn answer(
         .ok_or_else(|| "no answer".to_owned())
 }
 
-fn link(username: &str) -> Order {
+pub(crate) fn link(username: &str) -> Order {
     let username = username.to_owned();
     Order::Link { username }
 }
@@ -78,6 +79,17 @@ fn keys_of(reply: Reply) -> Result<Vec<KeyInfo>, String> {
         Reply::Keys(keys) => Ok(keys),
         other => Err(format!("{other:?}")),
     }
+}
+
+/// What the operator did, as the log of the deployment has it, the newest first.
+fn noted(mem: &Mem) -> Result<Vec<String>, String> {
+    let acts = common::log::log(mem)?
+        .into_iter()
+        .zip(common::log::acts(mem)?);
+    let own = acts.filter(|(one, _)| one.who.kind == "operator");
+    Ok(own
+        .map(|(_, (act, on, how))| format!("{act} {on} {how}"))
+        .collect())
 }
 
 fn rows(mem: &Mem) -> String {
@@ -172,6 +184,175 @@ fn an_administrator_gets_one_link_and_nobody_else_does() -> Check {
         (26, link("no name"), Reply::Missing),
     ] {
         assert_eq!(answer((mem, core), &custody, 1, order, seed)?, reply);
+    }
+    assert_eq!(
+        noted(mem)?,
+        ["link-made bob forbidden", "link-made ada done"]
+    );
+    Ok(())
+}
+
+fn question(
+    (mem, core): (&Mem, &Core),
+    order: Order,
+    seed: u64,
+) -> Result<Result<Reply, CommandError>, String> {
+    let (mut e, key) = (seeded(seed), Secret::new([9; 32]));
+    mem.seed.set(seed + 1000);
+    let command = Command::new(order, &mut e);
+    let sealed = command.seal(DEPLOY_KEY, &key, mem.clock(), &mut e);
+    let message = run(mem, core, &held(&[(1, 7)])?, &sealed.ok_or("not sealed")?)?;
+    let read = |message: Vec<u8>| command.answer(&message, &key).ok_or("no answer");
+    Ok(match message {
+        Ok(message) => Ok(read(message)?),
+        Err(error) => Err(error),
+    })
+}
+
+#[test]
+fn the_key_of_a_deploy_learns_whether_there_is_an_administrator_and_opens_nothing_else() -> Check {
+    let member = Member::new()?;
+    let here = (&member.site.rig.mem, &member.site.rig.core);
+    let post = &here.0.post;
+    for (seed, key) in [(200, None), (201, Some([8; 32]))] {
+        post.deploys.set(key);
+        let got = question(here, Order::Administrator, seed)?;
+        assert_eq!(got, Err(CommandError::Refused));
+    }
+    post.deploys.set(Some([9; 32]));
+    let got = question(here, Order::Administrator, 202)?;
+    assert_eq!(got, Ok(Reply::Administrator(true)));
+    for (seed, order) in [
+        (203, link("ada")),
+        (204, Order::Keys),
+        (205, Order::Backup),
+        (206, Order::Rewrap { page: 0 }),
+        (208, Order::Administrators),
+        (207, replace(&["one"], true)),
+    ] {
+        assert_eq!(question(here, order, seed)?, Ok(Reply::Forbidden));
+    }
+    assert_eq!(noted(here.0)?, Vec::<String>::new());
+    Ok(())
+}
+
+#[test]
+fn the_length_of_an_answer_to_a_deploy_does_not_tell_what_it_says() -> Check {
+    let (mut e, key, now) = (seeded(260), Secret::new([9; 32]), UnixTime::new(common::T0));
+    let command = Command::new(Order::Administrator, &mut e);
+    let sealed = command.seal(DEPLOY_KEY, &key, now, &mut e);
+    let received = Received::open(&sealed.ok_or("not sealed")?, &key).ok_or("not opened")?;
+    let mut lengths = BTreeSet::new();
+    for reply in [
+        Reply::Administrator(true),
+        Reply::Administrator(false),
+        Reply::Forbidden,
+        Reply::Failed,
+        Reply::Unknown,
+        Reply::Untimely(u64::MAX),
+    ] {
+        let message = received.answered(&reply, DEPLOY_KEY, &key, now, &mut e);
+        let message = message.ok_or("no answer")?;
+        assert_eq!(command.answer(&message, &key), Some(reply));
+        lengths.insert(message.len());
+    }
+    assert_eq!(lengths.len(), 1, "{lengths:?}");
+    Ok(())
+}
+
+#[test]
+fn a_founder_without_a_passkey_is_no_administrator_yet() -> Check {
+    let rig = Rig::new()?;
+    let here = (&rig.mem, &rig.core);
+    rig.mem.now.set(common::T0);
+    rig.mem.post.open(&[1]);
+    rig.mem.post.deploys.set(Some([9; 32]));
+    let no = Ok(Reply::Administrator(false));
+    assert_eq!(question(here, Order::Administrator, 210)?, no);
+    rig.mem.seed.set(211);
+    let got = common::setup::setup_of(&rig.mem, &rig.core, &rig.setup)?;
+    assert_eq!(got.status().as_u16(), 200);
+    assert_eq!(question(here, Order::Administrator, 212)?, no);
+    Ok(())
+}
+
+#[test]
+fn an_active_member_beside_an_administrator_whom_a_restore_holds_is_no_administrator() -> Check {
+    let mut member = Member::new()?;
+    member.account = member.site.first.token().account().clone();
+    member.hold(240)?;
+    member.mem().post.deploys.set(Some([9; 32]));
+    let here = (member.mem(), &member.site.rig.core);
+    let got = question(here, Order::Administrator, 241)?;
+    assert_eq!(got, Ok(Reply::Administrator(false)));
+    Ok(())
+}
+
+#[test]
+fn the_administrators_who_are_active_are_named_and_nobody_else() -> Check {
+    let mut member = Member::new()?;
+    let named = |member: &Member, seed| {
+        let here = (member.mem(), &member.site.rig.core);
+        answer(here, &held(&[(1, 7)])?, 1, Order::Administrators, seed)
+    };
+    let ada = Reply::Administrators(vec!["ada".to_owned()]);
+    assert_eq!(named(&member, 270)?, ada);
+    member.account = member.site.first.token().account().clone();
+    member.hold(271)?;
+    assert_eq!(named(&member, 272)?, Reply::Administrators(Vec::new()));
+    Ok(())
+}
+
+#[test]
+fn whoever_is_made_an_administrator_or_a_member_is_one_for_the_operator_at_once() -> Check {
+    let home = Home::new()?;
+    let (ada, bob) = (
+        home.member.site.first.context().account().to_string(),
+        home.member.account.to_string(),
+    );
+    let here = (home.member.mem(), &home.member.site.rig.core);
+    let custody = held(&[(1, 7)])?;
+    for (seed, who, change, now) in [
+        (
+            280,
+            &bob,
+            r#"{"from":"member","role":"admin"}"#,
+            &["ada", "bob"][..],
+        ),
+        (281, &ada, r#"{"from":"admin","role":"member"}"#, &["bob"]),
+    ] {
+        assert_eq!(home.admin(Route::SetRole, who, change)?.0, 204);
+        let said = answer(here, &custody, 1, Order::Administrators, seed)?;
+        let Reply::Administrators(mut names) = said else {
+            return Err(format!("{said:?}"));
+        };
+        names.sort();
+        assert_eq!(names, now);
+    }
+    Ok(())
+}
+
+#[test]
+fn to_look_for_administrators_costs_one_call_a_person() -> Check {
+    let member = Member::new()?;
+    let here = (member.mem(), &member.site.rig.core);
+    here.0.forget();
+    answer(here, &held(&[(1, 7)])?, 1, Order::Administrators, 275)?;
+    let calls = here.0.calls().into_iter();
+    let people = calls.filter(|(object, _)| matches!(object, Object::Account(_)));
+    assert_eq!(people.count(), 2);
+    Ok(())
+}
+
+#[test]
+fn an_administrator_that_cannot_be_read_is_no_answer() -> Check {
+    for (seed, nth) in [(220, 1), (230, 2)] {
+        let member = Member::new()?;
+        let here = (&member.site.rig.mem, &member.site.rig.core);
+        here.0.post.deploys.set(Some([9; 32]));
+        here.0.script(nth, Script::Fail(RpcError::Store));
+        let got = question(here, Order::Administrator, seed)?;
+        assert_eq!(got, Ok(Reply::Failed), "{nth}");
     }
     Ok(())
 }
@@ -317,6 +498,14 @@ fn a_leaked_key_is_gone_at_once_and_another_takes_its_place() -> Check {
     let held: Vec<_> = ring.entries().iter().map(|k| k.kid().as_str()).collect();
     let named: Vec<_> = left.iter().map(|key| key.kid.as_str()).collect();
     assert_eq!(held, named);
+    assert_eq!(
+        noted(&rig.mem)?,
+        [
+            "key-replaced  done",
+            "key-replaced  missing",
+            "key-replaced  missing"
+        ]
+    );
     Ok(())
 }
 
@@ -489,7 +678,8 @@ fn a_long_roster_is_walked_in_more_than_one_command() -> Check {
             ok(Groups::new(Vec::new()))?,
         );
         let admin = member.site.first.token();
-        let step = core.invite(admin, invitee, Delivery::Copy, mem.clock());
+        let account = ident_accounts::AccountId::generate(&mut seeded(4_000 + u64::from(n)));
+        let step = core.invite(admin, &account, invitee, Delivery::Copy, mem.clock());
         ok(passkey_run(mem, step, &mut seeded(2_000 + u64::from(n)))?)?;
     }
     let mut looked = Vec::new();

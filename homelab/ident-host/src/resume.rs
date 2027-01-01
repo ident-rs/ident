@@ -2,15 +2,17 @@ use http::Response;
 use http::header::LOCATION;
 use ident_accounts::Core;
 use ident_base::UnixTime;
-use ident_oidc_provider::{Browser, Decision, Grant, Outcome, Provider, Scopes, Step, Ticket};
+use ident_oidc_provider::{
+    Asking, Browser, Decision, Grant, Outcome, Provider, Scopes, Step, Ticket,
+};
 
-use crate::authorize::{claimed, unavailable, unsupported};
+use crate::authorize::{claimed, login, unavailable, unsupported};
 use crate::client::Clients;
 use crate::consent::{Choice, choice, until};
 use crate::consents::{address, closed};
 use crate::pair::body;
 use crate::posted::Posted;
-use crate::problem::refused;
+use crate::problem::{application_wants_passkey, refused};
 use crate::start::{known, offered};
 use crate::token::subject;
 use crate::told::{Told, told};
@@ -56,6 +58,34 @@ fn answered(response: &Response<Vec<u8>>) -> Response<Vec<u8>> {
     }
 }
 
+pub(crate) async fn asking<S: Shell>(
+    shell: &S,
+    core: &Core,
+    provider: &Provider,
+    posted: &Posted,
+) -> Response<Vec<u8>> {
+    let Some(ticket) = ticket_of(posted) else {
+        return refused(ProblemType::Malformed);
+    };
+    let asking = match known(posted.request()) {
+        None => Asking::default(),
+        Some(browser) => {
+            let (now, mut e) = (shell.now(), shell.entropy());
+            let step = provider.asking(&ticket, &Browser::new(browser.binding(), None), now);
+            match carried(shell, core, step, now, &mut e).await {
+                Ok(Outcome::Asking(asking)) => asking,
+                Ok(_) => return unsupported(),
+                Err(answer) => return answer,
+            }
+        }
+    };
+    let body = api::Asking {
+        client_name: asking.name.map(|name| name.as_str().to_owned()),
+        passkey_only: asking.amr.is_some(),
+    };
+    offered(serde_json::to_vec(&body).ok(), None)
+}
+
 pub(crate) async fn resumed<S: Shell>(
     shell: &S,
     core: &Core,
@@ -91,13 +121,13 @@ pub(crate) async fn carried<S: Shell>(
 ) -> Result<Outcome, Response<Vec<u8>>> {
     loop {
         step = match step {
-            Step::Load(load) => match rpc::provider_load(shell, load.keys(), now).await {
+            Step::Load(load) => match rpc::entry_load(shell, load.keys(), now).await {
                 Ok(rows) => load.resume(rows, e),
-                Err(_) => return Err(unavailable()),
+                Err(failed) => return Err(rpc::lost_to(&failed)),
             },
             Step::Commit(commit) => match rpc::provider_apply(shell, commit.effect(), now).await {
                 Ok(result) => commit.resume(result),
-                Err(_) => return Err(unavailable()),
+                Err(failed) => return Err(rpc::lost_to(&failed)),
             },
             Step::Subject(wait) => match subject(shell, core, wait, now, e).await {
                 Some(next) => next,
@@ -128,7 +158,7 @@ async fn told_of<S: Shell>(
         Ok(None) => return refused(ProblemType::Anonymous),
         Err(answer) => return answer,
     };
-    let (login, decision) = match said {
+    let (who, decision) = match said {
         Said::Login => (None, Decision::LoggedIn(claim)),
         Said::Allowed(scopes, remember) => {
             let kept = remember
@@ -139,10 +169,12 @@ async fn told_of<S: Shell>(
         }
         Said::Denied => (Some(claim), Decision::Denied),
     };
-    let asked = Browser::new(browser.binding(), login);
+    let asked = Browser::new(browser.binding(), who);
     let step = provider.resume(ticket, &asked, decision, now);
     match carried(shell, core, step, now, &mut e).await {
         Ok(Outcome::Respond(response)) => answered(&response),
+        Ok(Outcome::NeedLogin(need)) => onward(login(&need)),
+        Ok(Outcome::NeedAmr(_)) => application_wants_passkey(),
         Ok(Outcome::NeedConsent(need)) => onward(address(shell, clients, &need).await),
         Ok(Outcome::Closed(who)) => onward(closed(&who)),
         Ok(_) => unsupported(),

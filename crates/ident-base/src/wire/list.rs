@@ -1,10 +1,10 @@
 use alloc::vec::Vec;
 
 use super::{
-    Codec, Reader, WIRE_VERSION, malformed, put_count, put_expiry, put_key, put_record, start,
-    too_large,
+    Codec, MAX_LOAD_KEYS, Reader, WIRE_VERSION, malformed, put_count, put_expiry, put_key,
+    put_record, start, too_large,
 };
-use crate::{Error, MAX_EFFECT_SIZE, Row, StoreKey, UnixTime};
+use crate::{Error, Row, StoreKey, UnixTime};
 
 pub(super) const KIND_LIST: u8 = 7;
 pub(super) const KIND_PAGE: u8 = 8;
@@ -121,7 +121,7 @@ impl<K: Codec> Page<K> {
         let bytes = [row.key.encode().len(), expiry, row.row.record().len()]
             .into_iter()
             .fold(self.bytes + 2 + 8 + 4, usize::saturating_add);
-        let room = self.rows.len() < MAX_EFFECT_SIZE && bytes <= MAX_PAGE_BYTES;
+        let room = self.rows.len() < MAX_LOAD_KEYS && bytes <= MAX_PAGE_BYTES;
         if self.more || !(room || self.rows.is_empty()) {
             self.more = true;
             return false;
@@ -134,7 +134,7 @@ impl<K: Codec> Page<K> {
     pub(crate) fn to_frame(&self) -> Result<Vec<u8>, Error> {
         let mut out = Vec::with_capacity(self.bytes);
         out.extend_from_slice(&[WIRE_VERSION, KIND_PAGE, u8::from(self.more)]);
-        put_count(&mut out, self.rows.len())?;
+        put_count(&mut out, self.rows.len(), MAX_LOAD_KEYS)?;
         for Listed { key, row, expiry } in &self.rows {
             put_key(&mut out, key)?;
             out.extend_from_slice(&row.version().get().to_be_bytes());
@@ -154,7 +154,7 @@ impl<K: Codec> Page<K> {
             1 => true,
             _ => return Err(malformed()),
         };
-        let n = reader.count()?;
+        let n = reader.count(MAX_LOAD_KEYS)?;
         let mut rows = Vec::with_capacity(n);
         let mut before = after;
         for _ in 0..n {

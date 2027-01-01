@@ -3,8 +3,8 @@ use alloc::vec::Vec;
 
 use super::{
     Codec, KIND_APPLY, KIND_LOAD, KIND_OUTCOME, KIND_PURGE, KIND_PURGED, KIND_ROWS, Load,
-    MAX_FRAME_BYTES, MAX_KEY_BYTES, MAX_RECORD_BYTES, Outcome, PURGE_FRAME, PURGED_FRAME,
-    WIRE_VERSION, header_only, outcome_answer, purged_answer, rows_answer, start,
+    MAX_FRAME_BYTES, MAX_KEY_BYTES, MAX_LOAD_KEYS, MAX_RECORD_BYTES, Outcome, PURGE_FRAME,
+    PURGED_FRAME, WIRE_VERSION, header_only, outcome_answer, purged_answer, rows_answer, start,
 };
 use crate::testing::{Fill, OneByte, kind};
 use crate::{
@@ -391,34 +391,34 @@ fn only_builder_forms_decode() -> Result<(), Error> {
         ],
     );
 
-    let sized = |tag: u8, tail: &[u8], n: u8| {
+    let sized = |tag: u8, tail: &[u8], n: u16| {
         let ops: Vec<u8> = (0..n)
-            .flat_map(|i| [&[0, 1, i, tag][..], tail].concat())
+            .flat_map(|i| [&[0, 2][..], &i.to_be_bytes(), &[tag], tail].concat())
             .collect();
-        [&apply_head(u16::from(n))[..], &ops].concat()
+        [&apply_head(n)[..], &ops].concat()
     };
-    assert_eq!(kind(decode_apply(&sized(6, &[], 128))), None);
-    assert_eq!(kind(decode_apply(&sized(5, &be(1), 128))), None);
-    assert_eq!(kind(decode_apply(&sized(3, &[], 64))), None);
+    assert_eq!(kind(decode_apply(&sized(6, &[], 512))), None);
+    assert_eq!(kind(decode_apply(&sized(5, &be(1), 512))), None);
+    assert_eq!(kind(decode_apply(&sized(3, &[], 256))), None);
     assert_eq!(
-        kind(decode_apply(&sized(3, &[], 65))),
+        kind(decode_apply(&sized(3, &[], 257))),
         Some(ErrorKind::TooLarge)
     );
     let no_expiry = [&be(1)[..], &[0, 0, 0, 0, 0]].concat();
-    assert_eq!(kind(decode_apply(&sized(2, &no_expiry, 64))), None);
+    assert_eq!(kind(decode_apply(&sized(2, &no_expiry, 256))), None);
     assert_eq!(
-        kind(decode_apply(&sized(2, &no_expiry, 65))),
+        kind(decode_apply(&sized(2, &no_expiry, 257))),
         Some(ErrorKind::TooLarge)
     );
     let mixed = [
-        sized(6, &[], 127),
-        alloc::vec![0, 1, 200, 1, 0, 0, 0, 0, 0, 0],
+        sized(6, &[], 511),
+        alloc::vec![0, 2, 200, 1, 1, 0, 0, 0, 0, 0],
     ]
     .concat();
     let mut mixed = mixed;
     mixed.splice(
         apply_head(0).len() - 2..apply_head(0).len(),
-        128u16.to_be_bytes(),
+        512u16.to_be_bytes(),
     );
     assert_eq!(kind(decode_apply(&mixed)), Some(ErrorKind::TooLarge));
 
@@ -550,8 +550,8 @@ fn lax_record_is_corrupt() -> Result<(), Error> {
 fn outcome_frames() -> Result<(), Error> {
     let decode = |frame: &[u8]| Outcome::<K>::from_frame(frame);
     assert_eq!(kind(decode(&[1, 4, 2, 0, 0])), Some(ErrorKind::Empty));
-    assert_eq!(kind(decode(&[1, 4, 2, 0, 129])), Some(ErrorKind::TooLarge));
-    assert_eq!(kind(decode(&[1, 4, 2, 0, 128])), Some(ErrorKind::Malformed));
+    assert_eq!(kind(decode(&[1, 4, 2, 2, 1])), Some(ErrorKind::TooLarge));
+    assert_eq!(kind(decode(&[1, 4, 2, 2, 0])), Some(ErrorKind::Malformed));
     assert_eq!(kind(decode(&[1, 4, 0])), Some(ErrorKind::Malformed));
     assert_eq!(kind(decode(&[1, 4, 3])), Some(ErrorKind::Malformed));
     assert_eq!(kind(decode(&[1, 4])), Some(ErrorKind::Malformed));
@@ -597,16 +597,16 @@ fn outcome_frames() -> Result<(), Error> {
         Some(ErrorKind::Overlap)
     );
     let mut many = Conflict::new(fat_key(0, 2), Failure::Missing);
-    for n in 1..128 {
+    for n in 1..512 {
         many.push(fat_key(n, 2), Failure::Changed);
     }
     let at = Outcome::Conflict(many.clone()).to_frame()?;
-    assert_eq!(at.len(), 5 + 128 * 5);
+    assert_eq!(at.len(), 5 + 512 * 5);
     assert_eq!(
         Outcome::<K>::from_frame(&at)?,
         Outcome::Conflict(many.clone())
     );
-    many.push(fat_key(128, 2), Failure::Changed);
+    many.push(fat_key(512, 2), Failure::Changed);
     assert_eq!(
         kind(Outcome::Conflict(many).to_frame()),
         Some(ErrorKind::TooLarge)
@@ -631,7 +631,7 @@ fn bytes_codec_is_identity() {
 
 #[test]
 fn each_bound_refuses_first() -> Result<(), Error> {
-    assert_eq!(MAX_FRAME_BYTES, 4_458_372);
+    assert_eq!(MAX_FRAME_BYTES, 8_919_068);
     assert_eq!((MAX_KEY_BYTES, MAX_RECORD_BYTES), (2_048, 32_768));
 
     let big = alloc::vec![7u8; MAX_RECORD_BYTES];
@@ -643,14 +643,16 @@ fn each_bound_refuses_first() -> Result<(), Error> {
         );
     }
     let widest = rows.to_frame()?;
-    assert_eq!(widest.len(), MAX_FRAME_BYTES);
+    assert_eq!(widest.len(), 4_458_372);
     let back = Rows::<K, Vec<u8>>::from_frame(&widest)?;
     assert!(back.to_frame()? == widest);
 
     let mut load_keys = Vec::new();
     let mut conflict = Conflict::new(fat_key(0, MAX_KEY_BYTES), Failure::Missing);
-    for n in 0..128u16 {
-        load_keys.push(fat_key(n, MAX_KEY_BYTES));
+    for n in 0..512u16 {
+        if n < 128 {
+            load_keys.push(fat_key(n, MAX_KEY_BYTES));
+        }
         if n > 0 {
             conflict.push(fat_key(n, MAX_KEY_BYTES), Failure::Present);
         }
@@ -659,7 +661,7 @@ fn each_bound_refuses_first() -> Result<(), Error> {
     assert_eq!(load.len(), 262_412);
     assert_eq!(Load::<K>::from_frame(&load)?.keys().len(), 128);
     let outcome = Outcome::Conflict(conflict).to_frame()?;
-    assert_eq!(outcome.len(), 262_533);
+    assert_eq!(outcome.len(), 1_050_117);
     assert_eq!(Outcome::<K>::from_frame(&outcome)?.to_frame()?, outcome);
     assert_eq!(
         Outcome::<K>::Applied(EffectId([0; 16])).to_frame()?.len(),
@@ -668,7 +670,7 @@ fn each_bound_refuses_first() -> Result<(), Error> {
 
     let e = &mut Fill(0);
     let mut b = Effect::builder(e);
-    for n in 0..64u16 {
+    for n in 0..256u16 {
         b = b.update(
             fat_key(n, MAX_KEY_BYTES),
             &row(1),
@@ -677,7 +679,7 @@ fn each_bound_refuses_first() -> Result<(), Error> {
         );
     }
     let apply = b.build()?.to_frame(NOW)?;
-    assert_eq!(apply.len(), 2_229_788);
+    assert_eq!(apply.len(), MAX_FRAME_BYTES);
     let (decoded, _) = decode_apply(&apply)?;
     assert!(decoded.to_frame(NOW)? == apply);
 
@@ -761,15 +763,15 @@ fn each_bound_refuses_first() -> Result<(), Error> {
         [&[1u8, kind_byte][..], prefix, &n.to_be_bytes()].concat()
     };
     let before_ops = [&be(0)[..], &[0; 16]].concat();
-    for n in [129u16, 1_000, u16::MAX] {
-        let case = format!("a count of {n}");
+    for (rows, ops) in [(129u16, 513u16), (1_000, 1_000), (u16::MAX, u16::MAX)] {
+        let case = format!("a count of {rows} or {ops}");
         answer(
             Some(ErrorKind::TooLarge),
             &[
-                (&case, LOAD, &count(1, &be(0), n)),
-                (&case, APPLY, &count(2, &before_ops, n)),
-                (&case, ROWS, &count(3, &[], n)),
-                (&case, OUTCOME, &count(4, &[2], n)),
+                (&case, LOAD, &count(1, &be(0), rows)),
+                (&case, APPLY, &count(2, &before_ops, ops)),
+                (&case, ROWS, &count(3, &[], rows)),
+                (&case, OUTCOME, &count(4, &[2], ops)),
             ],
         );
     }
@@ -778,9 +780,9 @@ fn each_bound_refuses_first() -> Result<(), Error> {
         &[
             ("a count of 128 and no key", LOAD, &count(1, &be(0), 128)),
             (
-                "a count of 128 and no op",
+                "a count of 512 and no op",
                 APPLY,
-                &count(2, &before_ops, 128),
+                &count(2, &before_ops, 512),
             ),
             ("a count of 128 and no row", ROWS, &count(3, &[], 128)),
         ],
@@ -795,7 +797,7 @@ fn each_bound_refuses_first() -> Result<(), Error> {
             .count(),
         0
     );
-    assert_eq!(MAX_EFFECT_SIZE, 128);
+    assert_eq!((MAX_EFFECT_SIZE, MAX_LOAD_KEYS), (512, 128));
 
     let key_len = |len: u16| [&[1u8, 1][..], &be(0), &[0, 1], &len.to_be_bytes()].concat();
     let rec_len = |len: u32| [&[1u8, 3, 0, 1, 0, 1, 1, 1][..], &be(1), &len.to_be_bytes()].concat();

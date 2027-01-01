@@ -259,6 +259,15 @@ fn a_notice_to_the_deployment_itself_is_never_sent() -> Check {
 }
 
 #[test]
+fn an_application_that_an_older_release_opened_to_everybody_is_still_told() -> Check {
+    let site = reached(OUTSIDE, false)?;
+    let before = told(&site, Ended::All, SignIn::Shut)?.len();
+    common::open_client(&site.rig.mem, "files")?;
+    assert_eq!(told(&site, Ended::All, SignIn::Shut)?.len(), before);
+    Ok(())
+}
+
+#[test]
 fn a_notice_not_sealed_so_is_dropped_and_one_delivered_days_late_is_listed_unsent() -> Check {
     let site = reached(OUTSIDE, true)?;
     let mem = &site.rig.mem;

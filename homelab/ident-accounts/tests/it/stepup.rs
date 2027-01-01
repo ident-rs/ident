@@ -43,13 +43,19 @@ fn each_sensitive_operation_refuses_a_stale_session() -> Check {
         let before = w.rows();
         for target in [ADA, NOBODY] {
             let verdict = op(w, boss, &acct(target)?, last + 1, None)?;
-            assert_eq!(verdict, Some(Refusal::StepUp), "{name}");
+            let asked = match name {
+                "set_role" => Refusal::NoPasskey,
+                _ => Refusal::StepUp,
+            };
+            assert_eq!(verdict, Some(asked), "{name}");
             assert_eq!(w.trips.len(), 1, "{name}");
         }
         assert_eq!(w.rows(), before, "{name}");
         let missing = ["passkey_remove", "pair_remove", "audit"].contains(&name);
         let verdict = op(w, boss, &acct(ADA)?, last, None)?;
-        assert_eq!(verdict, missing.then_some(Refusal::Missing), "{name}");
+        let joined = (name == "mail_link").then_some(Refusal::Forbidden);
+        let refused = missing.then_some(Refusal::Missing).or(joined);
+        assert_eq!(verdict, refused, "{name}");
     }
     Ok(())
 }

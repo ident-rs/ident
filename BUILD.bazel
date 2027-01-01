@@ -1,6 +1,7 @@
 exports_files([
     "Cargo.lock",
     "Cargo.toml",
+    "NOTICES.md",
     "clippy.toml",
     "mise.lock",
     "rust-toolchain.toml",

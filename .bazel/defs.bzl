@@ -1,7 +1,7 @@
 """One crate of the workspace, with its tests, and what is built of the pages."""
 
 load("@crates//:defs.bzl", "all_crate_deps")
-load("@features//:defs.bzl", "FEATURES", "OPTIONAL", "SHIPPED")
+load("@features//:defs.bzl", "FEATURES", "OPTIONAL", "SHIPPED", "VERSION")
 load("@rules_rust//cargo:defs.bzl", "extract_cargo_lints")
 load("@rules_rust//rust:defs.bzl", "rust_binary", "rust_library", "rust_test")
 
@@ -43,7 +43,7 @@ def ident_crate(name, deps = [], dev_deps = [], bins = {}, bin_features = None, 
     lib = name
     if bin_features:
         lib, deps = name + "_bins", with_external(name, own, bin_features)
-        common = dict(common, crate_features = bin_features)
+        common = dict(common, crate_features = bin_features, version = VERSION)
         rust_library(
             name = lib,
             crate_name = name.replace("-", "_"),
@@ -113,9 +113,9 @@ def _pages_impl(ctx):
     out = ctx.actions.declare_directory(ctx.label.name)
     ctx.actions.run(
         executable = ctx.executable._node,
-        arguments = [ctx.file.build.path, out.path],
+        arguments = [ctx.file.build.path, out.path, ctx.file.packages.path],
         env = {"NODE_OPTIONS": PRESERVE},
-        inputs = ctx.files.srcs + [ctx.file.build],
+        inputs = ctx.files.srcs + [ctx.file.build, ctx.file.packages],
         outputs = [out],
         mnemonic = "Pages",
     )
@@ -126,7 +126,17 @@ pages = rule(
     implementation = _pages_impl,
     attrs = {
         "build": attr.label(allow_single_file = True),
+        "packages": attr.label(allow_single_file = True),
         "srcs": attr.label_list(allow_files = True),
         "_node": attr.label(allow_single_file = True, cfg = "exec", default = NODE, executable = True),
     },
+)
+
+def _node_modules_impl(ctx):
+    return [DefaultInfo(runfiles = ctx.runfiles(symlinks = {ctx.label.package + "/node_modules": ctx.file.packages}))]
+
+# `packages` as the folder node_modules of this package, where node and tsc look for them
+node_modules = rule(
+    implementation = _node_modules_impl,
+    attrs = {"packages": attr.label(allow_single_file = True)},
 )

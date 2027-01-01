@@ -1,12 +1,16 @@
 use crate::common;
 use crate::token;
 
+use common::enrol::Jar;
+use common::pair;
+use common::passkey::started;
 use common::{
     CB, Check, Script, T0, address, at, authorize_request, block_on, browser_cookie, digest,
-    interop, ok, request, resume_request, resumed_to, shape,
+    interop, ok, problem, request, resume_request, resumed_to, shape,
 };
 use http::header::{AUTHORIZATION, CONTENT_TYPE, LOCATION};
 use http::{Request, Response};
+use ident_accounts::BrowserToken;
 use ident_base::{Digest, Effect, Row, Slot, Store, b64url_encode};
 use ident_host::{
     Application, ApplicationEntry, ApplicationError, Applications, Asked, ClientsError, Deployment,
@@ -23,11 +27,14 @@ use token::{
 const API: &str = "https://api.example.org";
 const NONE: &str = r#"{"clients":[]}"#;
 const INVALID_CLIENT: &[u8] = br#"{"error":"invalid_client"}"#;
+pub(crate) const PASSKEY_ONLY: &str =
+    r#","preauthorized":true,"refresh":true,"groups":["staff"],"passkey_only":true"#;
+const WANTED: &str = r#"{"type":"https://ident.rs/problem/step-up","title":"Confirm your sign-in to continue","status":403,"reason":"passkey","detail":"This application takes a passkey only."}"#;
 const TRUSTED: &str = r#","preauthorized":true,"refresh":true,"groups":["staff"]"#;
 
 type Changed<T> = Result<T, ApplicationError>;
 
-fn text(id: &str, more: &str) -> String {
+pub(crate) fn text(id: &str, more: &str) -> String {
     format!(
         r#"{{"client_id":"{id}","redirect_uris":["{CB}"],"token_endpoint_auth_method":"client_secret_basic",
         "id_token_signed_response_alg":"ES256"{more}}}"#
@@ -74,7 +81,7 @@ impl Home {
         let shell = self.site.shell();
         block_on(async {
             let open = Applications::open(&shell, &self.list).await?;
-            let (version, _) = open.all().await?;
+            let (version, ..) = open.all().await?;
             act(&open, version).await
         })
     }
@@ -88,7 +95,7 @@ impl Home {
         self.on(async |open, version| open.add(version, entry).await)
     }
 
-    fn add(&self, id: &str, more: &str) -> Result<String, String> {
+    pub(crate) fn add(&self, id: &str, more: &str) -> Result<String, String> {
         let secret = ok(self.try_add(&text(id, more))?)?;
         Ok(secret.ok_or("no secret")?.to_text())
     }
@@ -135,6 +142,27 @@ impl Home {
             body,
             &self.cookies(),
         )?)
+    }
+
+    fn by_password(&self, seed: u64) -> Result<(BrowserToken, Jar), String> {
+        let browser = BrowserToken::generate(&mut seeded(BROWSER));
+        let jar = pair::by_password(&self.site.rig, &self.site.live, &browser, seed)?;
+        Ok((browser, jar))
+    }
+
+    fn prove(&self, browser: &BrowserToken, jar: &mut Jar) -> Check {
+        let (rig, account) = (&self.site.rig, &self.site.account);
+        let challenge = started(&rig.mem, &rig.core, browser, 9, rig.mem.now.get())?;
+        let passkey = self.site.device.borrow_mut().assert(&challenge, account);
+        let proven = jar.send(rig, "/api/v1/step-up/passkey", &passkey.body(), 410)?;
+        assert!(proven.status().is_success(), "{}", proven.status());
+        Ok(())
+    }
+
+    fn post_as(&self, path: &str, body: &str, jar: &Jar) -> Result<Response<Vec<u8>>, String> {
+        let types = ["application/json"];
+        let asked = resume_request("POST", path, &[ID], &types, body, &jar.lines())?;
+        self.send(&asked)
     }
 
     fn resume(&self, ticket: &str) -> Result<Response<Vec<u8>>, String> {
@@ -246,11 +274,9 @@ fn at_member(member: &'static str, why: EntryError) -> ApplicationError {
 }
 
 #[test]
-fn an_application_lets_in_nobody_until_groups_are_picked_and_everybody_only_from_the_list() -> Check
-{
+fn an_application_lets_in_nobody_until_it_names_a_group_of_theirs() -> Check {
     for more in ["", r#","groups":[]"#] {
         let home = Home::new()?;
-        home.site.put_in(&["staff"], 90)?;
         let ask = format!(r#"{more},"preauthorized":true"#);
         home.add("app", &ask)?;
         let to = home.enters("app")?;
@@ -270,24 +296,27 @@ fn an_application_lets_in_nobody_until_groups_are_picked_and_everybody_only_from
     for (groups, enters) in [
         ("", false),
         (r#","groups":[]"#, false),
-        (r#","groups":"everybody""#, true),
+        (r#","groups":["ops"]"#, false),
+        (r#","groups":["staff"]"#, true),
     ] {
-        let own = own.replace(r#","groups":"everybody""#, groups);
+        let own = own.replace(r#","groups":["staff"]"#, groups);
         home.list = listing(&format!(r#"{{"clients":[{own}]}}"#))?;
         assert_eq!(told_of(&home.enters("own")?, "own"), !enters, "{groups}");
     }
-    for groups in ["null", r#""everybody""#, "true", "{}"] {
+    for groups in ["null", r#""staff""#, "true", "{}"] {
         let read = entry(&text("app", &format!(r#","groups":{groups}"#)));
         let why = read.err().unwrap_or_default();
-        assert!(why.contains("expected a sequence"), "{groups}: {why}");
+        assert!(why.contains("did not match any variant"), "{groups}: {why}");
     }
+    let open = home.try_add(&text("app", r#","groups":"everybody""#))?;
+    let refused = at_member("groups", EntryError::Everybody);
+    assert_eq!(open.err(), Some(refused));
     Ok(())
 }
 
 #[test]
 fn a_change_of_the_groups_holds_at_each_step_of_a_sign_in_that_began_before() -> Check {
     let mut home = Home::new()?;
-    home.site.put_in(&["staff"], 90)?;
     let secret = home.add("app", TRUSTED)?;
     let spent = home.staying("app")?;
     let code = code_in(&home.asked("app", &home.cookies())?)?;
@@ -307,11 +336,10 @@ fn a_change_of_the_groups_holds_at_each_step_of_a_sign_in_that_began_before() ->
 }
 
 #[test]
-fn a_resume_for_an_application_costs_nine_round_trips_and_one_for_the_sessions_last_use() -> Check {
+fn a_resume_for_an_application_costs_ten_round_trips_and_one_for_the_sessions_last_use() -> Check {
     let home = Home::new()?;
-    home.site.put_in(&["staff"], 90)?;
     home.add("app", TRUSTED)?;
-    for (since, trips) in [(5, 9), (3_601, 10)] {
+    for (since, trips) in [(5, 10), (3_601, 11)] {
         home.site.rig.mem.now.set(T0 + since);
         let ticket = home.ticket("app")?;
         home.site.rig.mem.forget();
@@ -325,7 +353,6 @@ fn a_resume_for_an_application_costs_nine_round_trips_and_one_for_the_sessions_l
 #[test]
 fn an_application_added_under_the_id_of_a_removed_one_inherits_nothing() -> Check {
     let mut home = Home::new()?;
-    home.site.put_in(&["staff"], 90)?;
     let first = home.add("app", TRUSTED)?;
     let spent = home.staying("app")?;
     let code = code_in(&home.asked("app", &home.cookies())?)?;
@@ -367,7 +394,6 @@ fn an_application_added_under_the_id_of_a_removed_one_inherits_nothing() -> Chec
 #[test]
 fn an_application_that_gains_or_loses_its_secret_begins_anew() -> Check {
     let mut home = Home::new()?;
-    home.site.put_in(&["staff"], 90)?;
     let more = r#","refresh":true,"groups":["staff"]"#;
     let with = text("app", more);
     let without = with.replace("client_secret_basic", "none");
@@ -422,7 +448,6 @@ fn a_device_follows_the_application_it_was_allowed_for() -> Check {
     let more = format!(r#"{TRUSTED},"device_grant":true"#);
     for added in [false, true] {
         let mut home = Home::new()?;
-        home.site.put_in(&["staff"], 90)?;
         let form = |home: &Home, secret: &str, path: &str, body: String| {
             home.send(&ok(Request::builder()
                 .method("POST")
@@ -486,7 +511,6 @@ fn a_device_follows_the_application_it_was_allowed_for() -> Check {
 #[test]
 fn the_consents_are_those_of_the_clients_there_are_now() -> Check {
     let mut home = Home::new()?;
-    home.site.put_in(&["staff"], 90)?;
     let asks = r#","refresh":true,"groups":["staff"]"#;
     let ours = entry_of("ours").replace(r#""preauthorized":true"#, r#""refresh":true"#);
     home.list = listing(&format!(r#"{{"clients":[{ours}]}}"#))?;
@@ -520,7 +544,6 @@ fn the_consents_are_those_of_the_clients_there_are_now() -> Check {
 #[test]
 fn the_consent_page_hears_when_another_application_has_the_name() -> Check {
     let mut home = Home::new()?;
-    home.site.put_in(&["staff"], 90)?;
     let named = |name: &str| format!(r#","groups":["staff"],"client_name":"{name}""#);
     home.add("photos", &named("Family photos"))?;
     home.add("notes", &named("Notes"))?;
@@ -552,7 +575,6 @@ fn the_declared_list_wins_and_what_it_took_the_place_of_never_returns() -> Check
         ("a program", program, false),
     ] {
         let mut home = Home::new()?;
-        home.site.put_in(&["staff"], 90)?;
         home.add("app", TRUSTED)?;
         home.add("other", TRUSTED)?;
         let code = code_in(&home.asked("app", &home.cookies())?)?;
@@ -659,7 +681,7 @@ fn an_entry_is_refused_as_the_list_refuses_it_and_the_member_is_named() -> Check
         let got = home.try_add(&text("app", more))?;
         assert_eq!(got.err(), Some(at_member(member, why)), "{more}");
         let declared =
-            entry_of("app").replace(r#""preauthorized":true,"groups":"everybody""#, &more[1..]);
+            entry_of("app").replace(r#""preauthorized":true,"groups":["staff"]"#, &more[1..]);
         if member != "client_secret_sha256" {
             let list = listing(&format!(r#"{{"clients":[{declared}]}}"#));
             assert_eq!(
@@ -684,7 +706,6 @@ fn an_entry_is_refused_as_the_list_refuses_it_and_the_member_is_named() -> Check
 #[test]
 fn a_secret_is_told_once_and_kept_as_a_digest() -> Check {
     let mut home = Home::new()?;
-    home.site.put_in(&["staff"], 90)?;
     let first = home.add("app", TRUSTED)?;
     let shown = home.all()?;
     let written = ok(serde_json::to_string(&shown[0].entry))?;
@@ -779,7 +800,6 @@ fn the_service_of_an_application_is_shown_and_is_no_part_of_its_client() -> Chec
 #[test]
 fn one_application_that_does_not_read_hides_no_other_and_is_repaired_or_removed() -> Check {
     let home = Home::new()?;
-    home.site.put_in(&["staff"], 90)?;
     let role = r#","role_claim":{"name":"app_role","roles":[{"group":"staff","value":"b"},{"group":"ops","value":"a"}]}"#;
     let with = format!("{TRUSTED}{role}");
     for id in ["torn", "named", "whole"] {
@@ -865,7 +885,6 @@ fn rows_of_another_layout_are_written_anew_by_the_next_request() -> Check {
     let names: Vec<&str> = names.iter().map(String::as_str).collect();
     for full in [false, true] {
         let mut home = Home::new()?;
-        home.site.put_in(&["staff"], 90)?;
         if full {
             home.list = listing(&list_of(&names, &[], "RS256"))?;
         }
@@ -903,10 +922,54 @@ fn rows_of_another_layout_are_written_anew_by_the_next_request() -> Check {
     Ok(())
 }
 
+/// No release stored one that says so.
+pub(crate) fn open_to_everybody(home: &Home, id: &str) -> Check {
+    common::open_client(&home.site.rig.mem, id)?;
+    let key = ProviderKey::Application(digest(id));
+    let mut row = home.row(&key).ok_or("no row")?;
+    let named = br#"["staff"]"#;
+    let at = row.windows(named.len()).position(|part| part == named);
+    let at = at.ok_or("no groups")?;
+    row.splice(at..at + named.len(), *br#""everybody""#);
+    home.overwrite(&key, row)
+}
+
+#[test]
+fn a_stored_application_that_says_everybody_lets_nobody_in_until_it_is_saved() -> Check {
+    let mut home = Home::new()?;
+    let secret = home.add("app", TRUSTED)?;
+    let spent = home.staying("app")?;
+    let issued = tokens(&home.redeem(&secret, &spent)?)?;
+    let refresh = issued.refresh_token.ok_or("no refresh token")?;
+    let waiting = home.staying("app")?;
+    let ticket = home.ticket("app")?;
+
+    open_to_everybody(&home, "app")?;
+    assert_eq!(home.enters("app")?, "400");
+    assert_eq!(home.redeem(&secret, &waiting)?.status(), 500);
+    assert_eq!(home.refresh(&secret, &refresh)?.status(), 500);
+    let asking = home.post("/api/v1/login/application", &common::ticket_body(&ticket))?;
+    assert_eq!(asking.body(), b"{}");
+    assert_eq!(home.resume(&ticket)?.status(), 400);
+    ok(home.try_replace(&text("app", TRUSTED))?)?;
+    code_in(&home.asked("app", &home.cookies())?)?;
+    tokens(&home.refresh(&secret, &refresh)?)?;
+    Ok(())
+}
+
+#[test]
+fn a_declared_client_that_an_older_release_opened_to_everybody_lets_nobody_in() -> Check {
+    let mut home = Home::new()?;
+    home.list = listing(&list_of(&["own"], &[], "RS256"))?;
+    code_in(&home.asked("own", &home.cookies())?)?;
+    common::open_client(&home.site.rig.mem, "own")?;
+    assert_eq!(home.enters("own")?, "400");
+    Ok(())
+}
+
 #[test]
 fn an_application_whose_client_does_not_read_is_shown_with_a_fault() -> Check {
     let home = Home::new()?;
-    home.site.put_in(&["staff"], 90)?;
     home.add("app", TRUSTED)?;
     home.overwrite(
         &ProviderKey::Provider(Key::Client(digest("app"))),
@@ -959,7 +1022,6 @@ fn a_repair_that_stops_goes_on_with_the_next_request() -> Check {
 #[test]
 fn a_list_of_applications_that_does_not_read_shuts_out_no_declared_client() -> Check {
     let mut home = Home::new()?;
-    home.site.put_in(&["staff"], 90)?;
     home.add("app", TRUSTED)?;
     home.add("keyless", TRUSTED)?;
     home.overwrite(&ProviderKey::Applications, vec![9])?;
@@ -986,7 +1048,6 @@ fn a_sign_out_returns_to_an_application_while_it_is_there() -> Check {
     let out = "https://app.example.org/out";
     for there in [true, false] {
         let mut home = Home::new()?;
-        home.site.put_in(&["staff"], 90)?;
         let more = format!(r#"{TRUSTED},"post_logout_redirect_uris":["{out}"]"#);
         let secret = home.add("app", &more)?;
         let code = code_in(&home.asked("app", &home.cookies())?)?;
@@ -1012,7 +1073,6 @@ fn a_change_that_overtakes_a_repair_stands() -> Check {
     for what in ["renewed", "without groups", "removed"] {
         for nth in [2, 3, 4] {
             let home = Home::new()?;
-            home.site.put_in(&["staff"], 90)?;
             home.add("app", TRUSTED)?;
             let old = home.row(&client).ok_or("no client")?;
             match what {
@@ -1033,7 +1093,6 @@ fn a_change_that_overtakes_a_repair_stands() -> Check {
             let left = keys.each_ref().map(|key| home.row(key));
             assert_ne!(left[2].as_ref(), Some(&old));
             let home = Home::new()?;
-            home.site.put_in(&["staff"], 90)?;
             home.add("app", TRUSTED)?;
             aged(&home, &["app"])?;
             let (put, seen) = (keys.clone(), left.clone());
@@ -1073,7 +1132,6 @@ fn rebuilt(home: &Home, list: &str) -> Result<Result<Rebuilt, RebuildError>, Str
 #[test]
 fn a_list_of_applications_that_does_not_read_is_made_again_without_what_is_gone() -> Check {
     let mut home = Home::new()?;
-    home.site.put_in(&["staff"], 90)?;
     let secret = home.add("app", TRUSTED)?;
     for id in ["removed", "taken", "declared", "torn"] {
         home.add(id, TRUSTED)?;
@@ -1121,7 +1179,6 @@ fn a_list_of_applications_that_does_not_read_is_made_again_without_what_is_gone(
 #[test]
 fn a_list_of_applications_that_a_newer_release_wrote_is_left_to_it() -> Check {
     let home = Home::new()?;
-    home.site.put_in(&["staff"], 90)?;
     home.add("app", TRUSTED)?;
     let ours = home.row(&ProviderKey::Applications).ok_or("no list")?;
     let mut newer = ours.clone();
@@ -1169,7 +1226,6 @@ fn a_declared_list_stored_during_the_walk_stops_it() -> Check {
 #[test]
 fn a_repair_of_the_layout_brings_back_no_client_that_is_gone() -> Check {
     let home = Home::new()?;
-    home.site.put_in(&["staff"], 90)?;
     home.add("app", TRUSTED)?;
     aged(&home, &["app"])?;
     let client = ProviderKey::Provider(Key::Client(digest("app")));
@@ -1195,7 +1251,6 @@ fn an_id_that_a_list_took_in_any_way_does_not_come_back() -> Check {
     ] {
         for dropped in [true, false] {
             let mut home = Home::new()?;
-            home.site.put_in(&["staff"], 90)?;
             home.add(id, TRUSTED)?;
             home.add("other", TRUSTED)?;
             home.overwrite(&ProviderKey::Applications, vec![1, 9])?;
@@ -1220,6 +1275,102 @@ fn an_id_that_a_list_took_in_any_way_does_not_come_back() -> Check {
             assert_eq!(left, [digest("other")]);
             code_in(&home.asked("other", &home.cookies())?)?;
         }
+    }
+    Ok(())
+}
+
+#[test]
+fn an_application_with_passkey_only_asks_whoever_came_by_password_for_the_passkey() -> Check {
+    let listed = entry_of("app").replace('}', r#","passkey_only":true}"#);
+    for declared in [false, true] {
+        let mut home = Home::new()?;
+        if declared {
+            home.list = listing(&format!(r#"{{"clients":[{listed}]}}"#))?;
+        } else {
+            home.add("app", PASSKEY_ONLY)?;
+        }
+        code_in(&home.asked("app", &home.cookies())?)?;
+
+        let (browser, mut jar) = home.by_password(400)?;
+        let to = place(&home.asked("app", &jar.lines())?)?;
+        let ticket = to.strip_prefix("/login#ticket=").ok_or(to.clone())?;
+        let body = common::ticket_body(ticket);
+        let told = home.post_as("/api/v1/login/application", &body, &jar)?;
+        assert_eq!(told.body(), br#"{"passkey_only":true}"#);
+        for _ in 0..2 {
+            let got = home.post_as(RESUME_PATH, &body, &jar)?;
+            assert_eq!(shape(&got), problem(403, WANTED));
+        }
+
+        home.prove(&browser, &mut jar)?;
+        let to = resumed_to(&home.post_as(RESUME_PATH, &body, &jar)?)?;
+        assert!(to.starts_with(&format!("{CB}?code=")), "{to}");
+    }
+    Ok(())
+}
+
+#[test]
+fn an_application_turned_to_passkey_only_ends_what_a_password_had_opened() -> Check {
+    let mut home = Home::new()?;
+    let secret = home.add("app", TRUSTED)?;
+    let set = [("client_id", "app"), ("scope", "openid offline_access")];
+    let (_, jar) = home.by_password(400)?;
+    let code = || code_in(&home.send(&authorize_request(&set, &jar.lines())?)?);
+    let (spent, code) = (code()?, code()?);
+    let issued = tokens(&home.redeem(&secret, &spent)?)?;
+    let refresh = issued.refresh_token.ok_or("no refresh token")?;
+    ok(home.try_replace(&text("app", PASSKEY_ONLY))?)?;
+    let refused = json(400, INVALID_GRANT);
+    assert_eq!(shape(&home.redeem(&secret, &code)?), refused);
+    assert_eq!(shape(&home.refresh(&secret, &refresh)?), refused);
+    Ok(())
+}
+
+#[test]
+fn a_consent_by_password_to_an_application_turned_to_passkey_only_leads_to_the_login() -> Check {
+    let home = Home::new()?;
+    home.add("app", r#","groups":["staff"]"#)?;
+    let (browser, mut jar) = home.by_password(400)?;
+    let to = place(&home.asked("app", &jar.lines())?)?;
+    let ticket = to.strip_prefix("/consent#ticket=").ok_or(to.clone())?;
+    let ticket = ticket.split('&').next().unwrap_or_default();
+    ok(home.try_replace(&text("app", r#","groups":["staff"],"passkey_only":true"#))?)?;
+    let body = format!(r#"{{"ticket":"{ticket}","scope":"openid"}}"#);
+    let to = resumed_to(&home.post_as("/api/v1/consent", &body, &jar)?)?;
+    let ticket = to.strip_prefix("/login#ticket=").ok_or(to.clone())?;
+    home.prove(&browser, &mut jar)?;
+    let to = resumed_to(&home.post_as(RESUME_PATH, &common::ticket_body(ticket), &jar)?)?;
+    assert!(to.starts_with("/consent#ticket="), "{to}");
+    Ok(())
+}
+
+#[test]
+fn passkey_only_is_stored_when_it_is_on_and_is_never_lost_unsaid() -> Check {
+    let home = Home::new()?;
+    let key = ProviderKey::Application(digest("app"));
+    let stored = |home: &Home| -> Result<String, String> {
+        let row = home.row(&key).ok_or("no row")?;
+        Ok(String::from_utf8_lossy(&row).into_owned())
+    };
+    home.add("app", TRUSTED)?;
+    let plain = stored(&home)?;
+    assert!(!plain.contains("passkey_only"), "{plain}");
+    let off = PASSKEY_ONLY.replace("only\":true", "only\":false");
+    ok(home.try_replace(&text("app", &off))?)?;
+    assert_eq!(stored(&home)?, plain);
+
+    ok(home.try_replace(&text("app", PASSKEY_ONLY))?)?;
+    let on = stored(&home)?;
+    assert!(on.contains(r#""passkey_only":true"#), "{on}");
+    let silent = home.try_replace(&text("app", TRUSTED))?;
+    assert_eq!(silent.err(), Some(ApplicationError::Changed));
+    assert_eq!(stored(&home)?, on);
+    crate::restore::restorable(&home.site.rig.mem)?;
+    ok(home.try_replace(&text("app", &off))?)?;
+    assert_eq!(stored(&home)?, plain);
+    for other in ["null", "1", r#""true""#] {
+        let wrong = PASSKEY_ONLY.replace("only\":true", &format!("only\":{other}"));
+        assert_eq!(entry(&text("app", &wrong)).ok(), None, "{other}");
     }
     Ok(())
 }

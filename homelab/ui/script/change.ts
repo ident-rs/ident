@@ -1,4 +1,4 @@
-import { refused, unclear } from './api.ts';
+import { referred, refused, unclear } from './api.ts';
 import type { Answer } from './api.ts';
 import { completed, enrol } from './ceremony.ts';
 import { isLine } from './names.ts';
@@ -22,7 +22,8 @@ export type Presses = {
     load: () => Promise<void>;
     open: (action: Action) => Promise<void>;
     yes: (to: string) => Promise<void>;
-    prove: (password: string, code: string) => Promise<void>;
+    /** With the passkey, unless the password and a code are typed. */
+    prove: (typed?: { password: string; code: string }) => Promise<void>;
     confirm: (code: string) => Promise<void>;
     no: () => void;
 };
@@ -66,21 +67,23 @@ export const changing = ({ request: send, created, asserted, able, met, show, go
         const first = end[0] === 'unreachable' && own?.codes_left === 0;
         if (first) lost = own?.id ?? '';
         const [now] = await read();
-        return now === 'signed-out' || (first && now === 'codes-lost') ? [now] : end;
+        return now === 'signed-out' ? [now] : first && now === 'codes-lost' ? [now, end[1]] : end;
     };
 
     // no route ends them all and keeps this one
     const others = async (): Promise<End> => {
         let left = 0;
+        let reference = {};
         const rest = (own?.sessions ?? []).filter(({ current }) => !current);
         for (const [at, { id }] of rest.entries()) {
             const answer = await request('DELETE', `${ACCOUNT}/sessions/${id}`);
             if (!('refusal' in answer) || answer.refusal.reason === 'missing') continue;
             if (answer.refusal.reason === 'anonymous') return ['signed-out'];
-            if (answer.refusal.reason === 'unreachable') return ['some', { count: String(left + rest.length - at) }];
+            reference = referred(answer.refusal);
+            if (answer.refusal.reason === 'unreachable') return ['some', { count: String(left + rest.length - at), ...reference }];
             left++;
         }
-        return left === 0 ? ['ended'] : ['some', { count: String(left) }];
+        return left === 0 ? ['ended'] : ['some', { count: String(left), ...reference }];
     };
 
     const perform = async (action: Action): Promise<End> => {
@@ -101,7 +104,7 @@ export const changing = ({ request: send, created, asserted, able, met, show, go
             const [state, fields] = completed(answer);
             if (state === 'codes') return [state, fields];
             lost = own?.id ?? '';
-            return ['codes-lost'];
+            return ['codes-lost', fields];
         }
         if (action.does === 'device') {
             const answer = await post(`${ACCOUNT}/link`, {});
@@ -133,7 +136,13 @@ export const changing = ({ request: send, created, asserted, able, met, show, go
         }
         asked = state === 'key' ? { action: { does: 'confirm' }, proof: false } : null;
         if (state === 'key' || state === 'left' || state === 'codes' || state === 'device' || state === 'signed-out') return [state, fields];
-        return after(state === 'prove' ? 'failed' : state, fields);
+        const was = own;
+        const end = await after(state === 'prove' ? 'failed' : state, fields);
+        if (action.does !== 'rename' || end[0] === 'renamed' || end[0] === 'signed-out') return end;
+        // the name that was typed stays in its question until the passkey has it, also where the account cannot be read
+        own ??= was;
+        if (own?.passkeys.some(({ id, label }) => id === action.id && label !== action.to)) asked = { action, proof: false };
+        return end;
     };
 
     const alone = async (work: () => Promise<End>): Promise<void> => {
@@ -175,15 +184,16 @@ export const changing = ({ request: send, created, asserted, able, met, show, go
         yes: (typed) =>
             alone(async () => {
                 if (asked === null) return FAILED;
-                const { action, proof } = asked;
-                if (action.does !== 'rename') return run(action, proof);
+                const { action } = asked;
+                if (action.does !== 'rename') return run(action, false);
                 const to = typed.trim();
-                return isLine(to) ? run({ ...action, to }, proof) : ['check'];
+                return isLine(to) ? run({ ...action, to }, false) : ['check'];
             }),
-        prove: (password, code) =>
+        prove: (typed) =>
             alone(async () => {
                 if (own === null || !asked?.proof) return FAILED;
-                const pair = pairOf({ identifier: own.username, password, code });
+                if (typed === undefined) return run(asked.action, true);
+                const pair = pairOf({ identifier: own.username, ...typed });
                 const [wrong] = lacking(pair);
                 return wrong === undefined ? run(asked.action, pair) : ['check', { at: `own-${wrong}` }];
             }),

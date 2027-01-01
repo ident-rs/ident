@@ -12,11 +12,11 @@ We build it to run our own homelabs. The provider runs on Cloudflare Workers, so
 - **Current standards.** Adopt new identity and cryptography standards early. Passkeys and post-quantum signatures (ML-DSA-65) are implemented.
 - **Formal verification.** Prove properties of the security-critical code in Lean. This has not started. The code is tested against published vectors and the OpenID Foundation's conformance suite.
 - **More protocols.** OpenID Connect is implemented. LDAP and RADIUS are planned.
-- **Production use.** Run it daily and have its security reviewed from outside the project. Neither has happened yet.
+- **Production use.** Run it daily and have its security reviewed from outside the project.
 
 **You can help with that.** Run a trial, build on it, or spend some AI and compute on trying to break it: [CONTRIBUTING.md](/CONTRIBUTING.md) says where to start, and [ROADMAP.md](/ROADMAP.md) what comes next.
 
-Status: pre-release and not audited ([SECURITY.md](/SECURITY.md)). Any interface may change. [SCOPE.md](/SCOPE.md) says what is built and what is not.
+Use it at your own risk: there is no guarantee and has been no independent audit ([SECURITY.md](/SECURITY.md)). Any interface may change. [SCOPE.md](/SCOPE.md) says what is built and what is not.
 
 ## Layout
 

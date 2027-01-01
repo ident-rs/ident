@@ -2,7 +2,7 @@
 # record.py and never by the encoder. `scopes-at-bound` is no record kind: it is the encoded
 # scope list the kinds at bound share, 32 scopes of 128 characters.
 tombstone 74
-client 31184
+client 31192
 code 10009
 code-spent 108
 refresh 6934

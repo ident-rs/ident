@@ -450,17 +450,17 @@ fn before(path: &str, seed: u64) -> Result<(Rig, Jar, String), String> {
 #[test]
 fn a_failed_round_trip_of_the_pair_sets_no_cookie_and_shows_no_key() -> Check {
     let entry = ["load", "load", "apply", "load", "apply"];
-    for (path, trips) in [
-        (START, &["load", "apply"][..]),
-        (FINISH, &["load", "apply"]),
-        (LOGIN, &entry),
-        (STEP_UP, &entry),
+    let logged = ["load", "load", "apply", "load", "apply", "load", "apply"];
+    for (path, trips, last) in [
+        (START, &["load", "apply"][..], 1),
+        (FINISH, &logged, 4),
+        (LOGIN, &entry, 4),
+        (STEP_UP, &entry, 4),
     ] {
         let (rig, mut jar, body) = before(path, 290)?;
         assert_eq!(send(&rig, &mut jar, path, &body, 299)?.0, 200, "{path}");
         let kinds: Vec<_> = rig.mem.calls().iter().map(|(_, k)| *k).collect();
         assert_eq!(kinds, trips, "{path}");
-        let last = trips.len() - 1;
         let (rig, mut jar, body) = before(path, 290)?;
         rig.mem.forget();
         rig.mem.script(last, Script::Fail(RpcError::Store));

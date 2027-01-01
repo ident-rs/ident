@@ -346,7 +346,9 @@ impl Deployed {
             .device_code(600)
             .build()?;
         let asked = Asked::read(None, &address).map_err(|e| format!("the clients: {e:?}"))?;
-        let deployment = Deployment::new(address, lifetimes, pages).without_mail();
+        let deployment = Deployment::new(address, lifetimes, pages)
+            .without_mail()
+            .with_passwords();
         match at_once(run_schedule(&shell, &asked, now)) {
             Some(Ok(Run::Started(_))) => {}
             other => return Err(format!("no signing keys were made: {other:?}").into()),

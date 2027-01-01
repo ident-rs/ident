@@ -14,7 +14,7 @@ use crate::error::{Error, ErrorCode, ErrorKind};
 use crate::form::{self, Form};
 use crate::machine::MachineRegistration;
 use crate::names::ClientId;
-use crate::profile::Name;
+use crate::profile::{Amr, Name};
 use crate::record::{
     Auth, ClientRecord, ConsentPolicy, Key, MAX_URIS, Pkce, Record, Refresh, SecretMethod,
 };
@@ -57,6 +57,7 @@ pub struct Registration {
     backchannel: Option<BackchannelLogout>,
     role_claim: Option<RoleClaim>,
     incarnation: Option<Incarnation>,
+    amr: Option<Amr>,
 }
 
 impl Registration {
@@ -91,6 +92,7 @@ impl Registration {
             backchannel: None,
             role_claim: None,
             incarnation: None,
+            amr: None,
         })
     }
 
@@ -159,6 +161,15 @@ impl Registration {
     #[must_use]
     pub fn with_fresh_login(self, fresh: FreshLogin) -> Self {
         Self { fresh, ..self }
+    }
+
+    /// Only a login whose `amr` has this value opens the client.
+    #[must_use]
+    pub fn with_amr(self, amr: Amr) -> Self {
+        Self {
+            amr: Some(amr),
+            ..self
+        }
     }
 }
 
@@ -234,6 +245,7 @@ impl Client {
                 backchannel: r.backchannel,
                 role_claim: r.role_claim,
                 incarnation: r.incarnation,
+                amr: r.amr,
             },
         }
     }

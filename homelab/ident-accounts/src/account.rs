@@ -7,6 +7,7 @@ use ident_factor::RecoveryCode;
 use ident_webauthn_rp::CredentialId;
 
 use self::passkeys::{Ask, Facts, Verdict, decide};
+use crate::admin::Regroup;
 use crate::audit::{self, AuditEvent, By};
 use crate::bounds::SessionBounds;
 use crate::config::Core;
@@ -42,6 +43,9 @@ pub struct AccountView {
     pair: PairState,
     codes_left: u8,
     codes_made: Option<UnixTime>,
+    pub(crate) seen: Option<UnixTime>,
+    pub(crate) invited_until: Option<UnixTime>,
+    pub(crate) locked_until: Option<UnixTime>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -141,6 +145,29 @@ impl AccountView {
     pub const fn codes_made(&self) -> Option<UnixTime> {
         self.codes_made
     }
+
+    #[must_use]
+    pub fn regrouped(mut self, regroup: &Regroup) -> Self {
+        self.groups = regroup.of(&self.groups);
+        self
+    }
+
+    // The three below are for an admin's view alone: `overview` does not read them.
+
+    /// The latest that a session which still stands was seen.
+    pub const fn seen(&self) -> Option<UnixTime> {
+        self.seen
+    }
+
+    /// The end of the open invitation of an account that has not joined.
+    pub const fn invited_until(&self) -> Option<UnixTime> {
+        self.invited_until
+    }
+
+    /// When the password is taken again, while wrong tries hold it.
+    pub const fn locked_until(&self) -> Option<UnixTime> {
+        self.locked_until
+    }
 }
 
 impl PasskeyInfo {
@@ -172,6 +199,12 @@ impl SubjectView {
 
     pub const fn claims(&self) -> &Claims {
         &self.claims
+    }
+
+    #[must_use]
+    pub fn regrouped(mut self, regroup: &Regroup) -> Self {
+        self.claims.groups = regroup.of(&self.claims.groups);
+        self
     }
 }
 
@@ -280,6 +313,9 @@ fn account_view(
         },
         codes_left: u8::try_from(codes.map_or(0, |codes| codes.digests.len())).unwrap_or(u8::MAX),
         codes_made: codes.and_then(|codes| codes.made).map(UnixTime::new),
+        seen: None,
+        invited_until: None,
+        locked_until: None,
     }
 }
 

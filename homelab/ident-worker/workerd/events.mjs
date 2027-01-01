@@ -46,7 +46,7 @@ const plant = async (how) => good("the plant", await send("/gate/events", { meth
 const mails = async () => JSON.parse(good("the mails", await send("/gate/mails")).body);
 const site = await deploy(out, "events");
 const logged = (text) => site.log().split("\n").filter((line) => line === text).length;
-const answer = (acked, again = [], outcome = "ok") => ({ outcome, whole: false, acked, again });
+const answer = (acked, again = [], outcome = "ok", waits = again.map(() => 30)) => ({ outcome, whole: false, acked, again, waits });
 
 const secs = () => Math.floor(Date.now() / 1000);
 const made = await drive.frame("7", 1, secs(), "never", "seven");
@@ -99,23 +99,24 @@ const mixed = await since(() =>
     message("noise", b64u(randomBytes(80))),
     message("unheld", seal(mail("unheld@example.com"), { version: 2 })),
     message("old", seal(mail("old@example.com"), { at: now - 90_000 })),
+    message("late", seal(mail("late@example.com", 2, link()), { at: now - 1_000 })),
     message("last", seal(mail("last@example.com"))),
   ]),
 );
-const lines = ["a mail was not sent: E_DELIVERY_FAILED", "a followup failed at delivery 1 and is asked for again", "a mail was not sent: E_RECIPIENT_SUPPRESSED", "a followup is lost: mail-refused", "a followup is lost: followup-unopenable", "a followup is lost: followup-expired"].map(logged);
+const lines = ["a mail was not sent: E_DELIVERY_FAILED", "a followup failed at delivery 1 and is asked for again", "a mail was not sent: E_RECIPIENT_SUPPRESSED", "a followup is lost: mail-refused", "a followup is lost: followup-unopenable", "a followup is lost: followup-expired", "a followup is lost: link-ended"].map(logged);
 row(
   "each_message_is_answered_by_itself",
-  same(mixed, [answer(["first", "barred", "noise", "unheld", "old", "last"], ["bad"]), ["first@example.com", "last@example.com"]]) && same(lines, [1, 1, 1, 1, 2, 1]),
+  same(mixed, [answer(["first", "barred", "noise", "unheld", "old", "late", "last"], ["bad"]), ["first@example.com", "last@example.com"]]) && same(lines, [1, 1, 1, 1, 2, 1, 1]),
   JSON.stringify([mixed, lines]),
 );
 
-const LOST = "a followup is lost: it failed at delivery 13, after 12 retries";
-const LAST = "a followup is at delivery 13, its last: it is lost unless this one carries it out";
+const LOST = "a followup is lost: it failed at delivery 16, its last";
+const LAST = "a followup is at delivery 101, its last: it is lost unless this one carries it out";
 const tries = [];
-for (const attempts of [12, 13]) tries.push([await deliver([message("bad", seal(mail("bad@example.com")), attempts)]), logged(LAST), logged(LOST)]);
+for (const age of [69_000, 80_000]) tries.push([await deliver([message("bad", seal(mail("bad@example.com"), { at: now - age }), 16)]), logged(LAST), logged(LOST)]);
 await plant({ mails: { "panic@example.com": "panic" } });
-const ended = [await deliver(["panic", "behind"].map((id) => message(id, seal(mail(`${id}@example.com`)), 13))), logged(LAST), logged(LOST)];
-row("a_followup_lost_after_its_last_retry_is_said", same([...tries, ended], [[answer([], ["bad"]), 0, 0], [answer([], ["bad"]), 1, 1], [answer([], [], "exception"), 3, 1]]), JSON.stringify([tries, ended]));
+const ended = [await deliver(["panic", "behind"].map((id) => message(id, seal(mail(`${id}@example.com`)), 101))), logged(LAST), logged(LOST)];
+row("a_followup_lost_after_its_last_retry_is_said", same([...tries, ended], [[answer([], ["bad"], "ok", [10_800]), 0, 0], [answer(["bad"]), 0, 1], [answer([], [], "exception"), 2, 1]]), JSON.stringify([tries, ended]));
 
 await plant({});
 const other = await since(() => deliver([message("other", seal(mail("other@example.com")))], "ident-operator"));
@@ -182,13 +183,28 @@ const parked = send(JWKS);
 await new Promise((resolve) => setTimeout(resolve, 500));
 const early = (await holds(JWKS)).slice(earlier);
 await event(cron, now);
-const late = [(await parked).status, (await holds(JWKS)).slice(earlier)];
+const broken = await parked;
+const late = [broken.status, (await holds(JWKS)).slice(earlier)];
 await plant({});
 row("a_request_is_held_until_it_is_answered", same([page, early, late], [[200, true], [false], [500, [true]]]), JSON.stringify([page, early, late]));
+
+const id = broken.headers.get("ident-request");
+const named = logged(JSON.stringify({ request: id, status: 500, cause: "panic" }));
+row("a_panic_is_answered_with_an_id_and_a_line_that_names_it", /^[a-z]{12}$/.test(id) && named === 1, JSON.stringify([id, named]));
+
+const thrown = [];
+for (const how of [{ lines: 1 }, { answers: 2 }]) {
+  await plant(how);
+  const hit = await send("/login");
+  const reference = hit.headers.get("ident-request");
+  const cause = "answers" in how ? "javascript: Error" : "panic";
+  thrown.push([hit.status, /^[a-z]{12}$/.test(reference), logged(JSON.stringify({ request: reference, status: 500, cause })), (await send("/login")).status]);
+}
+row("an_error_of_javascript_is_answered_with_an_id_and_a_line_too", same(thrown, [[500, true, 1, 200], [500, true, 1, 200]]), JSON.stringify(thrown));
 
 const log = site.log();
 const forms = bodies.flatMap((body) => [body, Buffer.from(body, "base64url").toString("base64"), Buffer.from(body, "base64url").toString("hex")]);
 const leaked = [...tokens, "@example.com", "gate@example.org", ...Object.values(secrets), ...forms].filter((text) => log.includes(text));
-row("no_line_of_the_log_holds_a_mail", leaked.length === 0 && tokens.length === 5 && logged("a mail was not sent: E_DELIVERY_FAILED") === 3, `${leaked.length} of them`);
+row("no_line_of_the_log_holds_a_mail", leaked.length === 0 && tokens.length === 6 && logged("a mail was not sent: E_DELIVERY_FAILED") === 3, `${leaked.length} of them`);
 await site.stop();
 end();

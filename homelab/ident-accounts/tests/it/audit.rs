@@ -1,30 +1,15 @@
 use ident_accounts::{
     AUDIT_PAGE, AUDIT_SECS, AccountId, AdminAction, ApplicationAction, AuditCursor, AuditEvent,
-    AuditPage, Domain, FRESH_SECS, Freshness, Key, Refusal, Relying, SESSION_TOUCH_SECS,
+    AuditPage, FRESH_SECS, Freshness, Key, Refusal, Relying, SESSION_TOUCH_SECS,
 };
 
 use crate::world;
 
 use world::office::{
-    ADA, BOSS, BY_BOSS, By, CHANGES, DEPUTY, END, Office, Person, Rows, acct, acted, acted_on,
-    audit_row, head_row, note,
+    ADA, BOSS, BY_BOSS, By, CHANGES, DEPUTY, END, Office, Person, Rows, acct, audit_row, head_row,
+    note,
 };
 use world::{Any, CODE, Check, NOW, PASSWORD, Trip, World, at, ok};
-
-const ACTIONS: [AdminAction; 12] = [
-    AdminAction::Invited,
-    AdminAction::AdminLinkIssued,
-    AdminAction::Disabled,
-    AdminAction::Enabled,
-    AdminAction::Deleted,
-    AdminAction::GroupsChanged,
-    AdminAction::EmailChanged,
-    AdminAction::SessionsRevoked,
-    AdminAction::EndChanged,
-    AdminAction::NameChanged,
-    AdminAction::EmailVouched,
-    AdminAction::Opened,
-];
 
 fn before(name: &str) -> u8 {
     match name {
@@ -54,7 +39,7 @@ fn changed(w: &World, name: &str) -> Any<AccountId> {
 
 #[test]
 fn every_change_is_one_row() -> Check {
-    for (name, op, action, event) in CHANGES {
+    for (name, op, event) in CHANGES {
         let mut office = Office::new()?;
         let (w, boss) = (&mut office.w, &office.boss);
         w.identity(before(name), 5)?;
@@ -81,7 +66,6 @@ fn every_change_is_one_row() -> Check {
             }
             assert_eq!(op(w, boss, &acct(ADA)?, NOW, None)?, None, "{name}");
             let target = changed(w, name)?;
-            acted(&mut expected, &target, action)?;
             note(&mut expected, &target, &[event], BY_BOSS)?;
             assert_eq!(logs(w.rows()), expected, "{name}");
         }
@@ -90,14 +74,14 @@ fn every_change_is_one_row() -> Check {
             rows.filter(|(key, _)| matches!(key, Key::Audit(..)))
                 .count()
         };
-        assert_eq!(live(NOW + AUDIT_SECS - 1), expected.len() - 2, "{name}");
+        assert_eq!(live(NOW + AUDIT_SECS - 1), expected.len() - 1, "{name}");
         assert_eq!(live(NOW + AUDIT_SECS), 0, "{name}");
     }
     Ok(())
 }
 
 #[test]
-fn a_change_that_changes_nothing_leaves_the_attempt_alone() -> Check {
+fn a_change_that_changes_nothing_leaves_no_entry() -> Check {
     for (name, person) in [
         (
             "disable",
@@ -169,11 +153,10 @@ fn a_change_that_changes_nothing_leaves_the_attempt_alone() -> Check {
         let mut office = Office::new()?;
         let w = &mut office.w;
         w.set(Key::Identity(acct(ADA)?), &person.row()?)?;
-        let mut expected = w.rows();
+        let expected = w.rows();
         let change = CHANGES.iter().find(|(known, ..)| *known == name);
-        let (_, op, action, _) = change.ok_or("no operation")?;
+        let (_, op, _) = change.ok_or("no operation")?;
         assert_eq!(op(w, &office.boss, &acct(ADA)?, NOW, None)?, None, "{name}");
-        acted(&mut expected, &acct(ADA)?, *action)?;
         assert_eq!(w.rows(), expected, "{name}");
     }
     Ok(())
@@ -196,40 +179,6 @@ fn a_method_enrolled_in_a_session_names_the_session() -> Check {
     let step = w.core.visit(&office.ada, at(NOW + SESSION_TOUCH_SECS + 1));
     drop(w.drive(step)?);
     assert_eq!(logs(w.rows()), expected);
-    Ok(())
-}
-
-#[test]
-fn an_admin_action_survives_the_targets_delete() -> Check {
-    for ((name, op, code, _), action) in CHANGES.into_iter().zip(ACTIONS) {
-        let mut office = Office::new()?;
-        let (w, boss) = (&mut office.w, &office.boss);
-        w.identity(before(name), 5)?;
-        let (before, planted) = (w.rows(), w.store.clone());
-        op(w, boss, &acct(ADA)?, NOW, Some(1))?;
-        let attempted = w.rows();
-        let target = acted_on(&attempted, 0)?;
-        let mut expected = before;
-        acted(&mut expected, &target, code)?;
-        assert_eq!(attempted, expected, "{name}");
-
-        w.store = planted;
-        assert_eq!(op(w, boss, &acct(ADA)?, NOW, None)?, None, "{name}");
-        let target = changed(w, name)?;
-        let step = w.core.delete(boss, &target, at(NOW));
-        drop(w.drive(step)?);
-        for key in w.rows().into_keys() {
-            if key.domain() == Domain::Account(target.clone()) {
-                w.forget(key)?;
-            }
-        }
-        let page = paged(w, boss, BOSS, AuditCursor::newest())?;
-        let page = ok(page)?;
-        let oldest = page.entries().last().ok_or("no record")?;
-        assert_eq!(oldest.event(), &AuditEvent::Acted { target, action });
-        assert_eq!(oldest.actor(), Some(&acct(BOSS)?));
-        assert_eq!(oldest.at(), at(NOW));
-    }
     Ok(())
 }
 
@@ -336,52 +285,52 @@ fn no_witness_without_a_row() -> Check {
 }
 
 #[test]
-fn a_change_of_the_services_is_one_row_of_a_fresh_admins_own_log() -> Check {
+fn a_fresh_admin_is_named_and_nothing_is_written() -> Check {
     let mut office = Office::new()?;
     let (w, boss, ada) = (&mut office.w, &office.boss, &office.ada);
-    let mut expected = w.rows();
+    let expected = w.rows();
     for (token, now, refusal) in [
         (ada, NOW, Some(Refusal::Forbidden)),
         (boss, NOW + FRESH_SECS + 1, Some(Refusal::StepUp)),
         (boss, NOW, None),
     ] {
         let step = w.core.administers(token, at(now));
-        assert_eq!(w.drive(step)?.0.into_parts().0.err(), refusal);
+        let found = w.drive(step)?.0.into_parts().0;
+        assert_eq!(found.as_ref().err().copied(), refusal);
         assert_eq!(w.rows(), expected);
-        let step = w.core.services_change(token, at(now));
-        assert_eq!(w.drive(step)?.0.into_parts().0.err(), refusal);
-        if refusal.is_none() {
-            note(&mut expected, &acct(BOSS)?, &[26], BY_BOSS)?;
-        }
-        assert_eq!(w.rows(), expected);
+        let Ok(found) = found else { continue };
+        assert_eq!(found.account(), &acct(BOSS)?);
+        assert_eq!(found.username().as_str(), "boss");
+        let session = found.session().to_string();
+        assert_eq!(session, ident_base::b64url_encode(&[BOSS; 16]));
+        assert_eq!(found.browser(), None);
     }
-    let named = ok(Relying::parse("https://app.example/~x"))?;
-    for (action, tag) in [
-        (ApplicationAction::Added, 31),
-        (ApplicationAction::Changed, 32),
-        (ApplicationAction::SecretRenewed, 33),
-        (ApplicationAction::Removed, 34),
-    ] {
-        for (token, now, refusal) in [
-            (ada, NOW, Some(Refusal::Forbidden)),
-            (boss, NOW + FRESH_SECS + 1, Some(Refusal::StepUp)),
-            (boss, NOW, None),
-        ] {
-            let step = w.core.application_change(token, &named, action, at(now));
-            assert_eq!(w.drive(step)?.0.into_parts().0.err(), refusal);
-            if refusal.is_none() {
-                let by = (BY_BOSS.0, BY_BOSS.1, Some(named.as_str()));
-                note(&mut expected, &acct(BOSS)?, &[tag], by)?;
-            }
-            assert_eq!(w.rows(), expected);
-        }
+    Ok(())
+}
+
+#[test]
+fn an_act_that_an_older_release_wrote_is_still_read() -> Check {
+    let mut office = Office::new()?;
+    let (w, boss) = (&mut office.w, &office.boss);
+    let of_ada = [&[24][..], &[ADA; 16], &[2]].concat();
+    let rows = [&of_ada[..], &[26], &[30], &[31]];
+    for (at, event) in (0..).zip(rows) {
+        w.set(Key::Audit(acct(BOSS)?, at), &audit_row(event, BY_BOSS))?;
     }
-    let step = w.core.services_change(boss, at(NOW));
-    let held = w.held(step)?;
-    w.set(Key::Identity(acct(BOSS)?), &Person::new("boss", 0).row()?)?;
-    let demoted = w.rows();
-    let (outcome, _) = w.release(held)?;
-    assert_eq!(outcome.verdict().as_ref().err(), Some(&Refusal::Forbidden));
-    assert_eq!(w.rows(), demoted);
+    w.set(Key::AuditHead(acct(BOSS)?), &head_row(4))?;
+    let page = ok(paged(w, boss, BOSS, AuditCursor::newest())?)?;
+    let events: Vec<_> = page.entries().iter().map(|entry| entry.event()).collect();
+    let acted = AuditEvent::Acted {
+        target: acct(ADA)?,
+        action: AdminAction::Disabled,
+    };
+    let added = AuditEvent::Application(ApplicationAction::Added);
+    let want = [
+        &added,
+        &AuditEvent::AllOpened,
+        &AuditEvent::ServicesChanged,
+        &acted,
+    ];
+    assert_eq!(events, want);
     Ok(())
 }

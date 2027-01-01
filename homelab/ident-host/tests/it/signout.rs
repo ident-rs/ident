@@ -1,7 +1,7 @@
 use crate::common;
 
 use common::answer::location;
-use common::passkey::{Authenticator, logged_in, run};
+use common::passkey::{Authenticator, run, staff_in};
 use common::ring::{full, signed, with_ring};
 use common::site::json;
 use common::{
@@ -39,7 +39,7 @@ fn deployment() -> Result<Deployment, String> {
     );
     ok(made.with_clients(&format!(
         r#"{{"clients":[{{"client_id":"app","client_name":"The notes","redirect_uris":["{CB}"],"post_logout_redirect_uris":["{OUT}"],
-        "token_endpoint_auth_method":"none","id_token_signed_response_alg":"ES256","groups":"everybody"}}]}}"#
+        "token_endpoint_auth_method":"none","id_token_signed_response_alg":"ES256","groups":["staff"]}}]}}"#
     )))
 }
 
@@ -53,10 +53,8 @@ struct Site {
 impl Site {
     fn new() -> Result<Self, String> {
         let rig = with_ring(&full()?)?;
-        let live = logged_in(
-            &rig.mem,
-            &rig.core,
-            &rig.setup,
+        let live = staff_in(
+            &rig,
             &BrowserToken::generate(&mut seeded(7)),
             &mut Authenticator::new(),
             T0,

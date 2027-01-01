@@ -2,44 +2,58 @@ use std::collections::BTreeMap;
 use std::fmt::Write as _;
 
 use ident_accounts::ADMIN_LINK_SECS;
-use ident_base::{Secret, UnixTime, b64url_decode, b64url_encode};
+use ident_base::{Secret, UnixTime, b64url_decode};
 use ident_host::{
     COMMAND_SECS, Command, Day, KeyInfo, Order, PEPPERS, Reply, SecretKind, operator_key,
     parse_name,
 };
-use serde::Deserialize;
-use serde::de::DeserializeOwned;
 
-use super::download::{copy, download};
+use super::cloudflare::Account;
+use super::cloudflare::api::Failed;
+use super::cloudflare::status::status;
+use super::download::{copy, list, newest, night};
 use super::keys_file::{Keys, Place, mark, marks, used};
-use super::{Account, HASHER, MAIN, account, deployed, rotate, secrets, step, told, wrangler};
+use super::{HASHER, MAIN, beside, rotate, settings, step};
 use crate::config::{self, Variable};
 use crate::entropy::source;
 use crate::machine::Machine;
 use crate::operator::{ANSWER_QUEUE, COMMAND_QUEUE};
 
 pub(crate) const USAGE: &str = "\
-usage: ident backup [--now] [--account ID]
-Copies the last backup from your Cloudflare account into ~/ident-backup/<address>, beside the keys file. With --now the deployment makes one first, which asks for the secret line.
-usage: ident link [--account ID]
-Makes a new sign-in link for an administrator who has lost everything, and asks for the sign-in name.
-usage: ident replace-key [--leaked] [--account ID]
+usage: ident cloudflare status [--settings FILE] [--account ID]
+Says what runs, whether it answers, when the last backup was made and what is set. It reads alone, changes nothing and does not ask for the secret line.
+usage: ident cloudflare backup [--now | --list | --night NIGHT] [--settings FILE] [--account ID]
+Copies the last backup from your Cloudflare account into ~/ident-backup/<address>, beside the keys file, and saves beside it what is set, for a restore. With --now the deployment makes one first, which asks for the secret line. --list shows the backups of the last 30 days and copies none. --night copies one of them, named as in that list, such as 2026-12-27.
+usage: ident cloudflare link [--settings FILE] [--account ID]
+Makes a new sign-in link for an administrator who has lost everything. It lists the administrators and asks for which.
+usage: ident cloudflare replace-key [--leaked] [--settings FILE] [--account ID]
 Lists the signing keys and replaces those you choose: at once with --leaked, and otherwise within about 25 hours.
-usage: ident rotate kek|pepper [--account ID]
-Replaces the key-encryption key or the pepper, one step a run. Each run says when to run it again.";
+usage: ident cloudflare rotate kek|pepper [--settings FILE] [--account ID]
+Replaces the key-encryption key or the pepper, one step a run. Each run says when to run it again.
+Of the settings file these take the account alone.";
 
-const AFTER_LEAK: &str = "The backups made until now still have the leaked key, and a restore of one brings it back. So run `ident backup --now` next. If you ever restore an older one, run this command again right after it.";
+const AFTER_LEAK: &str = "The backups made until now still have the leaked key, and a restore of one brings it back. So run `ident cloudflare backup --now` next. If you ever restore an older one, run this command again right after it.";
 
 const NOTHING: &str = "Nothing was changed.";
+const NOT_ASKED: &str = "The deployment was not asked.";
 /// Longer than the platform delivers a command again.
 const PATIENCE: u64 = 180;
 /// As long as Cloudflare lets the deployment work on a backup.
 const BACKUP_PATIENCE: u64 = 900;
-const PAUSE: u64 = 2;
+pub(super) const PAUSE: u64 = 2;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Debug, PartialEq, Eq)]
+enum Which {
+    Last,
+    Now,
+    List,
+    Night(String),
+}
+
+#[derive(Debug, PartialEq, Eq)]
 enum Do {
-    Backup { now: bool },
+    Status,
+    Backup(Which),
     Link,
     Replace { leaked: bool },
     Rotate(SecretKind),
@@ -49,6 +63,7 @@ enum Do {
 pub(crate) struct Operation {
     what: Do,
     account: Option<String>,
+    settings: Option<String>,
 }
 
 impl Operation {
@@ -57,7 +72,8 @@ impl Operation {
         mut args: impl Iterator<Item = String>,
     ) -> Result<Self, String> {
         let mut what = match name {
-            "backup" => Do::Backup { now: false },
+            "status" => Do::Status,
+            "backup" => Do::Backup(Which::Last),
             "link" => Do::Link,
             "replace-key" => Do::Replace { leaked: false },
             _ => match args.next().as_deref() {
@@ -66,24 +82,46 @@ impl Operation {
                 _ => return Err("rotate needs kek or pepper".to_owned()),
             },
         };
-        let mut account = None;
+        let (mut account, mut settings) = (None, None);
         while let Some(flag) = args.next() {
             match (flag.as_str(), &mut what) {
                 ("--account", _) => {
                     account = Some(args.next().ok_or("--account needs a value")?);
                 }
-                ("--now", Do::Backup { now }) => *now = true,
+                ("--settings", _) => {
+                    settings = Some(args.next().ok_or("--settings needs a value")?);
+                }
+                ("--now" | "--list" | "--night", Do::Backup(which)) => {
+                    if *which != Which::Last {
+                        return Err("backup takes one of --now, --list and --night".to_owned());
+                    }
+                    *which = match flag.as_str() {
+                        "--now" => Which::Now,
+                        "--list" => Which::List,
+                        _ => Which::Night(args.next().ok_or("--night needs a value")?),
+                    };
+                }
                 ("--leaked", Do::Replace { leaked }) => *leaked = true,
                 _ => return Err(format!("there is no flag {flag}")),
             }
         }
-        Ok(Self { what, account })
+        Ok(Self {
+            what,
+            account,
+            settings,
+        })
+    }
+}
+
+impl Operation {
+    /// A rotation of the pepper deploys.
+    pub(super) fn sends(&self) -> bool {
+        matches!(self.what, Do::Rotate(_))
     }
 }
 
 pub(super) struct Opened {
     pub(super) account: Account,
-    pub(super) bare: String,
     pub(super) host: String,
     pub(super) place: Place,
     pub(super) keys: Keys,
@@ -95,7 +133,7 @@ pub(super) struct Opened {
     pub(super) commit: Option<String>,
 }
 
-fn versions(names: &[String], kind: SecretKind) -> Vec<u32> {
+pub(super) fn versions(names: &[String], kind: SecretKind) -> Vec<u32> {
     let mut held: Vec<_> = names
         .iter()
         .filter_map(|name| parse_name(name).filter(|(found, _)| *found == kind))
@@ -119,29 +157,48 @@ fn unkept(held: &[u32], kept: &BTreeMap<u32, String>) -> Option<u32> {
     held.find(|version| !kept.contains_key(version))
 }
 
+/// Refuses a folder that lacks a key of the deployment.
+pub(super) fn covered(
+    place: &Place,
+    keys: &Keys,
+    keks: &[u32],
+    peppers: &[u32],
+) -> Result<(), String> {
+    let unkept = unkept(keks, &keys.keks).or_else(|| unkept(peppers, &keys.peppers));
+    unkept.map_or(Ok(()), |version| {
+        Err(format!(
+            "The deployment has a key of version {version} that is in none of the keys files in {}. Another computer made it: copy its newest keys file into the folder.",
+            place.folder
+        ))
+    })
+}
+
+pub(super) fn stranger(place: &Place, version: u32) -> String {
+    format!(
+        "The deployment has another pepper {version} than {}: another computer made it. Without that computer's newest keys file no backup opens a password. Go on there, or bring its folder here: first move the file here to another place and keep it, then copy the other computer's keys files into the folder.",
+        place.file()
+    )
+}
+
 impl Opened {
-    fn new(machine: &mut impl Machine, target: &str, asked: Option<&str>) -> Result<Self, String> {
+    fn new(machine: &mut impl Machine, asked: Option<&str>) -> Result<Self, String> {
         if !machine.attended() {
             return Err(format!(
                 "This asks for your secret line, so it needs you at a terminal, with nothing behind it that keeps what is shown (no | and no >). {NOTHING}"
             ));
         }
-        let bare = format!("{target}/ident-bare.json");
-        machine
-            .write(&bare, "{}")
-            .map_err(|e| format!("{bare}: {e}. {NOTHING}"))?;
-        let account = account(machine, &bare, asked)?;
+        let account = Account::of(machine, asked)?;
         let none = |name: &str| {
             format!(
                 "Your account has no Worker {name}, so there is no deployment to ask. {NOTHING}"
             )
         };
-        let names = secrets(machine, Some(&account), &bare, MAIN, NOTHING)?;
+        let names = account.secrets(machine, MAIN, NOTHING)?;
         let keks = versions(&names.ok_or_else(|| none(MAIN))?, SecretKind::Kek);
-        let names = secrets(machine, Some(&account), &bare, HASHER, NOTHING)?;
+        let names = account.secrets(machine, HASHER, NOTHING)?;
         let hashing = names.ok_or_else(|| none(HASHER))?;
         let peppers = versions(&hashing, SecretKind::Pepper);
-        let variables = deployed(machine, &account, &bare)?;
+        let variables = account.deployed(machine)?;
         let host = variables
             .get(Variable::Issuer.name())
             .and_then(|issuer| issuer.strip_prefix("https://"))
@@ -167,23 +224,15 @@ impl Opened {
             ));
         }
         machine.say(&format!(
-            "The deployment at https://{host}, in the account {} ({}).",
-            account.name, account.id
+            "The deployment at https://{host}, in the account {account}."
         ));
         let lost = "Without the paper this command can do nothing.";
         let (keys, line) = used(machine, &place, &host, lost)?;
-        let unkept = unkept(&keks, &keys.keks).or_else(|| unkept(&peppers, &keys.peppers));
-        if let Some(version) = unkept {
-            return Err(format!(
-                "The deployment has a key of version {version} that is in none of the keys files in {}. Another computer made it: copy its newest keys file into the folder. {NOTHING}",
-                place.folder
-            ));
-        }
+        covered(&place, &keys, &keks, &peppers).map_err(|why| format!("{why} {NOTHING}"))?;
         let mut held = peppers.iter().copied();
         let other = held.find(|version| vouched(&hashing, &keys, *version) == Some(false));
         Ok(Self {
             account,
-            bare,
             host,
             place,
             keys,
@@ -195,106 +244,70 @@ impl Opened {
             commit: variables.get(Variable::Commit.name()).cloned(),
         })
     }
-
-    pub(super) fn stranger(&self, version: u32) -> String {
-        format!(
-            "The deployment has another pepper {version} than {}: another computer made it. Without that computer's newest keys file no backup opens a password. Go on there, or bring its folder here: first move the file here to another place and keep it, then copy the other computer's keys files into the folder.",
-            self.place.file()
-        )
-    }
-
-    pub(super) fn change(
-        &self,
-        machine: &mut impl Machine,
-        what: &str,
-        args: &[&str],
-        input: &str,
-    ) -> Result<(), String> {
-        step(machine, Some(&self.account), what, &self.bare, args, input)
-    }
-}
-
-fn quoted(text: &str) -> String {
-    let mut out = String::from("\"");
-    for c in text.chars() {
-        match c {
-            '\n' => out.push_str("\\n"),
-            '\r' => out.push_str("\\r"),
-            '"' | '\\' => out.extend(['\\', c]),
-            c => out.push(c),
-        }
-    }
-    out.push('"');
-    out
-}
-
-#[derive(Deserialize)]
-struct Token {
-    token: Option<String>,
-    key: Option<String>,
-    email: Option<String>,
-}
-
-#[derive(Deserialize)]
-struct Said<T> {
-    success: bool,
-    result: Option<T>,
-    errors: Option<Vec<Wrong>>,
-}
-
-#[derive(Deserialize)]
-struct Wrong {
-    message: String,
-}
-
-#[derive(Deserialize)]
-struct Queue {
-    queue_id: String,
-    queue_name: String,
-    #[serde(default)]
-    consumers: Vec<Consumer>,
-}
-
-#[derive(Deserialize)]
-struct Consumer {
-    #[serde(rename = "type")]
-    kind: String,
-}
-
-#[derive(Deserialize)]
-struct Pulled {
-    messages: Vec<Message>,
-}
-
-#[derive(Deserialize)]
-struct Message {
-    body: String,
-    lease_id: String,
-    timestamp_ms: u64,
-}
-
-#[derive(Deserialize)]
-struct Any {}
-
-enum Failed {
-    Refused(String),
-    Unknown(String),
-}
-
-impl From<Failed> for String {
-    fn from(failed: Failed) -> Self {
-        match failed {
-            Failed::Refused(why) | Failed::Unknown(why) => why,
-        }
-    }
 }
 
 pub(super) struct Channel<'a> {
     of: &'a Opened,
     kek: u32,
     key: Secret<32>,
-    commands: String,
+    queues: Queues,
+}
+
+/// The ids of the two queues of the operator.
+pub(super) struct Queues {
+    pub(super) commands: String,
     answers: String,
+}
+
+impl Queues {
+    pub(super) fn open(machine: &mut impl Machine, account: &Account) -> Result<Self, String> {
+        let queues = account.queues(machine, &[COMMAND_QUEUE, ANSWER_QUEUE], NOT_ASKED)?;
+        let find = |name: &str| {
+            let mut queues = queues.iter();
+            queues.find(|one| one.name == name).ok_or_else(|| {
+                format!("The account has no queue {name}: this deployment is older than this command. Run `ident cloudflare deploy` first. {NOTHING}")
+            })
+        };
+        let commands = find(COMMAND_QUEUE)?.id.clone();
+        let answers = find(ANSWER_QUEUE)?;
+        if !answers.is_pulled() {
+            let what = "Letting your account read the answers";
+            step(machine, what, |machine| {
+                account.let_pull(machine, &answers.id)
+            })?;
+        }
+        Ok(Self {
+            commands,
+            answers: answers.id.clone(),
+        })
+    }
+
+    pub(super) fn look(
+        &self,
+        machine: &mut impl Machine,
+        account: &Account,
+        command: &Command,
+        key: &Secret<32>,
+    ) -> Result<Option<Reply>, Failed> {
+        let pulled = account.pull(machine, &self.answers)?;
+        let now = machine.now().secs();
+        let mut found = None;
+        let mut done = Vec::new();
+        for message in pulled {
+            let bytes = b64url_decode(&message.body).unwrap_or_default();
+            let mine = command.is_answered_by(&bytes);
+            if mine {
+                found = found.or(command.answer(&bytes, key));
+            }
+            if mine || message.timestamp_ms / 1_000 + COMMAND_SECS < now {
+                done.push(message.lease_id);
+            }
+        }
+        if !done.is_empty() {
+            let _ = account.acknowledge(machine, &self.answers, &done);
+        }
+        Ok(found)
+    }
 }
 
 impl<'a> Channel<'a> {
@@ -310,101 +323,16 @@ impl<'a> Channel<'a> {
             .ok()
             .and_then(|raw| raw.try_into().ok())
             .ok_or_else(unread)?;
-        let mut channel = Self {
+        let channel = Self {
             of,
             kek,
             key: operator_key(&Secret::new(raw)).ok_or_else(unread)?,
-            commands: String::new(),
-            answers: String::new(),
+            queues: Queues::open(machine, &of.account)?,
         };
-        let queues: Vec<Queue> = channel.api(machine, "queues?per_page=100", None)?;
-        let find = |name: &str| {
-            let mut queues = queues.iter();
-            queues.find(|one| one.queue_name == name).ok_or_else(|| {
-                format!("The account has no queue {name}: this deployment is older than this command. Run `ident deploy` first. {NOTHING}")
-            })
-        };
-        channel.commands.clone_from(&find(COMMAND_QUEUE)?.queue_id);
-        let answers = find(ANSWER_QUEUE)?;
-        channel.answers.clone_from(&answers.queue_id);
-        if !answers.consumers.iter().any(|one| one.kind == "http_pull") {
-            let args = ["queues", "consumer", "http", "add", ANSWER_QUEUE];
-            of.change(machine, "Letting your account read the answers", &args, "")?;
-        }
         match channel.ask(machine, Order::Keys)? {
             Reply::Keys(keys) => Ok((channel, keys)),
             other => Err(refused(&other)),
         }
-    }
-
-    fn api<T: DeserializeOwned>(
-        &self,
-        machine: &mut impl Machine,
-        path: &str,
-        body: Option<&str>,
-    ) -> Result<T, Failed> {
-        let account = &self.of.account;
-        // the token of `wrangler login` lasts an hour, and Wrangler renews it
-        let args = ["auth", "token", "--json"];
-        let answer = wrangler(machine, Some(account), &self.of.bare, &args, "");
-        let answer = answer.map_err(Failed::Refused)?;
-        let what =
-            "Wrangler gave no token for Cloudflare's API. Run `wrangler login`, then this again.";
-        // the error could hold the token
-        let token: Token = told(&answer, what).map_err(|_| Failed::Refused(what.to_owned()))?;
-        let headers = match token {
-            Token {
-                token: Some(token), ..
-            } => vec![format!("Authorization: Bearer {token}")],
-            Token {
-                key: Some(key),
-                email: Some(email),
-                ..
-            } => vec![
-                format!("X-Auth-Key: {key}"),
-                format!("X-Auth-Email: {email}"),
-            ],
-            _ => return Err(Failed::Refused(what.to_owned())),
-        };
-        let base = "https://api.cloudflare.com/client/v4/accounts";
-        let url = quoted(&format!("{base}/{}/{path}", account.id));
-        let mut how = format!(
-            "url = {url}\nsilent\nshow-error\nproto = \"=https\"\nmax-time = 30\nwrite-out = \"\\n%{{http_code}}\"\n"
-        );
-        for header in headers {
-            let _ = writeln!(how, "header = {}", quoted(&header));
-        }
-        if let Some(body) = body {
-            how.push_str("header = \"Content-Type: application/json\"\n");
-            let _ = writeln!(how, "data-raw = {}", quoted(body));
-        }
-        let answer = machine.curl(&how).map_err(|e| {
-            Failed::Refused(format!(
-                "curl does not start ({e}). Install it, then run this again."
-            ))
-        })?;
-        let (text, status) = answer.out.rsplit_once('\n').unwrap_or_default();
-        let errors = match serde_json::from_str(text).ok() {
-            Some(Said {
-                success: true,
-                result: Some(result),
-                ..
-            }) => return Ok(result),
-            Some(Said { errors, .. }) => errors.unwrap_or_default(),
-            None => Vec::new(),
-        };
-        let mut why: Vec<_> = errors.into_iter().map(|one| one.message).collect();
-        why.extend(Some(answer.err.trim().to_owned()).filter(|err| !err.is_empty()));
-        let why = why.join("; ");
-        Err(if status.starts_with('4') {
-            Failed::Refused(format!(
-                "Cloudflare's API refused this with {status}: {why}. An API token needs the permission to edit queues."
-            ))
-        } else {
-            Failed::Unknown(format!(
-                "Cloudflare's API gave no good answer (status {status}): {why}."
-            ))
-        })
     }
 
     pub(super) fn ask(&self, machine: &mut impl Machine, order: Order) -> Result<Reply, String> {
@@ -419,20 +347,18 @@ impl<'a> Channel<'a> {
         let sealed = command
             .seal(self.kek, &self.key, UnixTime::new(begun), &mut e)
             .ok_or("The command could not be sealed.")?;
-        let body = format!(
-            r#"{{"body":"{}","content_type":"text"}}"#,
-            b64url_encode(&sealed)
-        );
-        let to = format!("queues/{}/messages", self.commands);
-        let mut last = match self.api::<Any>(machine, &to, Some(&body)) {
-            Err(Failed::Refused(why)) => {
-                return Err(format!("{why} The deployment was not asked."));
+        let account = &self.of.account;
+        let mut last = match account.push(machine, &self.queues.commands, &sealed) {
+            Err(Failed::Refused { why, .. }) => {
+                return Err(format!(
+                    "{why} The token needs the right Queues: Edit. {NOT_ASKED}"
+                ));
             }
             pushed => pushed.err().map(String::from),
         };
         let mut told = false;
         loop {
-            match self.look(machine, &command) {
+            match self.queues.look(machine, account, &command, &self.key) {
                 Ok(Some(reply)) => return Ok(reply),
                 Ok(None) => {}
                 Err(failed) => last = Some(failed.into()),
@@ -441,7 +367,7 @@ impl<'a> Channel<'a> {
             if now > begun + patience {
                 let last = last.map(|why| format!("\nThe last call that failed: {why}"));
                 return Err(format!(
-                    "The deployment did not answer within {} minutes, so it is not known whether it did what was asked. Run the same command again, which does no harm. If it stays so, `wrangler tail ident` says why while this runs: one that still makes a backup answers when that is over, one that waits for its restore answers nothing, and one whose keys were replaced from another computer refuses these.{}",
+                    "The deployment did not answer within {} minutes, so it is not known whether it did what was asked. Run the same command again, which does no harm. If it stays so, the log in the dashboard, under Workers, {MAIN}, Observability, says why: one that still makes a backup answers when that is over, one that waits for its restore answers nothing, and one whose keys were replaced from another computer refuses these.{}",
                     patience / 60,
                     last.unwrap_or_default()
                 ));
@@ -456,30 +382,6 @@ impl<'a> Channel<'a> {
             machine.wait(PAUSE);
         }
     }
-
-    fn look(&self, machine: &mut impl Machine, command: &Command) -> Result<Option<Reply>, Failed> {
-        let from = format!("queues/{}/messages", self.answers);
-        let how = r#"{"batch_size":10,"visibility_timeout_ms":5000}"#;
-        let pulled: Pulled = self.api(machine, &format!("{from}/pull"), Some(how))?;
-        let now = machine.now().secs();
-        let mut found = None;
-        let mut done = Vec::new();
-        for message in pulled.messages {
-            let bytes = b64url_decode(&message.body).unwrap_or_default();
-            let mine = command.is_answered_by(&bytes);
-            if mine {
-                found = found.or(command.answer(&bytes, &self.key));
-            }
-            if mine || message.timestamp_ms / 1_000 + COMMAND_SECS < now {
-                done.push(format!(r#"{{"lease_id":{:?}}}"#, message.lease_id));
-            }
-        }
-        if !done.is_empty() {
-            let acks = format!(r#"{{"acks":[{}],"retries":[]}}"#, done.join(","));
-            let _ = self.api::<Any>(machine, &format!("{from}/ack"), Some(&acks));
-        }
-        Ok(found)
-    }
 }
 
 pub(super) fn refused(reply: &Reply) -> String {
@@ -493,10 +395,10 @@ pub(super) fn refused(reply: &Reply) -> String {
             when(*now)
         ),
         Reply::NoBackup(why) => format!(
-            "The deployment made no backup: {why}. `wrangler tail ident` can say more while you run this again."
+            "The deployment made no backup: {why}. The log in the dashboard, under Workers, {MAIN}, Observability, can say more."
         ),
         Reply::Unknown => format!(
-            "The deployment is of an older version than this command. Run `ident deploy` first. {NOTHING}"
+            "The deployment is of an older version than this command. Run `ident cloudflare deploy` first. {NOTHING}"
         ),
         _ => "The deployment could not finish this, and may have done a part. Run the same command again.".to_owned(),
     }
@@ -520,15 +422,35 @@ pub(crate) fn operate(
     target: &str,
     asked: &Operation,
 ) -> Result<(), String> {
-    if asked.what == (Do::Backup { now: false }) {
-        return download(machine, target, asked.account.as_deref());
+    let file = settings::read(machine, asked.settings.as_deref())?;
+    let account = asked.account.as_deref().or(file.account.as_deref());
+    match &asked.what {
+        Do::Status => {
+            let account = Account::of(machine, account)?;
+            return status(machine, &account);
+        }
+        Do::Backup(Which::Now) => {}
+        Do::Backup(which) => {
+            let account = Account::of(machine, account)?;
+            let host = match which {
+                Which::List => return list(machine, &account),
+                Which::Night(asked) => night(machine, &account, asked)?,
+                _ => {
+                    let latest = newest(machine, &account)?;
+                    copy(machine, &account, &latest)?
+                }
+            };
+            beside::keep(machine, &account, &host);
+            return Ok(());
+        }
+        _ => {}
     }
-    let opened = Opened::new(machine, target, asked.account.as_deref())?;
+    let opened = Opened::new(machine, account)?;
     let newest = opened.keks.last().copied();
     let newest =
         newest.ok_or_else(|| format!("The Worker {MAIN} has no key-encryption key. {NOTHING}"))?;
     if let Some(version) = opened.other {
-        let why = opened.stranger(version);
+        let why = stranger(&opened.place, version);
         if matches!(asked.what, Do::Rotate(_)) {
             return Err(format!("{why} {NOTHING}"));
         }
@@ -539,10 +461,14 @@ pub(crate) fn operate(
     }
     let (channel, keys) = Channel::open(machine, &opened, newest)?;
     match asked.what {
-        Do::Backup { .. } => {
+        Do::Backup(_) => {
             machine.say("\nThe deployment makes a backup ...");
             match channel.ask(machine, Order::Backup)? {
-                Reply::Backup(latest) => copy(machine, &opened.account, &opened.bare, &latest),
+                Reply::Backup(latest) => {
+                    let host = copy(machine, &opened.account, &latest)?;
+                    beside::keep(machine, &opened.account, &host);
+                    Ok(())
+                }
                 other => Err(refused(&other)),
             }
         }
@@ -552,10 +478,32 @@ pub(crate) fn operate(
 }
 
 fn link(machine: &mut impl Machine, channel: &Channel<'_>) -> Result<(), String> {
-    let username = machine
-        .ask("\nThe sign-in name of the administrator (Enter alone stops):")
-        .filter(|name| !name.is_empty())
+    // an older deployment does not know this order, and one with many accounts cannot look at all
+    let names = match channel.ask(machine, Order::Administrators)? {
+        Reply::Administrators(names) => names,
+        _ => Vec::new(),
+    };
+    let question = if names.is_empty() {
+        "\nThe sign-in name of the administrator (Enter alone stops):".to_owned()
+    } else {
+        let listed = (1..).zip(&names);
+        let listed = listed.map(|(at, name)| format!("\n  {at}  {name}"));
+        format!(
+            "\nThe administrators who are active:{}\nFor which one? The number or the sign-in name (Enter alone stops):",
+            listed.collect::<String>()
+        )
+    };
+    let typed = machine
+        .ask(&question)
+        .filter(|typed| !typed.is_empty())
         .ok_or_else(|| format!("Stopped. {NOTHING}"))?;
+    // a sign-in name can be a number too, and then it is the name
+    let numbered = || names.get(typed.parse::<usize>().ok()?.checked_sub(1)?);
+    let username = match numbered() {
+        Some(name) if !names.contains(&typed) => name.clone(),
+        _ => typed,
+    };
+    machine.say(&format!("Making a link for {username} ..."));
     match channel.ask(machine, Order::Link { username })? {
         Reply::Link(link) => {
             let ends = when(machine.now().secs().saturating_add(ADMIN_LINK_SECS));

@@ -4,7 +4,7 @@ import { signingOut } from '../script/bar.ts';
 
 const page = (answer) => {
     const seen = [];
-    const press = signingOut({ request: async (...asked) => (seen.push(asked), answer), show: (region, state) => seen.push(`${region} ${state}`), go: (to) => seen.push(to), again: () => seen.push('again') });
+    const press = signingOut({ request: async (...asked) => (seen.push(asked), answer), show: (region, state, fields = {}) => seen.push([region, state, ...Object.values(fields)].join(' ')), go: (to) => seen.push(to), again: () => seen.push('again') });
     return { press, seen };
 };
 const SENT = ['POST', '/api/v1/logout', {}, 'id-ada'];
@@ -29,3 +29,9 @@ for (const reason of ['busy', 'unreachable']) {
         assert.deepEqual(seen, ['status going-out', SENT, 'alert not-out', 'status going-out', SENT, 'alert not-out']);
     });
 }
+
+test('a sign-out that failed shows the reference of the answer', async () => {
+    const { press, seen } = page({ refusal: { reason: 'failed', seconds: '', reference: 'abcdefghijkl' } });
+    await press('id-ada');
+    assert.equal(seen.at(-1), 'alert not-out abcdefghijkl');
+});

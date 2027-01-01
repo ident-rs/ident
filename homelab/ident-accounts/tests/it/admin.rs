@@ -1,10 +1,11 @@
 use std::slice::from_ref;
 
 use ident_accounts::{
-    ADMIN_LINK_SECS, AccountId, AuditCursor, AuditEvent, Cause, Core, Delivery, Domain, EmailProof,
-    Enrolment, FRESH_SECS, Followup, FullName, Group, Groups, INVITE_SECS, Identifier, Invited,
-    Key, LinkToken, MAIL_PER_DAY, MailTemplate, Older, Outcome, PairForm, ROSTER_PAGE, Refusal,
-    Role, Roster, RosterPage, SessionToken, Signal, Standing, Step, Username, Visit,
+    ADMIN_LINK_SECS, AccountId, AccountView, AuditCursor, AuditEvent, Cause, Core, Delivery,
+    Domain, EmailProof, Enrolment, FRESH_SECS, Followup, FullName, Group, Groups, INVITE_SECS,
+    Identifier, Invited, Key, LinkToken, MAIL_PER_DAY, MailTemplate, Older, Outcome, PairForm,
+    ROSTER_PAGE, Refusal, Role, Roster, RosterPage, SessionToken, Signal, Standing, Step,
+    THROTTLE_FIRST_SECS, THROTTLE_FREE, Username, Visit,
 };
 use ident_factor::{OtpCode, RecoveryCode};
 use ident_webauthn_rp::CredentialId;
@@ -12,9 +13,9 @@ use ident_webauthn_rp::CredentialId;
 use crate::world;
 
 use world::office::{
-    ADA, BOSS, BY_BOSS, CHANGES, DEPUTY, END, NOBODY, Office, Op, Person, READS, Rows, acct, acted,
-    acted_on, address, email_key, email_row, gated, invitee, link_row, loose_row, note, raw,
-    roster_row, username_key, username_row, withdrawn_row,
+    ADA, BOSS, BY_BOSS, CHANGES, DEPUTY, END, NOBODY, Office, Op, Person, READS, Rows, acct,
+    address, email_key, email_of, email_row, gated, head_row, invitee, link_row, loose_row, note,
+    raw, roster_row, username_key, username_row, withdrawn_row,
 };
 use world::{Any, CODE, Check, LATER_CODE, NOW, OPENED, PASSWORD, World, at, ok};
 
@@ -39,8 +40,8 @@ fn invited(
     email: &str,
     delivery: Delivery,
 ) -> Any<Asked> {
-    let person = invitee(name, email, Role::Member)?;
-    let step = w.core.invite(boss, person, delivery, at(NOW));
+    let (account, person) = (w.newcomer(), invitee(name, email, Role::Member)?);
+    let step = (w.core).invite(boss, &account, person, delivery, at(NOW));
     Ok(w.drive(step)?.0)
 }
 
@@ -142,20 +143,19 @@ fn an_invite_mail_is_counted() -> Check {
     let start = w.store.clone();
     w.set(DAY, &mail_row(MAIL_PER_DAY - 1))?;
     let person = invitee("grace", "grace", Role::Member)?;
-    let step = w.core.invite(boss, person, Delivery::Mail, at(NOW));
-    drop(w.cut(step, 2)?);
+    let account = w.newcomer();
+    let step = (w.core).invite(boss, &account, person, Delivery::Mail, at(NOW));
+    drop(w.cut(step, 1)?);
     assert_eq!(w.row(&DAY), Some(mail_row(MAIL_PER_DAY)));
     let begun = |key: &Key| matches!(key, Key::Loose(_)) || key == &username_key("grace");
     assert!(!w.rows().keys().any(begun));
 
-    let mut expected = w.rows();
+    let expected = w.rows();
     let full = invited(w, boss, "grace", "grace", Delivery::Mail)?;
     assert_eq!(full.verdict().as_ref().err(), Some(&Refusal::Full));
     assert_eq!(full.signals(), [Signal::MailCapped]);
     assert_eq!(full.followups().len(), 0);
-    let rows = w.rows();
-    acted(&mut expected, &acted_on(&rows, 1)?, 0)?;
-    assert_eq!(rows, expected);
+    assert_eq!(w.rows(), expected);
     let copied = invited(w, boss, "grace", "grace", Delivery::Copy)?;
     ok(copied.into_parts().0)?;
     assert_eq!(w.row(&DAY), Some(mail_row(MAIL_PER_DAY)));
@@ -183,13 +183,13 @@ fn a_username_is_claimed_once_and_never_reused() -> Check {
         proof: 1,
         ..Person::new("grace", 0)
     };
-    acted(&mut expected, &grace, 0)?;
     expected.insert(username_key("grace"), username_row(&grace)?);
     expected.insert(email_key("hopper"), email_row(&grace)?);
     let roster = listed(&[(grace.clone(), "grace")])?;
     expected.insert(Key::Roster(0), roster.clone());
     expected.insert(Key::Identity(grace.clone()), person.row()?);
     let (link, _) = link_key(made.link().ok_or("no link")?)?;
+    expected.insert(Key::AdminLink(grace.clone()), newest_row(&link)?);
     expected.insert(link, link_row(1, 0));
     note(&mut expected, &grace, &[6], BY_BOSS)?;
     assert_eq!(w.rows(), expected);
@@ -200,7 +200,6 @@ fn a_username_is_claimed_once_and_never_reused() -> Check {
         let [Followup::Purge(account)] = taken.followups() else {
             return Err("no purge".into());
         };
-        acted(&mut expected, account, 0)?;
         let loose = Key::Loose(account.clone());
         assert_eq!(w.row(&loose), Some(loose_row(0, name, &[email])?));
         w.forget(loose)?;
@@ -224,8 +223,9 @@ fn two_invites_of_one_name_leave_one_account() -> Check {
     let mut office = Office::new()?;
     let (w, boss) = (&mut office.w, &office.boss);
     let person = invitee("grace", "hopper", Role::Member)?;
-    let step = w.core.invite(boss, person, Delivery::Copy, at(NOW));
-    let step = w.cut(step, 2)?;
+    let account = w.newcomer();
+    let step = (w.core).invite(boss, &account, person, Delivery::Copy, at(NOW));
+    let step = w.cut(step, 1)?;
     let held = w.held(step)?;
     let won = invited(w, boss, "grace", "grace", Delivery::Copy)?;
     let won = ok(won.into_parts().0)?.account().clone();
@@ -249,12 +249,13 @@ fn announced(w: &World) -> Any<AccountId> {
 
 #[test]
 fn an_invite_cut_short_is_cleaned_by_a_delete() -> Check {
-    for (commits, username) in [(2, None), (3, Some(vec![1, 15, 0]))] {
+    for (commits, username) in [(1, None), (2, Some(vec![1, 15, 0]))] {
         for purged in [false, true] {
             let mut office = Office::new()?;
             let (w, boss) = (&mut office.w, &office.boss);
             let person = invitee("grace", "hopper", Role::Member)?;
-            let step = w.core.invite(boss, person, Delivery::Copy, at(NOW));
+            let account = w.newcomer();
+            let step = (w.core).invite(boss, &account, person, Delivery::Copy, at(NOW));
             let step = w.cut(step, commits)?;
             let grace = announced(w)?;
             let held = w.held(step)?;
@@ -288,8 +289,9 @@ fn an_invite_cut_short_is_cleaned_by_a_delete() -> Check {
     let mut office = Office::new()?;
     let (w, boss) = (&mut office.w, &office.boss);
     let person = invitee("grace", "hopper", Role::Member)?;
-    let step = w.core.invite(boss, person, Delivery::Copy, at(NOW));
-    let step = w.cut(step, 3)?;
+    let account = w.newcomer();
+    let step = (w.core).invite(boss, &account, person, Delivery::Copy, at(NOW));
+    let step = w.cut(step, 2)?;
     let loose = Key::Loose(announced(w)?);
     w.set(loose, &mail_row(1))?;
     let rows = w.rows();
@@ -354,7 +356,6 @@ fn a_link_goes_one_way() -> Check {
     assert_eq!(outcome.followups().len(), 0);
     let link = ok(outcome.into_parts().0)?;
     let (key, secret) = link_key(&link)?;
-    acted(&mut expected, &acct(ADA)?, 1)?;
     note(&mut expected, &acct(ADA)?, &[16], BY_BOSS)?;
     expected.insert(Key::AdminLink(acct(ADA)?), newest_row(&key)?);
     expected.insert(key, link_row(3, 5));
@@ -367,9 +368,10 @@ fn a_link_goes_one_way() -> Check {
 }
 
 fn moved(w: &mut World, boss: &SessionToken, to: &str) -> Any<Outcome<Result<(), Refusal>>> {
+    let from = email_of(w, boss, &acct(ADA)?, NOW)?;
     let step = w
         .core
-        .change_email(boss, &acct(ADA)?, address(to)?, false, at(NOW));
+        .change_email(boss, &acct(ADA)?, from, address(to)?, false, at(NOW));
     Ok(w.drive(step)?.0)
 }
 
@@ -386,7 +388,7 @@ fn losing(rows: &mut Rows, account: &AccountId) -> Check {
     Ok(())
 }
 
-fn at_lovelace(before: &Rows, asked: usize) -> Any<Rows> {
+fn at_lovelace(before: &Rows) -> Any<Rows> {
     let (mut rows, ada) = (before.clone(), acct(ADA)?);
     let person = Person {
         email: "lovelace",
@@ -399,9 +401,6 @@ fn at_lovelace(before: &Rows, asked: usize) -> Any<Rows> {
     rows.insert(email_key("lovelace"), email_row(&ada)?);
     note(&mut rows, &ada, &[18], BY_BOSS)?;
     losing(&mut rows, &ada)?;
-    for _ in 0..asked {
-        acted(&mut rows, &ada, 6)?;
-    }
     Ok(rows)
 }
 
@@ -411,32 +410,31 @@ fn an_email_change_revokes_and_notifies_both() -> Check {
         let to = format!("{to}@example.org");
         Ok((MailTemplate::EmailChanged, to, acct(ADA)?, false))
     };
-    for cut in 0..=7 {
+    for cut in 0..=6 {
         let mut office = Office::new()?;
         let (w, boss) = (&mut office.w, &office.boss);
         let before = w.rows();
         drop(cut_move(w, boss, "lovelace", cut)?);
         let rows = w.rows();
         let holds = |name: &str| rows.contains_key(&email_key(name));
-        assert_eq!(holds("lovelace"), cut >= 3, "{cut}");
-        assert_eq!(holds("ada"), cut < 6, "{cut}");
+        assert_eq!(holds("lovelace"), cut >= 2, "{cut}");
+        assert_eq!(holds("ada"), cut < 5, "{cut}");
         let left = match cut {
-            2..=4 => Some(loose_row(3, "ada", &["lovelace"])?),
-            5 | 6 => Some(loose_row(1, "ada", &["ada"])?),
+            1..=3 => Some(loose_row(3, "ada", &["lovelace"])?),
+            4 | 5 => Some(loose_row(1, "ada", &["ada"])?),
             _ => None,
         };
         assert_eq!(rows.get(&Key::Loose(acct(ADA)?)), left.as_ref(), "{cut}");
 
         let outcome = moved(w, boss, "lovelace")?;
         assert_eq!(outcome.verdict(), &Ok(()), "{cut}");
-        let both = if cut < 5 {
+        let both = if cut < 4 {
             vec![told("ada")?, told("lovelace")?]
         } else {
             Vec::new()
         };
         assert_eq!(mails(&outcome), both, "{cut}");
-        let asked = if cut == 0 { 1 } else { 2 };
-        assert_eq!(w.rows(), at_lovelace(&before, asked)?, "{cut}");
+        assert_eq!(w.rows(), at_lovelace(&before)?, "{cut}");
         let step = w.core.visit(&office.ada, at(NOW));
         let (visit, _) = w.drive(step)?;
         assert!(matches!(visit.verdict(), Visit::Anonymous), "{cut}");
@@ -450,9 +448,10 @@ fn cut_move(
     to: &str,
     commits: usize,
 ) -> Any<Step<Result<(), Refusal>>> {
+    let from = email_of(w, boss, &acct(ADA)?, NOW)?;
     let step = w
         .core
-        .change_email(boss, &acct(ADA)?, address(to)?, false, at(NOW));
+        .change_email(boss, &acct(ADA)?, from, address(to)?, false, at(NOW));
     w.cut(step, commits)
 }
 
@@ -476,21 +475,21 @@ fn settled_at(w: &World, email: &'static str, epoch: u64) -> Check {
 
 #[test]
 fn an_email_change_ends_the_one_before_it() -> Check {
-    for cut in 2..=6 {
+    for cut in 1..=5 {
         let mut office = Office::new()?;
         let (w, boss) = (&mut office.w, &office.boss);
         drop(cut_move(w, boss, "lovelace", cut)?);
         let outcome = moved(w, boss, "byron")?;
         assert_eq!(outcome.verdict(), &Ok(()), "{cut}");
         let to: Vec<_> = mails(&outcome).into_iter().map(|mail| mail.1).collect();
-        let from = if cut < 5 { "ada" } else { "lovelace" };
+        let from = if cut < 4 { "ada" } else { "lovelace" };
         let from = format!("{from}@example.org");
         assert_eq!(to, [from.as_str(), "byron@example.org"], "{cut}");
-        settled_at(w, "byron", if cut < 5 { 6 } else { 7 })?;
+        settled_at(w, "byron", if cut < 4 { 6 } else { 7 })?;
     }
     let mut office = Office::new()?;
     let (w, boss) = (&mut office.w, &office.boss);
-    drop(cut_move(w, boss, "lovelace", 3)?);
+    drop(cut_move(w, boss, "lovelace", 2)?);
     let outcome = moved(w, boss, "ada")?;
     assert_eq!(outcome.verdict(), &Ok(()));
     assert_eq!(outcome.followups().len(), 0);
@@ -504,15 +503,15 @@ fn an_email_change_ends_the_one_before_it() -> Check {
 fn an_email_change_outrun_by_another_strands_no_claim() -> Check {
     let busy = Err(Refusal::Busy);
     for (commits, second, verdict, email, epoch) in [
+        (1, "lovelace", busy, "lovelace", 6),
         (2, "lovelace", busy, "lovelace", 6),
-        (3, "lovelace", busy, "lovelace", 6),
-        (1, "byron", Ok(()), "lovelace", 7),
+        (0, "byron", Err(Refusal::Changed), "byron", 6),
+        (1, "byron", busy, "byron", 6),
         (2, "byron", busy, "byron", 6),
         (3, "byron", busy, "byron", 6),
-        (4, "byron", busy, "byron", 6),
-        (5, "byron", Ok(()), "byron", 7),
+        (4, "byron", Ok(()), "byron", 7),
+        (4, "ada", Ok(()), "ada", 7),
         (5, "ada", Ok(()), "ada", 7),
-        (6, "ada", Ok(()), "ada", 7),
     ] {
         let mut office = Office::new()?;
         let (w, boss) = (&mut office.w, &office.boss);
@@ -526,10 +525,10 @@ fn an_email_change_outrun_by_another_strands_no_claim() -> Check {
         settled_at(w, email, epoch)?;
     }
 
-    for (commits, hold, left) in [(4, 3, "byron"), (7, 1, "ada")] {
+    for (commits, hold, left) in [(3, 3, "byron"), (6, 1, "ada")] {
         let mut office = Office::new()?;
         let (w, boss) = (&mut office.w, &office.boss);
-        let step = cut_move(w, boss, "lovelace", 2)?;
+        let step = cut_move(w, boss, "lovelace", 1)?;
         let held = w.held(step)?;
         let other = cut_move(w, boss, "byron", commits)?;
         assert_eq!(w.release(held)?.0.verdict(), &busy);
@@ -543,8 +542,8 @@ fn an_email_change_outrun_by_another_strands_no_claim() -> Check {
     for invites in [false, true] {
         let mut office = Office::new()?;
         let (w, boss) = (&mut office.w, &office.boss);
-        let first = cut_move(w, boss, "lovelace", 3)?;
-        let second = cut_move(w, boss, "lovelace", 5)?;
+        let first = cut_move(w, boss, "lovelace", 2)?;
+        let second = cut_move(w, boss, "lovelace", 4)?;
         let announced = loose_row(3, "ada", &["lovelace"])?;
         assert_eq!(w.row(&Key::Loose(acct(ADA)?)), Some(announced.clone()));
         assert_eq!(w.row(&email_key("lovelace")), None);
@@ -570,8 +569,8 @@ fn an_email_change_outrun_by_another_strands_no_claim() -> Check {
     for (other, verdicts) in [("lovelace", [Ok(()), busy]), ("byron", [busy, Ok(())])] {
         let mut office = Office::new()?;
         let (w, boss) = (&mut office.w, &office.boss);
-        let first = cut_move(w, boss, "lovelace", 2)?;
-        let second = cut_move(w, boss, other, 4)?;
+        let first = cut_move(w, boss, "lovelace", 1)?;
+        let second = cut_move(w, boss, other, 3)?;
         assert_eq!(w.drive(first)?.0.verdict(), &verdicts[0], "{other}");
         assert_eq!(w.drive(second)?.0.verdict(), &verdicts[1], "{other}");
         settled_at(w, other, 6)?;
@@ -579,7 +578,7 @@ fn an_email_change_outrun_by_another_strands_no_claim() -> Check {
 
     let mut office = Office::new()?;
     let (w, boss) = (&mut office.w, &office.boss);
-    let step = cut_move(w, boss, "lovelace", 2)?;
+    let step = cut_move(w, boss, "lovelace", 1)?;
     let held = w.held(step)?;
     w.person(
         ADA,
@@ -598,10 +597,10 @@ fn an_email_change_outrun_by_another_strands_no_claim() -> Check {
 
     let mut office = Office::new()?;
     let (w, boss) = (&mut office.w, &office.boss);
-    drop(cut_move(w, boss, "lovelace", 5)?);
-    let step = cut_move(w, boss, "byron", 3)?;
+    drop(cut_move(w, boss, "lovelace", 4)?);
+    let step = cut_move(w, boss, "byron", 2)?;
     let held = w.held(step)?;
-    drop(cut_move(w, boss, "other", 2)?);
+    drop(cut_move(w, boss, "other", 1)?);
     let rows = w.rows();
     assert_eq!(w.release(held)?.0.verdict(), &busy);
     assert_eq!(w.rows(), rows);
@@ -612,17 +611,16 @@ fn an_email_change_outrun_by_another_strands_no_claim() -> Check {
 fn an_email_change_frees_and_takes_only_its_own() -> Check {
     let mut office = Office::new()?;
     let (w, boss) = (&mut office.w, &office.boss);
-    let mut expected = w.rows();
+    let expected = w.rows();
     let taken = moved(w, boss, "deputy")?;
     assert_eq!(taken.verdict(), &Err(Refusal::Taken));
     assert_eq!(taken.followups().len(), 0);
-    acted(&mut expected, &acct(ADA)?, 6)?;
     assert_eq!(w.rows(), expected);
 
     for read in [false, true] {
         let mut office = Office::new()?;
         let (w, boss) = (&mut office.w, &office.boss);
-        let mut step = cut_move(w, boss, "lovelace", 5)?;
+        let mut step = cut_move(w, boss, "lovelace", 4)?;
         if read {
             step = Step::Commit(*w.held(step)?.0);
         }
@@ -640,12 +638,12 @@ fn an_email_change_frees_and_takes_only_its_own() -> Check {
 #[test]
 fn a_delete_frees_every_address_of_a_change() -> Check {
     for (commits, verdict) in [
+        (0, Err(Refusal::Missing)),
         (1, Err(Refusal::Missing)),
         (2, Err(Refusal::Missing)),
         (3, Err(Refusal::Missing)),
-        (4, Err(Refusal::Missing)),
+        (4, Ok(())),
         (5, Ok(())),
-        (6, Ok(())),
     ] {
         for crashed in [false, true] {
             let mut office = Office::new()?;
@@ -666,15 +664,14 @@ fn a_delete_frees_every_address_of_a_change() -> Check {
 }
 
 #[test]
-fn an_action_on_nobody_is_an_attempt() -> Check {
+fn an_action_on_nobody_changes_nothing() -> Check {
     let mut office = Office::new()?;
     let (w, boss) = (&mut office.w, &office.boss);
-    let mut expected = w.rows();
+    let expected = w.rows();
     let missing = CHANGES.iter().filter(|(name, ..)| *name != "invite");
-    for (name, op, action, _) in missing {
+    for (name, op, _) in missing {
         let verdict = op(w, boss, &acct(NOBODY)?, NOW, None)?;
         assert_eq!(verdict, Some(Refusal::Missing), "{name}");
-        acted(&mut expected, &acct(NOBODY)?, *action)?;
         assert_eq!(w.rows(), expected, "{name}");
     }
     for (name, op) in READS {
@@ -688,15 +685,15 @@ fn an_action_on_nobody_is_an_attempt() -> Check {
 
 #[test]
 fn a_disabled_account_has_no_way_in() -> Check {
-    no_way_in(2, Standing::Disabled, ("enable", 3, 21))
+    no_way_in(2, Standing::Disabled, ("enable", 21))
 }
 
 #[test]
 fn an_account_that_a_restore_holds_has_no_way_in_until_it_is_opened() -> Check {
-    no_way_in(3, Standing::Held, ("open", 11, 29))
+    no_way_in(3, Standing::Held, ("open", 29))
 }
 
-fn no_way_in(kept: u8, seen: Standing, (back, action, event): (&str, u8, u8)) -> Check {
+fn no_way_in(kept: u8, seen: Standing, (back, event): (&str, u8)) -> Check {
     let mut office = Office::new()?;
     let (w, boss) = (&mut office.w, &office.boss);
     let code = RecoveryCode::parse("000000-000000-000000-000000")?;
@@ -719,7 +716,6 @@ fn no_way_in(kept: u8, seen: Standing, (back, action, event): (&str, u8, u8)) ->
     };
     if seen == Standing::Disabled {
         assert_eq!(op("disable")?(w, boss, &acct(ADA)?, NOW, None)?, None);
-        acted(&mut expected, &acct(ADA)?, 2)?;
         note(&mut expected, &acct(ADA)?, &[20], BY_BOSS)?;
         losing(&mut expected, &acct(ADA)?)?;
     } else {
@@ -731,7 +727,6 @@ fn no_way_in(kept: u8, seen: Standing, (back, action, event): (&str, u8, u8)) ->
     let step = w.core.admin_link(boss, &acct(ADA)?, at(NOW));
     let late = w.drive(step)?.0.into_parts().0;
     assert_eq!(late.err(), Some(Refusal::Forbidden));
-    acted(&mut expected, &acct(ADA)?, 1)?;
     assert_eq!(w.rows(), expected);
     let (login, _) = w.login("ada", PASSWORD, CODE, NOW)?;
     assert_eq!(login.verdict().as_ref().err(), Some(&Refusal::Rejected));
@@ -746,7 +741,6 @@ fn no_way_in(kept: u8, seen: Standing, (back, action, event): (&str, u8, u8)) ->
         person.standing = standing;
         if standing == 1 {
             assert_eq!(op(back)?(w, boss, &acct(ADA)?, NOW, None)?, None);
-            acted(&mut expected, &acct(ADA)?, action)?;
             note(&mut expected, &acct(ADA)?, &[event], BY_BOSS)?;
             let head = Key::AuditHead(acct(ADA)?);
             assert_eq!(w.row(&head).as_ref(), expected.get(&head));
@@ -769,41 +763,6 @@ fn no_way_in(kept: u8, seen: Standing, (back, action, event): (&str, u8, u8)) ->
     Ok(())
 }
 
-fn opened(w: &mut World, admin: &SessionToken, page: u32) -> Any<(usize, Option<u32>)> {
-    let step = w.core.open_all(admin, RosterPage::new(page), at(NOW));
-    let opening = ok(w.drive(step)?.0.into_parts().0)?;
-    let mut count = 0;
-    for step in opening.steps() {
-        count += usize::from(ok(w.drive(step)?.0.into_parts().0)?);
-    }
-    Ok((count, opening.next().map(RosterPage::number)))
-}
-
-#[test]
-fn opening_all_leaves_who_was_disabled_disabled() -> Check {
-    let mut office = Office::new()?;
-    let (w, boss) = (&mut office.w, &office.boss);
-    let more = [(acct(31)?, "eve"), (acct(NOBODY)?, "nobody")];
-    w.set(Key::Roster(0), &listed(&more[..1])?)?;
-    w.set(Key::Roster(1), &roster_row(&more[1..])?)?;
-    let held = |name, standing| Person {
-        standing,
-        ..Person::new(name, 0)
-    };
-    w.person(ADA, &held("ada", 3))?;
-    w.person(31, &held("eve", 2))?;
-    let mut expected = w.rows();
-    assert_eq!(opened(w, boss, 0)?, (1, Some(1)));
-    note(&mut expected, &acct(BOSS)?, &[30], BY_BOSS)?;
-    note(&mut expected, &acct(ADA)?, &[29], BY_BOSS)?;
-    expected.insert(Key::Identity(acct(ADA)?), held("ada", 1).row()?);
-    assert_eq!(w.rows(), expected);
-    assert_eq!(opened(w, boss, 1)?, (0, None));
-    assert_eq!(opened(w, boss, 0)?, (0, Some(1)));
-    assert_eq!(identity(w, &acct(31)?), Some(held("eve", 2).row()?));
-    Ok(())
-}
-
 #[test]
 fn an_admin_who_is_held_does_not_count_and_can_be_disabled() -> Check {
     let mut office = Office::new()?;
@@ -821,7 +780,7 @@ fn an_admin_who_is_held_does_not_count_and_can_be_disabled() -> Check {
         epoch: 6,
         ..deputy
     };
-    assert_eq!(opened(w, boss, 0)?, (0, None));
+    assert_eq!(op("open")?(w, boss, &acct(DEPUTY)?, NOW, None)?, None);
     assert_eq!(identity(w, &acct(DEPUTY)?), Some(stopped.row()?));
     Ok(())
 }
@@ -908,7 +867,9 @@ fn an_end_that_is_moved_or_taken_away_brings_back_nothing_it_ended() -> Check {
             let step = w.core.admin_link(boss, &acct(ADA)?, at(NOW));
             let link = ok(w.drive(step)?.0.into_parts().0)?;
             assert_eq!(op("set_end")?(w, boss, &acct(ADA)?, NOW, None)?, None);
-            let step = w.core.set_end(boss, &acct(ADA)?, next.map(at), at(then));
+            let step = w
+                .core
+                .set_end(boss, &acct(ADA)?, Some(at(END)), next.map(at), at(then));
             ok(w.drive(step)?.0.into_parts().0)?;
             let person = Person {
                 end: next,
@@ -952,14 +913,12 @@ fn an_end_outlasts_a_disabling_and_is_no_admins() -> Check {
     assert_eq!(op("enable")?(w, boss, &acct(ADA)?, END, None)?, None);
     assert_eq!(standing(w)?, Standing::Ended);
 
-    let mut expected = w.rows();
+    let expected = w.rows();
     for admin in [BOSS, DEPUTY] {
         let verdict = op("set_end")?(w, boss, &acct(admin)?, NOW, None)?;
         assert_eq!(verdict, Some(Refusal::Forbidden));
-        acted(&mut expected, &acct(admin)?, 8)?;
-        let step = w.core.set_end(boss, &acct(admin)?, None, at(NOW));
+        let step = w.core.set_end(boss, &acct(admin)?, None, None, at(NOW));
         assert_eq!(w.drive(step)?.0.verdict(), &Ok(()));
-        acted(&mut expected, &acct(admin)?, 8)?;
         assert_eq!(w.rows(), expected);
     }
     assert!(
@@ -1034,12 +993,7 @@ fn never_the_last_admin() -> Check {
     let last = Some(Refusal::LastAdmin);
     for name in ["disable", "delete"] {
         let run = op(name)?;
-        for (commits, first, second) in [
-            (0, Some(Refusal::Anonymous), None),
-            (1, last, None),
-            (2, None, last),
-            (3, None, last),
-        ] {
+        for (commits, first, second) in [(0, last, None), (1, None, last), (2, None, last)] {
             let mut office = Office::new()?;
             let (w, boss, deputy) = (&mut office.w, &office.boss, &office.deputy);
             let step = if name == "disable" {
@@ -1059,10 +1013,8 @@ fn never_the_last_admin() -> Check {
         let mut office = Office::new()?;
         let (w, boss) = (&mut office.w, &office.boss);
         assert_eq!(run(w, boss, &acct(DEPUTY)?, NOW, None)?, None);
-        let mut expected = w.rows();
+        let expected = w.rows();
         assert_eq!(run(w, boss, &acct(BOSS)?, NOW, None)?, last);
-        let code = if name == "disable" { 2 } else { 4 };
-        acted(&mut expected, &acct(BOSS)?, code)?;
         assert_eq!(w.rows(), expected);
         assert_eq!(run(w, boss, &acct(ADA)?, NOW, None)?, None);
 
@@ -1074,21 +1026,268 @@ fn never_the_last_admin() -> Check {
     Ok(())
 }
 
+fn role_step(
+    w: &World,
+    by: &SessionToken,
+    who: &AccountId,
+    role: Role,
+) -> Step<Result<(), Refusal>> {
+    let from = match role {
+        Role::Admin => Role::Member,
+        _ => Role::Admin,
+    };
+    w.core.set_role(by, who, from, role, at(NOW))
+}
+
+fn set_role(w: &mut World, by: &SessionToken, who: u8, role: Role) -> Any<Result<(), Refusal>> {
+    let step = role_step(w, by, &acct(who)?, role);
+    Ok(w.drive(step)?.0.into_parts().0)
+}
+
+fn lives(w: &mut World, token: &SessionToken) -> Any<Option<Role>> {
+    let step = w.core.visit(token, at(NOW));
+    Ok(match w.drive(step)?.0.verdict() {
+        Visit::Session(live) => Some(live.role()),
+        _ => None,
+    })
+}
+
+#[test]
+fn two_admins_who_take_each_others_role_at_once_leave_one() -> Check {
+    for (commits, first, second) in [
+        (0, Err(Refusal::LastAdmin), Ok(())),
+        (1, Ok(()), Err(Refusal::LastAdmin)),
+        (2, Ok(()), Err(Refusal::Forbidden)),
+    ] {
+        let mut office = Office::new()?;
+        let (w, boss, deputy) = (&mut office.w, &office.boss, &office.deputy);
+        let step = role_step(w, boss, &acct(DEPUTY)?, Role::Member);
+        let step = w.cut(step, commits)?;
+        let held = w.held(step)?;
+        let other = set_role(w, deputy, BOSS, Role::Member)?;
+        assert_eq!(w.release(held)?.0.into_parts().0, first, "{commits}");
+        assert_eq!(other, second, "{commits}");
+        assert_eq!(admins(w)?, 1, "{commits}");
+    }
+    Ok(())
+}
+
+#[test]
+fn the_last_admin_keeps_the_role_and_one_of_two_can_give_it_up() -> Check {
+    let mut office = Office::new()?;
+    let (w, boss) = (&mut office.w, &office.boss);
+    assert_eq!(set_role(w, boss, BOSS, Role::Member)?, Ok(()));
+    assert_eq!(admins(w)?, 1);
+    assert_eq!(lives(w, boss)?, Some(Role::Member));
+    let again = set_role(w, boss, BOSS, Role::Admin)?;
+    assert_eq!(again, Err(Refusal::Forbidden));
+
+    let deputy = &office.deputy;
+    let expected = w.rows();
+    let last = set_role(w, deputy, DEPUTY, Role::Member)?;
+    assert_eq!(last, Err(Refusal::LastAdmin));
+    assert_eq!(w.rows(), expected);
+    Ok(())
+}
+
+#[test]
+fn a_role_taken_twice_at_once_and_given_back_between_leaves_an_admin() -> Check {
+    let mut office = Office::new()?;
+    let (w, boss) = (&mut office.w, &office.boss);
+    let step = role_step(w, boss, &acct(DEPUTY)?, Role::Member);
+    let step = w.cut(step, 1)?;
+    let held = w.held(step)?;
+    assert_eq!(set_role(w, boss, DEPUTY, Role::Member)?, Ok(()));
+    assert_eq!(set_role(w, boss, DEPUTY, Role::Admin)?, Ok(()));
+    assert_eq!(set_role(w, boss, BOSS, Role::Member)?, Ok(()));
+    assert_eq!(w.release(held)?.0.verdict(), &Err(Refusal::Busy));
+    let deputy = Person {
+        epoch: 6,
+        ..Person::new("deputy", 1)
+    };
+    assert_eq!(identity(w, &acct(DEPUTY)?), Some(deputy.row()?));
+    Ok(())
+}
+
+#[test]
+fn who_loses_the_role_stays_signed_in_and_ends_only_the_act_under_way() -> Check {
+    let mut office = Office::new()?;
+    let (w, boss, deputy) = (&mut office.w, &office.boss, &office.deputy);
+    let mut expected = w.rows();
+    let name = |name: &str| FullName::parse(name);
+    let step = w
+        .core
+        .change_name(deputy, &acct(ADA)?, name("ada")?, name("Ada L")?, at(NOW));
+    let held = w.held(step)?;
+    assert_eq!(set_role(w, boss, DEPUTY, Role::Member)?, Ok(()));
+    let member = Person::new("deputy", 0);
+    expected.insert(Key::Identity(acct(DEPUTY)?), member.row()?);
+    expected.insert(Key::Withdrawn, withdrawn_row(&[])?);
+    expected.insert(Key::AuditHead(acct(DEPUTY)?), head_row(0));
+    assert_eq!(w.rows(), expected);
+    assert_eq!(lives(w, deputy)?, Some(Role::Member));
+
+    assert_eq!(w.release(held)?.0.verdict(), &Ok(()));
+    for (name, op) in gated() {
+        let verdict = op(w, deputy, &acct(ADA)?, NOW, None)?;
+        assert_eq!(verdict, Some(Refusal::Forbidden), "{name}");
+    }
+    let step = w.core.sessions(deputy, at(NOW));
+    assert_eq!(ok(w.drive(step)?.0.into_parts().0)?.len(), 1);
+    Ok(())
+}
+
+#[test]
+fn who_becomes_an_admin_signs_in_anew_and_no_link_of_before_opens() -> Check {
+    let mut office = Office::new()?;
+    let (w, boss) = (&mut office.w, &office.boss);
+    let shown = linked(w, boss, &acct(ADA)?)?;
+    let step = w.core.recover_by_email(&address("ada")?, at(NOW));
+    let (outcome, _) = w.drive(step)?;
+    let [Followup::Mail(mail)] = outcome.followups() else {
+        return Err("no mail".into());
+    };
+    let mailed = mail.link().ok_or("no link")?;
+    let enrolment = w.enrolment(1, 3, None)?;
+    ok(w.start(&enrolment, PASSWORD, NOW)?.0.into_parts().0)?;
+    assert_eq!(op("set_end")?(w, boss, &acct(ADA)?, NOW, None)?, None);
+    let mut expected = w.rows();
+
+    assert_eq!(set_role(w, boss, ADA, Role::Admin)?, Ok(()));
+    let admin = Person {
+        epoch: 6,
+        ..Person::new("ada", 1)
+    };
+    expected.insert(Key::Identity(acct(ADA)?), admin.row()?);
+    note(&mut expected, &acct(ADA)?, &[5], BY_BOSS)?;
+    expected.insert(Key::Untold(acct(ADA)?), vec![1, 26, 1, 0, 0]);
+    let mut rows = w.rows();
+    for rows in [&mut rows, &mut expected] {
+        rows.remove(&Key::Due(0));
+    }
+    assert_eq!(rows, expected);
+
+    assert_eq!(lives(w, &office.ada)?, None);
+    for link in [&shown, mailed] {
+        assert_eq!(redeemed(w, link)?.err(), Some(Refusal::Gone));
+    }
+    let done = w.finish(&enrolment, CODE, NOW)?.into_parts().0;
+    assert_eq!(done.err(), Some(Refusal::Gone));
+    let (login, _) = w.login("ada", PASSWORD, CODE, END)?;
+    let login = ok(login.into_parts().0)?;
+    assert_eq!(lives(w, login.token())?, Some(Role::Admin));
+    Ok(())
+}
+
+#[test]
+fn an_invitation_outlives_a_change_of_role_and_gives_the_role_of_the_day() -> Check {
+    for (invited_as, role, byte) in [
+        (Role::Member, Role::Admin, 1),
+        (Role::Admin, Role::Member, 0),
+    ] {
+        let mut office = Office::new()?;
+        let (w, boss) = (&mut office.w, &office.boss);
+        let account = w.newcomer();
+        let person = invitee("grace", "grace", invited_as)?;
+        let person = match invited_as {
+            Role::Member => person.until(at(END)).ok_or("an admin")?,
+            _ => person,
+        };
+        let step = (w.core).invite(boss, &account, person, Delivery::Copy, at(NOW));
+        let made = ok(w.drive(step)?.0.into_parts().0)?;
+        let grace = made.account().clone();
+        let step = role_step(w, boss, &grace, role);
+        assert_eq!(w.drive(step)?.0.verdict(), &Ok(()));
+        let link = made.link().ok_or("no link")?;
+        assert_eq!(enrolled(w, link)?, Cause::Invite);
+        let joined = Person {
+            epoch: 1,
+            proof: 1,
+            ..Person::new("grace", byte)
+        };
+        assert_eq!(identity(w, &grace), Some(joined.row()?));
+    }
+    Ok(())
+}
+
+#[test]
+fn an_invitation_whose_last_day_has_passed_makes_no_admin() -> Check {
+    let mut office = Office::new()?;
+    let (w, boss) = (&mut office.w, &office.boss);
+    let account = w.newcomer();
+    let person = invitee("grace", "grace", Role::Member)?;
+    let person = person.until(at(NOW + 1)).ok_or("an admin")?;
+    let step = (w.core).invite(boss, &account, person, Delivery::Copy, at(NOW));
+    let made = ok(w.drive(step)?.0.into_parts().0)?;
+    let (grace, link) = (made.account(), made.link().ok_or("no link")?);
+    let step = (w.core).set_role(boss, grace, Role::Member, Role::Admin, at(NOW + 1));
+    assert_eq!(w.drive(step)?.0.verdict(), &Ok(()));
+    assert_eq!(redeemed(w, link)?.err(), Some(Refusal::Gone));
+    Ok(())
+}
+
+#[test]
+fn an_admin_whom_a_restore_holds_loses_the_role_and_stays_held() -> Check {
+    let mut office = Office::new()?;
+    let (w, boss) = (&mut office.w, &office.boss);
+    let held = |role| Person {
+        standing: 3,
+        ..Person::new("deputy", role)
+    };
+    w.person(DEPUTY, &held(1))?;
+    assert_eq!(set_role(w, boss, DEPUTY, Role::Member)?, Ok(()));
+    assert_eq!(identity(w, &acct(DEPUTY)?), Some(held(0).row()?));
+    let last = set_role(w, boss, BOSS, Role::Member)?;
+    assert_eq!(last, Err(Refusal::LastAdmin));
+    Ok(())
+}
+
+#[test]
+fn a_role_that_somebody_else_changed_is_not_changed_back() -> Check {
+    let mut office = Office::new()?;
+    let (w, boss) = (&mut office.w, &office.boss);
+    assert_eq!(set_role(w, boss, ADA, Role::Admin)?, Ok(()));
+    let expected = w.rows();
+    for (from, verdict) in [(Role::Member, Ok(())), (Role::Admin, Ok(()))] {
+        let step = (w.core).set_role(boss, &acct(ADA)?, from, Role::Admin, at(NOW));
+        assert_eq!(w.drive(step)?.0.into_parts().0, verdict);
+    }
+    let step = (w.core).set_role(boss, &acct(ADA)?, Role::Member, Role::Member, at(NOW));
+    assert_eq!(w.drive(step)?.0.verdict(), &Err(Refusal::Changed));
+    assert_eq!(w.rows(), expected);
+    Ok(())
+}
+
+#[test]
+fn a_role_is_changed_by_a_passkey_and_by_no_password() -> Check {
+    let mut office = Office::new()?;
+    let (w, ada) = (&mut office.w, &office.ada);
+    w.person(ADA, &Person::new("ada", 1))?;
+    let form = PairForm::new("ada", PASSWORD, CODE)?;
+    let step = w.core.step_up_pair(ada, &form, at(NOW));
+    let login = ok(w.drive(step)?.0.into_parts().0)?;
+    let expected = w.rows();
+    for role in [Role::Member, Role::Admin] {
+        let refused = set_role(w, login.token(), DEPUTY, role)?;
+        assert_eq!(refused, Err(Refusal::NoPasskey));
+    }
+    assert_eq!(w.rows(), expected);
+    assert_eq!(set_role(w, &office.boss, DEPUTY, Role::Member)?, Ok(()));
+    Ok(())
+}
+
 #[test]
 fn a_withdrawal_is_for_one_epoch_and_an_admin_who_is_active() -> Check {
     let deputy = acct(DEPUTY)?;
     let (mut office, ..) = with_passkeys(&deputy)?;
     let (w, boss) = (&mut office.w, &office.boss);
     let mut expected = w.rows();
-    op("disable")?(w, boss, &deputy, NOW, Some(2))?;
-    acted(&mut expected, &deputy, 2)?;
+    op("disable")?(w, boss, &deputy, NOW, Some(1))?;
     expected.insert(Key::Withdrawn, withdrawn_row(&[(deputy.clone(), 5)])?);
     assert_eq!(w.rows(), expected);
     let self_disable = op("disable")?(w, boss, &acct(BOSS)?, NOW, None)?;
     assert_eq!(self_disable, Some(Refusal::LastAdmin));
-    acted(&mut expected, &acct(BOSS)?, 2)?;
     assert_eq!(op("disable")?(w, boss, &deputy, NOW, None)?, None);
-    acted(&mut expected, &deputy, 2)?;
     note(&mut expected, &deputy, &[20], BY_BOSS)?;
     let person = Person {
         standing: 2,
@@ -1101,14 +1300,14 @@ fn a_withdrawal_is_for_one_epoch_and_an_admin_who_is_active() -> Check {
     assert_eq!(w.rows(), expected);
 
     assert_eq!(op("enable")?(w, boss, &deputy, NOW, None)?, None);
-    op("disable")?(w, boss, &deputy, NOW, Some(2))?;
+    op("disable")?(w, boss, &deputy, NOW, Some(1))?;
     let withdrawn = |w: &World| w.row(&Key::Withdrawn);
     assert_eq!(withdrawn(w), Some(withdrawn_row(&[(deputy.clone(), 6)])?));
     assert_eq!(op("disable")?(w, boss, &deputy, NOW, None)?, None);
     assert_eq!(withdrawn(w), Some(withdrawn_row(&[])?));
     assert_eq!(op("enable")?(w, boss, &deputy, NOW, None)?, None);
     let step = w.core.disable(boss, &deputy, at(NOW));
-    let step = w.cut(step, 2)?;
+    let step = w.cut(step, 1)?;
     let held = w.held(step)?;
     let ended = op("user_sessions_end")?(w, boss, &deputy, NOW, None)?;
     assert_eq!(ended, None);
@@ -1132,7 +1331,7 @@ fn a_withdrawal_searches_every_page_and_holds_so_many() -> Check {
         w.set(Key::Withdrawn, &withdrawn_row(&entries)?)?;
         let run = op("disable")?;
         if verdict.is_none() {
-            run(w, boss, &acct(DEPUTY)?, NOW, Some(2))?;
+            run(w, boss, &acct(DEPUTY)?, NOW, Some(1))?;
             entries.push((acct(DEPUTY)?, 5));
             assert_eq!(w.row(&Key::Withdrawn), Some(withdrawn_row(&entries)?));
             entries.pop();
@@ -1156,7 +1355,6 @@ fn a_withdrawal_searches_every_page_and_holds_so_many() -> Check {
     let mut office = Office::new()?;
     let (w, boss) = (&mut office.w, &office.boss);
     let step = w.core.disable(boss, &acct(DEPUTY)?, at(NOW));
-    let step = w.cut(step, 1)?;
     let held = w.held(step)?;
     let entries = crowd(100, 2)?;
     w.set(Key::Withdrawn, &withdrawn_row(&entries)?)?;
@@ -1175,12 +1373,11 @@ fn a_late_disable_leaves_a_newer_withdrawal() -> Check {
     let mut office = Office::new()?;
     let (w, boss) = (&mut office.w, &office.boss);
     let step = w.core.disable(boss, &deputy, at(NOW));
-    let step = w.cut(step, 1)?;
     let held = w.held(step)?;
     let step = w.core.user_sessions_end(boss, &deputy, at(NOW));
     assert_eq!(w.drive(step)?.0.verdict(), &Ok(()));
     let step = w.core.disable(boss, &deputy, at(NOW));
-    drop(w.cut(step, 2)?);
+    drop(w.cut(step, 1)?);
     let newer = Some(withdrawn_row(&[(deputy, 6)])?);
     assert_eq!(w.row(&Key::Withdrawn), newer);
     assert_eq!(w.release(held)?.0.verdict(), &Err(Refusal::Busy));
@@ -1197,18 +1394,17 @@ fn a_disable_drops_its_own_withdrawal() -> Check {
     let (mut office, ..) = with_passkeys(&deputy)?;
     let (w, boss) = (&mut office.w, &office.boss);
     let step = w.core.disable(boss, &deputy, at(NOW));
-    let step = w.cut(step, 4)?;
+    let step = w.cut(step, 3)?;
     let held = w.held(step)?;
     assert_eq!(withdrawn(w), Some(one(5)?));
     assert_eq!(op("enable")?(w, boss, &deputy, NOW, None)?, None);
-    op("disable")?(w, boss, &deputy, NOW, Some(2))?;
+    op("disable")?(w, boss, &deputy, NOW, Some(1))?;
     assert_eq!(w.release(held)?.0.verdict(), &Ok(()));
     assert_eq!(withdrawn(w), Some(one(6)?));
 
     let mut office = Office::new()?;
     let (w, boss) = (&mut office.w, &office.boss);
     let step = w.core.disable(boss, &deputy, at(NOW));
-    let step = w.cut(step, 1)?;
     let held = w.held(step)?;
     assert_eq!(op("disable")?(w, boss, &deputy, NOW, None)?, None);
     assert_eq!(w.release(held)?.0.verdict(), &Ok(()));
@@ -1217,7 +1413,7 @@ fn a_disable_drops_its_own_withdrawal() -> Check {
     let mut office = Office::new()?;
     let (w, boss) = (&mut office.w, &office.boss);
     let step = w.core.disable(boss, &deputy, at(NOW));
-    let step = w.cut(step, 4)?;
+    let step = w.cut(step, 3)?;
     let unread = [1, 11, 0, 0, 0, 0, 0, 0, 0, 0];
     w.set(Key::Withdrawn, &unread)?;
     assert_eq!(w.drive(step)?.0.verdict(), &Ok(()));
@@ -1226,7 +1422,7 @@ fn a_disable_drops_its_own_withdrawal() -> Check {
     let mut office = Office::new()?;
     let (w, boss) = (&mut office.w, &office.boss);
     let step = w.core.disable(boss, &deputy, at(NOW));
-    let mut step = w.cut(step, 4)?;
+    let mut step = w.cut(step, 3)?;
     for _ in 0..=ident_base::REDECIDE {
         let held = w.held(step)?;
         w.set(Key::Withdrawn, &one(5)?)?;
@@ -1329,7 +1525,7 @@ fn with_passkeys(target: &AccountId) -> Any<(Office, Key, Key)> {
 
 #[test]
 fn a_delete_is_resumable() -> Check {
-    for (id, name, steps) in [(ADA, "ada", 5), (DEPUTY, "deputy", 6)] {
+    for (id, name, steps) in [(ADA, "ada", 4), (DEPUTY, "deputy", 5)] {
         let target = acct(id)?;
         let role = u8::from(id == DEPUTY);
         for cut in 0..=steps {
@@ -1351,9 +1547,6 @@ fn a_delete_is_resumable() -> Check {
             assert_eq!(outcome.verdict(), &Ok(()), "{name} {cut}");
             assert_eq!(purges(&outcome), from_ref(&target), "{name} {cut}");
             assert_eq!(outcome.followups().len(), 1);
-            for _ in 0..if cut == 0 { 1 } else { 2 } {
-                acted(&mut expected, &target, 4)?;
-            }
             note(&mut expected, &target, &[22], BY_BOSS)?;
             let loose = loose_row(2, name, &[name])?;
             expected.insert(Key::Loose(target.clone()), loose);
@@ -1446,7 +1639,8 @@ fn a_page_shows_each_account_as_an_admin_is_shown_it_alone() -> Check {
     let first = ok(page(w, boss, RosterPage::first())?)?;
     let before = w.rows();
     let mut shown = Vec::new();
-    for view in first.views() {
+    let views: Vec<_> = w.core.views(&first).collect();
+    for view in views {
         shown.push(w.drive(view)?.0.into_parts().0);
     }
     let mut alone = Vec::new();
@@ -1612,7 +1806,6 @@ fn of_two_names_at_once_the_later_stands_and_both_are_recorded() -> Check {
     let held = w.held(step)?;
     assert_eq!(op("change_name")?(w, boss, &acct(ADA)?, NOW, None)?, None);
     assert_eq!(w.release(held)?.0.verdict(), &Ok(()));
-    acted(&mut expected, &acct(ADA)?, 9)?;
     note(&mut expected, &acct(ADA)?, &[27], BY_BOSS)?;
     note(
         &mut expected,
@@ -1672,7 +1865,11 @@ fn an_admin_sees_an_account_and_its_live_sessions() -> Check {
     let step = w.core.user(boss, &acct(ADA)?, at(NOW));
     let view = ok(w.drive(step)?.0.into_parts().0)?;
     let step = w.core.overview(&office.ada, at(NOW));
-    assert_eq!(view, ok(w.drive(step)?.0.into_parts().0)?);
+    let own = ok(w.drive(step)?.0.into_parts().0)?;
+    assert_eq!((view.id(), view.username()), (own.id(), own.username()));
+    assert_eq!((view.email(), view.name()), (own.email(), own.name()));
+    assert_eq!((view.role(), view.standing()), (own.role(), own.standing()));
+    assert_eq!((view.groups(), view.pair()), (own.groups(), own.pair()));
     assert_eq!(view.id(), &acct(ADA)?);
     assert_eq!(view.email_proof(), EmailProof::Verified);
     for key in [
@@ -1707,7 +1904,6 @@ fn an_admin_sees_an_account_and_its_live_sessions() -> Check {
         op("user_sessions_end")?(w, boss, &acct(ADA)?, NOW, None)?,
         None
     );
-    acted(&mut expected, &acct(ADA)?, 7)?;
     note(&mut expected, &acct(ADA)?, &[5], BY_BOSS)?;
     let person = Person { epoch: 6, ..person };
     expected.insert(Key::Identity(acct(ADA)?), person.row()?);
@@ -1724,8 +1920,10 @@ fn an_admin_who_never_enrolled_is_not_one_who_remains() -> Check {
     let mut office = Office::new()?;
     let (w, boss) = (&mut office.w, &office.boss);
     assert_eq!(op("disable")?(w, boss, &acct(DEPUTY)?, NOW, None)?, None);
+    let account = w.newcomer();
     let step = w.core.invite(
         boss,
+        &account,
         invitee("idle", "idle", Role::Admin)?,
         Delivery::Copy,
         at(NOW),
@@ -1744,7 +1942,6 @@ fn a_disabled_account_is_given_no_link() -> Check {
     let mut office = Office::new()?;
     let (w, boss) = (&mut office.w, &office.boss);
     let step = w.core.admin_link(boss, &acct(ADA)?, at(NOW));
-    let step = w.cut(step, 1)?;
     let held = w.held(step)?;
     op("disable")?(w, boss, &acct(ADA)?, NOW, None)?;
     let link = w.release(held)?.0.into_parts().0;
@@ -1825,7 +2022,6 @@ fn of_two_admins_at_once_one_link_is_open() -> Check {
     let mut office = Office::new()?;
     let w = &mut office.w;
     let step = w.core.admin_link(&office.boss, &acct(ADA)?, at(NOW));
-    let step = w.cut(step, 1)?;
     let held = w.held(step)?;
     let other = linked(w, &office.deputy, &acct(ADA)?)?;
     let last = ok(w.release(held)?.0.into_parts().0)?;
@@ -1848,7 +2044,6 @@ fn of_a_completion_and_a_new_link_at_once_the_first_stands() -> Check {
                 .enrol_pair_finish(half.token(), code, Older::Removed, &w.browser, at(NOW));
         let finish = w.held(finish)?;
         let step = w.core.admin_link(boss, &acct(ADA)?, at(NOW));
-        let step = w.cut(step, 1)?;
         let link = w.held(step)?;
         let next = if finishes {
             ok(w.release(finish)?.0.into_parts().0)?;
@@ -1936,6 +2131,48 @@ fn an_admin_vouches_for_the_own_address() -> Check {
 }
 
 #[test]
+fn a_name_an_address_or_an_end_that_somebody_else_changed_is_not_replaced() -> Check {
+    type Set = fn(&World, &SessionToken, &str, &str) -> Any<Step<Result<(), Refusal>>>;
+    let name: Set = |w, boss, from, to| {
+        let (from, to) = (FullName::parse(from)?, FullName::parse(to)?);
+        Ok(w.core.change_name(boss, &acct(ADA)?, from, to, at(NOW)))
+    };
+    let email: Set = |w, boss, from, to| {
+        let (from, to) = (address(from)?, address(to)?);
+        Ok(w.core
+            .change_email(boss, &acct(ADA)?, from, to, true, at(NOW)))
+    };
+    let end: Set = |w, boss, from, to| {
+        let day = |text: &str| text.parse().ok().map(|days: u64| at(END + days));
+        Ok(w.core
+            .set_end(boss, &acct(ADA)?, day(from), day(to), at(NOW)))
+    };
+    for (what, set, [first, theirs, mine]) in [
+        ("name", name, ["ada", "Countess", "Ada L"]),
+        ("email", email, ["ada", "byron", "lovelace"]),
+        ("end", end, ["none", "1", "2"]),
+        ("no end", end, ["none", "1", "none"]),
+    ] {
+        let mut office = Office::new()?;
+        let (w, boss) = (&mut office.w, &office.boss);
+        let mut told = |from: &str, to: &str| -> Any<(Result<(), Refusal>, Rows)> {
+            let step = set(w, boss, from, to)?;
+            Ok((w.drive(step)?.0.into_parts().0, w.rows()))
+        };
+        let (done, rows) = told(first, theirs)?;
+        assert_eq!(done, Ok(()), "{what}");
+        let stale = if mine == first { "2" } else { first };
+        assert!(
+            told(stale, mine)? == (Err(Refusal::Changed), rows.clone()),
+            "{what}"
+        );
+        assert!(told(stale, theirs)? == (Ok(()), rows), "{what}");
+        assert_eq!(told(theirs, mine)?.0, Ok(()), "{what}");
+    }
+    Ok(())
+}
+
+#[test]
 fn an_address_is_vouched_for_as_it_is_changed_or_when_it_is_the_same() -> Check {
     for (from, to, events, epoch) in [
         ("ada", "lovelace", &[18, 28][..], 6),
@@ -1947,11 +2184,11 @@ fn an_address_is_vouched_for_as_it_is_changed_or_when_it_is_the_same() -> Check 
         w.person(ADA, &proved(from, 1, 5))?;
         let mut expected = w.rows();
         for _ in 0..2 {
+            let (had, new) = (address(from)?, address(to)?);
             let step = w
                 .core
-                .change_email(boss, &acct(ADA)?, address(to)?, true, at(NOW));
+                .change_email(boss, &acct(ADA)?, had, new, true, at(NOW));
             assert_eq!(w.drive(step)?.0.verdict(), &Ok(()), "{to}");
-            acted(&mut expected, &acct(ADA)?, 6)?;
         }
         for event in events {
             note(&mut expected, &acct(ADA)?, &[*event], BY_BOSS)?;
@@ -1976,7 +2213,8 @@ fn an_invited_address_is_vouched_for_and_a_mailed_link_proves_it_all_the_same() 
         let mut office = Office::new()?;
         let (w, boss) = (&mut office.w, &office.boss);
         let person = invitee("grace.h", "grace", Role::Member)?.vouched();
-        let step = w.core.invite(boss, person, delivery, at(NOW));
+        let account = w.newcomer();
+        let step = (w.core).invite(boss, &account, person, delivery, at(NOW));
         let outcome = w.drive(step)?.0;
         let sent = outcome.followups().iter().find_map(|left| match left {
             Followup::Mail(mail) => mail.link().map(|link| link.display().to_string()),
@@ -1999,5 +2237,153 @@ fn an_invited_address_is_vouched_for_and_a_mailed_link_proves_it_all_the_same() 
         enrolled(w, &link)?;
         assert_eq!(proof(w)?, after);
     }
+    Ok(())
+}
+
+fn one(w: &mut World, admin: &SessionToken, who: &AccountId, now: u64) -> Any<AccountView> {
+    let step = w.core.user(admin, who, at(now));
+    ok(w.drive(step)?.0.into_parts().0)
+}
+
+#[test]
+fn an_account_is_seen_as_late_as_its_standing_sessions() -> Check {
+    let mut office = Office::new()?;
+    let (w, boss) = (&mut office.w, &office.boss);
+    let ada = acct(ADA)?;
+    let seen = |w: &mut World, now| {
+        Ok::<_, Box<dyn std::error::Error>>(one(w, boss, &acct(ADA)?, now)?.seen())
+    };
+    assert_eq!(seen(w, NOW)?, Some(at(OPENED)));
+    ok(w.login("ada", PASSWORD, CODE, NOW)?.0.into_parts().0)?;
+    assert_eq!(seen(w, NOW)?, Some(at(NOW)), "the latest of two");
+    assert_eq!(op("disable")?(w, boss, &ada, NOW, None)?, None);
+    assert_eq!(op("enable")?(w, boss, &ada, NOW, None)?, None);
+    assert_eq!(seen(w, NOW)?, None, "an ended session is still listed");
+    Ok(())
+}
+
+#[test]
+fn an_invitation_has_an_end_only_while_it_opens() -> Check {
+    let mut office = Office::new()?;
+    let (w, boss) = (&mut office.w, &office.boss);
+    let made = ok(invited(w, boss, "grace", "grace", Delivery::Copy)?
+        .into_parts()
+        .0)?;
+    let grace = made.account();
+    let until = |w: &mut World, now| {
+        Ok::<_, Box<dyn std::error::Error>>(one(w, boss, grace, now)?.invited_until())
+    };
+    let end = NOW + INVITE_SECS;
+    assert_eq!(until(w, NOW)?, Some(at(end)));
+    assert_eq!(op("user_sessions_end")?(w, boss, grace, NOW, None)?, None);
+    assert_eq!(until(w, NOW)?, None, "the link of an older epoch");
+    let link = linked(w, boss, grace)?;
+    assert_eq!(until(w, NOW)?, Some(at(end)), "a new link");
+    // an admin's login is no longer fresh by then, so the steps that ask for no session
+    let ran_out = |w: &mut World, now| {
+        let step = Core::roster(RosterPage::first(), at(now));
+        let roster = ok(w.drive(step)?.0.into_parts().0)?;
+        let mut views: Vec<_> = w.core.views(&roster).collect();
+        let last = views.pop().ok_or("no view")?;
+        Ok::<_, Box<dyn std::error::Error>>(ok(w.drive(last)?.0.into_parts().0)?.invited_until())
+    };
+    assert_eq!(ran_out(w, end - 1)?, Some(at(end)));
+    assert_eq!(ran_out(w, end)?, None);
+    enrolled(w, &link)?;
+    assert_eq!(until(w, NOW)?, None, "joined");
+    Ok(())
+}
+
+#[test]
+fn a_password_held_by_wrong_tries_says_until_when() -> Check {
+    let mut office = Office::new()?;
+    let (w, boss) = (&mut office.w, &office.boss);
+    let ada = acct(ADA)?;
+    for tried in 0..=THROTTLE_FREE {
+        assert_eq!(one(w, boss, &ada, NOW)?.locked_until(), None, "{tried}");
+        drop(w.login("ada", "a wrong password", CODE, NOW)?);
+    }
+    let until = NOW + THROTTLE_FIRST_SECS;
+    assert_eq!(one(w, boss, &ada, NOW)?.locked_until(), Some(at(until)));
+    assert_eq!(one(w, boss, &ada, until)?.locked_until(), None);
+    Ok(())
+}
+
+#[test]
+fn a_mailed_link_is_a_new_invitation() -> Check {
+    let mut office = Office::new()?;
+    let (w, boss) = (&mut office.w, &office.boss);
+    let made = ok(invited(w, boss, "grace", "grace", Delivery::Copy)?
+        .into_parts()
+        .0)?;
+    let grace = made.account();
+    let first = made.link().ok_or("no link")?;
+    let step = w.core.mail_link(boss, grace, at(NOW));
+    let (outcome, _) = w.drive(step)?;
+    assert_eq!(outcome.verdict(), &Ok(()));
+    let to = "grace@example.org".to_owned();
+    assert_eq!(
+        mails(&outcome),
+        [(MailTemplate::Invite, to, grace.clone(), true)]
+    );
+    assert_eq!(w.row(&DAY), Some(mail_row(1)));
+    let [Followup::Mail(mail)] = outcome.followups() else {
+        return Err("no mail".into());
+    };
+    assert_eq!(redeemed(w, first)?.err(), Some(Refusal::Gone));
+    assert_eq!(enrolled(w, mail.link().ok_or("no link")?)?, Cause::Invite);
+    let proof = one(w, boss, grace, NOW)?.email_proof();
+    assert_eq!(proof, EmailProof::Verified, "the link came by mail");
+    Ok(())
+}
+
+#[test]
+fn only_an_account_that_has_not_joined_is_invited_again_and_within_the_day() -> Check {
+    let mut office = Office::new()?;
+    let (w, boss) = (&mut office.w, &office.boss);
+    let step = w.core.mail_link(boss, &acct(ADA)?, at(NOW));
+    let (joined, _) = w.drive(step)?;
+    assert_eq!(joined.verdict(), &Err(Refusal::Forbidden));
+    assert_eq!(joined.followups().len(), 0);
+
+    let made = invited(w, boss, "grace", "grace", Delivery::Copy)?;
+    let grace = ok(made.into_parts().0)?.account().clone();
+    w.set(DAY, &mail_row(MAIL_PER_DAY))?;
+    let before = w.row(&Key::AdminLink(grace.clone()));
+    let step = w.core.mail_link(boss, &grace, at(NOW));
+    let (full, _) = w.drive(step)?;
+    assert_eq!(full.verdict(), &Err(Refusal::Full));
+    assert_eq!(full.signals(), [Signal::MailCapped]);
+    assert_eq!(w.row(&Key::AdminLink(grace)), before);
+    Ok(())
+}
+
+#[test]
+fn an_admin_ends_one_session_and_the_others_stay() -> Check {
+    let mut office = Office::new()?;
+    let (w, boss) = (&mut office.w, &office.boss);
+    let ada = acct(ADA)?;
+    ok(w.login("ada", PASSWORD, CODE, NOW)?.0.into_parts().0)?;
+    let step = w.core.user_sessions(boss, &ada, at(NOW));
+    let before = ok(w.drive(step)?.0.into_parts().0)?;
+    let [first, second] = before.as_slice() else {
+        return Err("not two".into());
+    };
+    let step = w.core.user_session_end(boss, &ada, first.id(), at(NOW));
+    ok(w.drive(step)?.0.into_parts().0)?;
+    let step = w.core.visit(&office.ada, at(NOW));
+    assert!(matches!(w.drive(step)?.0.verdict(), Visit::Anonymous));
+    let step = w.core.user_sessions(boss, &ada, at(NOW));
+    let left = ok(w.drive(step)?.0.into_parts().0)?;
+    assert_eq!(left, from_ref(second));
+
+    let step = w.core.user_session_end(boss, &ada, first.id(), at(NOW));
+    let again = w.drive(step)?.0.into_parts().0;
+    assert_eq!(again, Err(Refusal::Missing));
+    let step = w.core.audit(boss, &ada, AuditCursor::newest(), at(NOW));
+    let log = ok(w.drive(step)?.0.into_parts().0)?;
+    let newest = log.entries().first().ok_or("no entry")?;
+    assert_eq!(newest.event(), &AuditEvent::SessionRevoked);
+    assert_eq!(newest.actor(), Some(&acct(BOSS)?));
     Ok(())
 }

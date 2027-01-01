@@ -3,37 +3,53 @@ use std::io;
 
 use ident_accounts::SetupToken;
 use ident_base::{Secret, UnixTime, b64url_encode};
-use ident_host::{RestoreId, RestoreNote, RestoreStage};
+use ident_host::{
+    AgeIdentity, AgeSealer, Reply, RestoreId, RestoreNote, RestoreStage, age_armor, age_unarmor,
+};
 use serde_json::from_str;
 use sha2::{Digest as _, Sha256};
 
-use super::download::download;
+use super::cloudflare::Account;
+use super::cloudflare::upload::Members;
+use super::download::{copy, newest};
 use super::keys_file::{Keys, written};
-use super::{
-    AGAIN, Asked, HASHER, LOGOUT_QUEUE, MAIN, Members, QUEUES, Variables, compact, deploy, pieces,
-};
+use super::{AGAIN, Asked, HASHER, LOGOUT_QUEUE, MAIN, QUEUES, Variables, compact, deploy, pieces};
 use crate::config::MAX_PIECES;
-use crate::machine::{Answer, Machine, Raw};
+use crate::entropy::source;
+use crate::machine::{Answer, Machine};
 
+mod guides;
+mod leaving;
+mod nights;
 mod operating;
+mod requests;
 mod restoring;
+mod stating;
+mod telling;
+mod writing;
 
 const HASHER_JSON: &str = "t/worker/worker-hasher/wrangler.json";
 const BUILT_JSON: &str = "t/worker/worker/wrangler.json";
-const MAIN_JSON: &str = "t/worker/worker/deploy.json";
-const BARE_JSON: &str = "t/ident-bare.json";
+const TEMPORARY: &str = "tmp";
 const DIGEST: &str = "IDENT_SETUP_DIGEST";
 const PEPPER: &str = "IDENT_PEPPER_1";
 const KEK: &str = "IDENT_KEK_1";
 const FOLDER: &str = "h/ident-backup/id.example.org";
 const KEYS: &str = "h/ident-backup/id.example.org/keys-1.age";
 const LINE: &str = "AGE-SECRET-KEY-PQ-1";
+/// A secret line, and a keys file for it as release 0.1.1 wrote one, which age 1.4.0 sealed.
+const SEALED_BY_AGE: &str = include_str!("../../tests/golden/keys-0.1.1.txt");
 
 #[derive(Clone, Default, Debug, PartialEq)]
 struct Worker {
     secrets: Variables,
     marks: BTreeSet<String>,
     variables: Variables,
+    /// Of every binding but the secrets, its name and its kind.
+    bindings: BTreeSet<(String, String)>,
+    crons: Vec<String>,
+    /// Whether it has an address at workers.dev.
+    open: Option<bool>,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -42,41 +58,61 @@ enum Stop {
     After(usize),
 }
 
-/// Answers in the words of Wrangler 4.177.0.
+/// Cloudflare answers as `requests` says.
 #[derive(Default)]
 struct Fake {
     workers: BTreeMap<String, Worker>,
     queues: Vec<String>,
+    /// What reads a queue: a Worker with its settings.
+    readers: BTreeMap<String, String>,
+    /// How the list of the queues names the Worker that reads one.
+    names_reader: Option<&'static str>,
+    /// Each domain with its Worker.
+    domains: BTreeMap<String, String>,
     bucket: bool,
-    objects: BTreeMap<String, String>,
+    objects: BTreeMap<String, Vec<u8>>,
+    /// What is in the temporary folder now.
+    passing: BTreeMap<String, Vec<u8>>,
+    /// How many bytes of an object arrive before the connection breaks.
+    breaks_at: Option<usize>,
     no_r2: bool,
-    no_right: bool,
+    token: Option<&'static str>,
+    requests: Vec<String>,
+    /// How many requests, whose path has this part, get this answer.
+    broken: (usize, &'static str, &'static str),
+    shared: bool,
     commit: Option<&'static str>,
     shipped: Option<&'static str>,
     gits: usize,
     files: BTreeMap<String, String>,
     dns: Option<bool>,
+    /// A record of the address that the computer's own DNS does not show.
+    record: bool,
     other: BTreeMap<String, Worker>,
     answers: Vec<&'static str>,
     accounts: Option<&'static str>,
     stop: Option<Stop>,
     alone: bool,
     paper: String,
-    slips: Vec<String>,
+    slips: Vec<fn(&str) -> String>,
     lines: Vec<String>,
-    sealed: Vec<(String, String)>,
-    no_age: bool,
-    age_fails: Option<&'static str>,
-    backup: Option<(String, Vec<u8>)>,
-    blobs: BTreeMap<String, Vec<u8>>,
+    spoils: bool,
+    /// The disk is full at a file whose path has this part.
+    full: Option<&'static str>,
+    backup: Vec<u8>,
     notes: Vec<Option<RestoreStage>>,
     note: Option<RestoreNote>,
     ended_at_build: bool,
     ended_at: Option<u64>,
-    deaf: Option<&'static str>,
     now: u64,
-    mains: Vec<String>,
+    /// The metadata of every upload, each with its Worker.
+    uploads: Vec<(String, String)>,
+    schedules: Vec<Vec<String>>,
     health: Option<&'static str>,
+    /// What it says at first, before `health`.
+    healths: Vec<&'static str>,
+    /// Another run deploys this commit while this one waits.
+    redeployed: Option<&'static str>,
     running: operating::Running,
     changes: Vec<String>,
     arguments: String,
@@ -93,7 +129,7 @@ fn answer(ok: bool, text: &str) -> Answer {
     let (out, err) = if ok { (text, "") } else { ("", text) };
     Answer {
         ok,
-        out: out.to_owned(),
+        out: out.as_bytes().to_vec(),
         err: err.to_owned(),
     }
 }
@@ -102,13 +138,37 @@ fn listed(names: impl Iterator<Item = String>) -> String {
     format!("[{}]", names.collect::<Vec<_>>().join(","))
 }
 
+fn old_line() -> String {
+    SEALED_BY_AGE.lines().next().unwrap_or_default().to_owned()
+}
+
+fn recipient_of(line: &str) -> String {
+    let identity = AgeIdentity::parse(line);
+    identity.map_or_else(|e| e.to_string(), |own| own.recipient().to_string())
+}
+
+fn sealed(line: &str, clear: &[u8]) -> Vec<u8> {
+    let mut file = Vec::new();
+    let done = AgeIdentity::parse(line).and_then(|own| {
+        let mut sealer = AgeSealer::new(&own.recipient(), &mut source(), &mut file)?;
+        sealer.write(clear, &mut file)?;
+        sealer.finish(&mut file)
+    });
+    assert_eq!(done, Ok(()));
+    file
+}
+
 impl Fake {
     fn new() -> Self {
         let files = [
-            (
-                BUILT_JSON,
-                r#"{"main":"entry.mjs","triggers":{"crons":["17 * * * *"]},"workers_dev":false}"#,
-            ),
+            (BUILT_JSON, requests::BUILT),
+            ("t/worker/worker/entry.mjs", "the entry"),
+            ("t/worker/worker/index.js", "the glue"),
+            ("t/worker/worker/index_bg.wasm", "the code"),
+            ("t/worker/worker/deploy.json", "left by an earlier release"),
+            (HASHER_JSON, requests::BUILT_HASHER),
+            ("t/worker/worker-hasher/entry.mjs", "its entry"),
+            ("t/worker/worker-hasher/index_bg.wasm", "its code"),
             ("clients.json", r#"{"clients":[]}"#),
             ("no-clients.json", "[]"),
         ];
@@ -117,78 +177,41 @@ impl Fake {
                 .map(|(path, text)| (path.to_owned(), text.to_owned()))
                 .into(),
             dns: Some(false),
+            token: Some(requests::TOKEN),
             ..Self::default()
         }
     }
 
-    fn change(&mut self, call: &str, path: &str, input: &str) {
-        let given: Variables = from_str(input).unwrap_or_default();
-        match call.split(' ').collect::<Vec<_>>().as_slice() {
-            ["deploy", ..] => {
-                let name = if path == HASHER_JSON { HASHER } else { MAIN };
-                if name == MAIN {
-                    self.mains.extend(self.files.get(path).cloned());
-                }
-                let worker = self.workers.entry(name.to_owned()).or_default();
-                worker.secrets.extend(given);
-                let vars = self.files.get(path).map(|text| config(text).1);
-                worker.variables = vars.unwrap_or_default();
-            }
-            ["secret", "put", secret, "--name", name] => {
-                let worker = self.workers.entry((*name).to_owned()).or_default();
-                worker
-                    .secrets
-                    .insert((*secret).to_owned(), input.to_owned());
-            }
-            ["secret", "bulk", "--name", name] => {
-                let given: BTreeMap<String, Option<String>> = from_str(input).unwrap_or_default();
-                assert!(!given.is_empty(), "{input}");
-                let worker = self.workers.entry((*name).to_owned()).or_default();
-                for (name, value) in given {
-                    match value {
-                        Some(value) => drop(worker.secrets.insert(name, value)),
-                        None => {
-                            let held = worker.secrets.remove(&name).is_some();
-                            assert!(worker.marks.remove(&name) || held, "{name}");
-                        }
-                    }
-                }
-            }
-            ["secret", "delete", secret, "--name", name] => {
-                let worker = self.workers.entry((*name).to_owned()).or_default();
-                assert!(worker.secrets.remove(*secret).is_some(), "{call}");
-            }
-            ["queues", "consumer", "http", "add", "operator-answers"] => self.running.pulls = true,
-            ["r2", ..] => self.bucket = true,
-            ["queues", "purge", queue, "--force"] => {
-                assert!(self.queues.iter().any(|held| held == queue));
-            }
-            ["queues", "create", queue] => self.queues.push((*queue).to_owned()),
-            other => self.said.push_str(&format!("no such change: {other:?}")),
-        }
-        for worker in self.workers.values_mut() {
-            let secrets = std::mem::take(&mut worker.secrets).into_iter();
-            let (marks, secrets) = secrets.partition(|(name, _)| name.contains("_MARK_"));
-            worker.secrets = secrets;
-            let marks: Variables = marks;
-            worker.marks.extend(marks.into_keys());
-        }
+    fn mains(&self) -> Vec<&str> {
+        let all = self.uploads.iter();
+        let all = all.filter(|(worker, _)| worker == MAIN);
+        all.map(|(_, text)| text.as_str()).collect()
     }
 
     fn end(&mut self) {
         if let Some(main) = self.workers.get_mut(MAIN) {
             main.variables.remove("IDENT_RESTORE");
         }
-        self.blobs.clear();
+        self.objects.clear();
     }
 
     fn secret(&self, worker: &str, name: &str) -> Option<&String> {
         self.workers.get(worker)?.secrets.get(name)
     }
 
-    fn unsealed(&self, path: &str) -> Option<&(String, String)> {
-        let at = self.files.get(path)?.strip_prefix("sealed ")?;
-        self.sealed.get(at.parse::<usize>().ok()?)
+    fn recipient(&self) -> String {
+        recipient_of(&self.paper)
+    }
+
+    fn unsealed(&self, path: &str) -> Option<String> {
+        let file = age_unarmor(self.files.get(path)?)?;
+        let clear = AgeIdentity::parse(&self.paper).ok()?.open(&file)?;
+        String::from_utf8(clear.to_vec()).ok()
+    }
+
+    fn seal(&mut self, path: &str, text: &str) {
+        let file = age_armor(&sealed(&self.paper, text.as_bytes()));
+        self.files.insert(path.to_owned(), file);
     }
 
     fn links(&self) -> Vec<&str> {
@@ -217,6 +240,7 @@ impl Machine for Fake {
             .find(|line| line.trim_start().starts_with(LINE))
         {
             line.trim().clone_into(&mut self.paper);
+            self.lines.push(self.paper.clone());
         }
     }
 
@@ -224,7 +248,7 @@ impl Machine for Fake {
         self.say(question);
         if question.contains("line from") {
             if !self.slips.is_empty() {
-                return Some(self.slips.remove(0));
+                return Some(self.slips.remove(0)(&self.paper));
             }
             return (!self.paper.is_empty()).then(|| self.paper.clone());
         }
@@ -238,8 +262,25 @@ impl Machine for Fake {
             .ok_or_else(|| io::ErrorKind::NotFound.into())
     }
 
+    fn bytes(&mut self, path: &str) -> io::Result<Vec<u8>> {
+        if let Some(held) = self.passing.get(path) {
+            return Ok(held.clone());
+        }
+        let text = self.read(path)?;
+        Ok(match path {
+            "backup.age" => self.backup.clone(),
+            _ if self.spoils && path.contains(".part-") => text.replacen('A', "B", 1).into_bytes(),
+            _ => text.into_bytes(),
+        })
+    }
+
     fn write(&mut self, path: &str, text: &str) -> io::Result<()> {
+        let full = self.full.is_some_and(|part| path.contains(part)) && !text.is_empty();
+        let text = if full { "{" } else { text };
         self.files.insert(path.to_owned(), text.to_owned());
+        if full {
+            return Err(io::ErrorKind::StorageFull.into());
+        }
         Ok(())
     }
 
@@ -270,19 +311,29 @@ impl Machine for Fake {
         Ok(names)
     }
 
-    fn create(&mut self, path: &str, files: &[(&str, &str)]) -> io::Result<()> {
+    fn create(&mut self, path: &str, files: &[(&str, &[u8])]) -> io::Result<()> {
         assert_eq!(self.there(path).ok(), Some(false));
-        for (name, text) in files {
-            self.files
-                .insert(format!("{path}/{name}"), (*text).to_owned());
+        for (name, bytes) in files {
+            let (path, bytes) = (format!("{path}/{name}"), bytes.to_vec());
+            if path.starts_with(TEMPORARY) {
+                self.passing.insert(path, bytes);
+            } else {
+                let text = String::from_utf8(bytes).map_err(io::Error::other)?;
+                self.files.insert(path, text);
+            }
         }
         Ok(())
     }
 
+    fn temporary(&mut self) -> io::Result<String> {
+        Ok(TEMPORARY.to_owned())
+    }
+
     fn rename(&mut self, from: &str, to: &str) -> io::Result<()> {
-        if self.there(to)? {
+        if self.there(to)? && !self.files.contains_key(to) {
             return Err(io::ErrorKind::DirectoryNotEmpty.into());
         }
+        self.files.remove(to);
         let files = std::mem::take(&mut self.files).into_iter();
         self.files = files
             .map(|(path, text)| match path.strip_prefix(from) {
@@ -296,6 +347,7 @@ impl Machine for Fake {
     fn remove(&mut self, path: &str) {
         let inside = format!("{path}/");
         self.files.retain(|file, _| !file.starts_with(&inside));
+        self.passing.retain(|file, _| !file.starts_with(&inside));
     }
 
     fn reserve(&mut self, path: &str) -> io::Result<()> {
@@ -320,88 +372,6 @@ impl Machine for Fake {
         self.files.remove(path);
     }
 
-    fn age(&mut self, program: &str, args: &[&str], input: &str) -> io::Result<Answer> {
-        if self.no_age {
-            return Err(io::ErrorKind::NotFound.into());
-        }
-        self.arguments.push_str(&args.join(" "));
-        if self.age_fails.is_some_and(|one| args.contains(&one)) {
-            return Ok(answer(false, &format!("age: error: {input}")));
-        }
-        Ok(match (program, args) {
-            ("age-keygen", ["-pq"]) => {
-                let number = self.lines.len();
-                self.lines.push(format!("{LINE}QQ{number}"));
-                answer(
-                    true,
-                    &format!(
-                        "# created: 2026-12-27T12:00:00-05:00\n# public key: age1pq{number}\n{LINE}QQ{number}\n"
-                    ),
-                )
-            }
-            ("age", ["-e", "-a", "-r", recipient]) => {
-                self.sealed
-                    .push(((*recipient).to_owned(), input.to_owned()));
-                answer(true, &format!("sealed {}", self.sealed.len() - 1))
-            }
-            ("age", ["-d", "-i", "-", path]) => {
-                let at = self.lines.iter().position(|line| *line == input.trim_end());
-                match (self.unsealed(path), at) {
-                    (Some((recipient, text)), Some(at)) if *recipient == format!("age1pq{at}") => {
-                        answer(true, text)
-                    }
-                    _ => answer(false, &format!("age: error: malformed secret key: {input}")),
-                }
-            }
-            _ => return Err(io::Error::other(args.join(" "))),
-        })
-    }
-
-    fn unseal(&mut self, path: &str, line: &str) -> io::Result<Option<Vec<u8>>> {
-        assert_eq!(path, "backup.age");
-        let held = self.backup.clone();
-        Ok(held.and_then(|(opener, clear)| (opener == line).then_some(clear)))
-    }
-
-    fn object(&mut self, account: &str, args: &[&str], input: &[u8]) -> io::Result<Raw> {
-        self.arguments.push_str(&args.join(" "));
-        let ["r2", "object", call, name, "--remote", rest @ ..] = args else {
-            return Err(io::Error::other(args.join(" ")));
-        };
-        let own = ["--config", BARE_JSON, "--env", ""];
-        assert!(account == "a1" && rest.ends_with(&own) && self.bucket);
-        assert_eq!(rest.first() == Some(&"--pipe"), *call != "delete");
-        let name = name.strip_prefix("sign-in-backups/").unwrap_or_default();
-        if *call == "get" {
-            if let (Some(why), true) = (self.deaf, name.ends_with("/state")) {
-                return Ok(Raw {
-                    ok: false,
-                    out: Vec::new(),
-                    err: why.to_owned(),
-                });
-            }
-            let held = self.blobs.get(name).cloned();
-            return Ok(Raw {
-                ok: held.is_some(),
-                out: held.unwrap_or_default(),
-                err: "X [ERROR] The specified key does not exist.".to_owned(),
-            });
-        }
-        let at = self.changes.len();
-        self.changes.push(format!("{call} {name}"));
-        let before = matches!(self.stop, Some(Stop::Before(stop)) if stop == at);
-        if !before && *call == "put" {
-            self.blobs.insert(name.to_owned(), input.to_vec());
-        } else if !before {
-            self.blobs.remove(name);
-        }
-        Ok(Raw {
-            ok: !before && !matches!(self.stop, Some(Stop::After(stop)) if stop == at),
-            out: Vec::new(),
-            err: "A fetch request failed".to_owned(),
-        })
-    }
-
     fn now(&mut self) -> UnixTime {
         UnixTime::new(self.now)
     }
@@ -409,6 +379,10 @@ impl Machine for Fake {
     fn wait(&mut self, secs: u64) {
         self.now += secs;
         self.rival();
+        if let (Some(commit), Some(main)) = (self.redeployed, self.workers.get_mut(MAIN)) {
+            let name = "IDENT_COMMIT".to_owned();
+            main.variables.insert(name, commit.to_owned());
+        }
         if self.ended_at.is_some_and(|at| at <= self.now) {
             self.end();
         }
@@ -425,7 +399,7 @@ impl Machine for Fake {
         let key = key.and_then(|key| Secret::from_b64url(key).ok());
         if let (Some(id), Some(note), Some(key)) = (id, self.note, key) {
             let sealed = note.seal(&id, &key, [0; 12]).unwrap_or_default();
-            self.blobs.insert(id.note(), sealed);
+            self.objects.insert(id.note(), sealed);
         }
     }
 
@@ -435,11 +409,14 @@ impl Machine for Fake {
             .ok_or_else(|| io::Error::other("Temporary failure in name resolution"))
     }
 
+    fn token(&mut self) -> Option<String> {
+        self.token.map(str::to_owned)
+    }
+
     fn curl(&mut self, config: &str) -> io::Result<Answer> {
-        if config.contains("url = \"https://id.example.org/health\"") {
-            return Ok(answer(true, self.health.unwrap_or("ready")));
-        }
-        Ok(self.api(config))
+        let said = self.requested(config);
+        assert_eq!(said.as_ref().err(), None);
+        said.map_err(io::Error::other)
     }
 
     fn shipped(&mut self) -> io::Result<Option<String>> {
@@ -459,152 +436,16 @@ impl Machine for Fake {
         }
         Ok(true)
     }
-
-    fn wrangler(
-        &mut self,
-        account: Option<&str>,
-        args: &[&str],
-        input: &str,
-    ) -> io::Result<Answer> {
-        self.arguments.push_str(&args.join(" "));
-        let (args, own) = args.split_at(args.len().saturating_sub(4));
-        let call = args.join(" ");
-        assert!(matches!(own, ["--config", _, "--env", ""]), "{call}");
-        let path = own.get(1).copied().unwrap_or_default();
-        let bare = args.first() != Some(&"deploy");
-        assert_eq!(path == BARE_JSON, bare, "{call}");
-        assert_eq!(
-            self.files.get(BARE_JSON).map(String::as_str),
-            (!call.ends_with("--dry-run")).then_some("{}")
-        );
-        let needs = !call.starts_with("whoami") && !call.ends_with("--dry-run");
-        assert_eq!(account, needs.then_some("a1"), "{call}");
-        Ok(match args {
-            ["whoami", "--json"] => answer(
-                true,
-                self.accounts
-                    .unwrap_or(r#"{"loggedIn":true,"accounts":[{"id":"a1","name":"Ada"}]}"#),
-            ),
-            ["auth", "token", "--json"] => {
-                answer(true, r#"{"type":"oauth","token":"cloudflare-token"}"#)
-            }
-            ["secret", "list", "--name", name, "--format", "json"] => {
-                match self.workers.get(*name) {
-                    None => answer(false, &format!("X [ERROR] Worker \"{name}\" not found.")),
-                    Some(worker) => {
-                        answer(
-                            true,
-                            &listed(worker.secrets.keys().chain(&worker.marks).map(|name| {
-                                format!(r#"{{"name":"{name}","type":"secret_text"}}"#)
-                            })),
-                        )
-                    }
-                }
-            }
-            ["deployments", "status", "--name", MAIN, "--json"] => answer(
-                true,
-                r#"{"id":"d","versions":[{"version_id":"v1","percentage":100}]}"#,
-            ),
-            ["versions", "view", "v1", "--name", MAIN, "--json"] => {
-                let worker = self.workers.get(MAIN).cloned().unwrap_or_default();
-                let secrets = worker
-                    .secrets
-                    .keys()
-                    .map(|name| format!(r#"{{"name":"{name}","type":"secret_text"}}"#));
-                let texts = worker.variables.iter().map(|(name, text)| {
-                    format!(r#"{{"name":"{name}","type":"plain_text","text":{text:?}}}"#)
-                });
-                answer(
-                    true,
-                    &format!(
-                        r#"{{"id":"v1","resources":{{"bindings":{}}}}}"#,
-                        listed(secrets.chain(texts))
-                    ),
-                )
-            }
-            ["queues", "info", queue] if self.queues.iter().any(|held| held == queue) => {
-                answer(true, &format!("Queue Name: {queue}"))
-            }
-            ["queues", "info", queue] => answer(
-                false,
-                &format!("X [ERROR] Queue \"{queue}\" does not exist."),
-            ),
-            ["r2", "bucket", "info", "sign-in-backups", "--json"] => {
-                if self.no_right {
-                    return Ok(answer(
-                        false,
-                        "X [ERROR] A request to the Cloudflare API (/accounts/a1/r2/buckets/sign-in-backups) failed.\n\n  Authentication error [code: 10000]",
-                    ));
-                }
-                match (self.no_r2, self.bucket) {
-                    (true, _) => answer(
-                        false,
-                        "X [ERROR] A request to the Cloudflare API (/accounts/a1/r2/buckets/sign-in-backups) failed.\n\n  Please enable R2 through the Cloudflare Dashboard. [code: 10042]",
-                    ),
-                    (_, false) => answer(
-                        false,
-                        "X [ERROR] A request to the Cloudflare API (/accounts/a1/r2/buckets/sign-in-backups) failed.\n\n  The specified bucket does not exist. [code: 10006]",
-                    ),
-                    (_, true) => answer(true, r#"{"name":"sign-in-backups"}"#),
-                }
-            }
-            ["r2", "object", "get", name, "--remote", to @ ..] => {
-                let held = name
-                    .strip_prefix("sign-in-backups/")
-                    .and_then(|name| self.objects.get(name))
-                    .cloned();
-                match (held, to) {
-                    (None, _) => answer(false, "X [ERROR] The specified key does not exist."),
-                    (Some(text), ["--pipe"]) => answer(true, &text),
-                    (Some(text), ["--file", path]) => {
-                        assert_eq!(self.files.get(*path).map(String::as_str), Some(""));
-                        self.files.insert((*path).to_owned(), text);
-                        answer(true, "Download complete.")
-                    }
-                    _ => return Err(io::Error::other(call)),
-                }
-            }
-            _ => {
-                let at = self.changes.len();
-                self.changes.push(if bare {
-                    call.clone()
-                } else {
-                    format!("{call} {path}")
-                });
-                let mut given: Variables = from_str(input).unwrap_or_default();
-                if let ["secret", "put", name, ..] = args {
-                    given.insert((*name).to_owned(), input.to_owned());
-                }
-                given.remove(DIGEST);
-                given.retain(|name, _| !name.contains("_MARK_") && !name.contains("_RESTORE_"));
-                for (name, value) in given {
-                    let line = format!("\n{name} {value}\n");
-                    let mut held = self.files.keys().filter_map(|path| self.unsealed(path));
-                    assert!(held.any(|(_, text)| text.contains(&line)), "{call}");
-                }
-                if matches!(self.stop, Some(Stop::Before(stop)) if stop == at) {
-                    return Ok(answer(false, "A fetch request failed"));
-                }
-                if !call.ends_with("--dry-run") {
-                    self.change(&call, path, input);
-                }
-                let broken = matches!(self.stop, Some(Stop::After(stop)) if stop == at);
-                answer(!broken, "A fetch request failed")
-            }
-        })
-    }
 }
 
-fn config(text: &str) -> (BTreeSet<String>, Variables) {
-    let members: Members = from_str(text).unwrap_or_default();
-    let vars = members
-        .get("vars")
-        .map(ToString::to_string)
-        .unwrap_or_default();
-    (
-        members.into_keys().collect(),
-        from_str(&vars).unwrap_or_default(),
-    )
+/// What the last upload of `ident` binds and says.
+fn sent(machine: &Fake) -> Worker {
+    machine.workers.get(MAIN).cloned().unwrap_or_default()
+}
+
+fn binds(machine: &Fake, name: &str, kind: &str) -> bool {
+    let bindings = sent(machine).bindings;
+    bindings.contains(&(name.to_owned(), kind.to_owned()))
 }
 
 fn asked(flags: &str) -> Asked {
@@ -626,6 +467,14 @@ fn founded() -> Result<Fake, String> {
     Ok(machine)
 }
 
+/// One that is known to have an administrator.
+fn settled() -> Result<Fake, String> {
+    let mut machine = founded()?;
+    let main = machine.workers.get_mut(MAIN).ok_or("no Worker")?;
+    main.secrets.insert(MARK.to_owned(), "yes".to_owned());
+    Ok(machine)
+}
+
 #[test]
 fn a_deployment_of_before_gets_the_queue_it_lacks_and_is_told_so() -> Result<(), String> {
     let mut machine = founded()?;
@@ -636,8 +485,8 @@ fn a_deployment_of_before_gets_the_queue_it_lacks_and_is_told_so() -> Result<(),
     let made = machine
         .changes
         .iter()
-        .filter(|call| call.starts_with("queues"));
-    assert_eq!(made.collect::<Vec<_>>(), ["queues create logout-notices"]);
+        .filter(|call| call.starts_with("POST queues "));
+    assert_eq!(made.collect::<Vec<_>>(), ["POST queues logout-notices"]);
     let said = "It makes the queue logout-notices in your account.";
     assert!(machine.said.contains(said), "{}", machine.said);
     machine.said.clear();
@@ -652,14 +501,21 @@ fn a_first_run_makes_everything_in_order_and_shows_the_link_alone() -> Result<()
     assert_eq!(
         machine.changes,
         [
-            format!("deploy --secrets-file /dev/stdin {HASHER_JSON}"),
-            "queues create ident-followups".to_owned(),
-            "queues create logout-notices".to_owned(),
-            "queues create operator-commands".to_owned(),
-            "queues create operator-answers".to_owned(),
-            "r2 bucket create sign-in-backups".to_owned(),
-            format!("deploy --secrets-file /dev/stdin {MAIN_JSON}"),
-            "secret put IDENT_SETUP_DIGEST --name ident".to_owned(),
+            "PUT workers/scripts/ident-hasher",
+            "POST workers/scripts/ident-hasher/subdomain",
+            "POST queues ident-followups",
+            "POST queues logout-notices",
+            "POST queues operator-commands",
+            "POST queues operator-answers",
+            "POST r2/buckets sign-in-backups",
+            "PUT workers/scripts/ident",
+            "POST workers/scripts/ident/subdomain",
+            "PUT workers/domains id.example.org",
+            "POST queues/id-ident-followups/consumers",
+            "POST queues/id-logout-notices/consumers",
+            "POST queues/id-operator-commands/consumers",
+            "PUT workers/scripts/ident/schedules",
+            "PUT workers/scripts/ident/secrets IDENT_SETUP_DIGEST",
         ]
     );
     let held = |name: &str| -> Vec<String> {
@@ -686,10 +542,11 @@ fn a_first_run_makes_everything_in_order_and_shows_the_link_alone() -> Result<()
         .files
         .iter()
         .filter(|(path, _)| path.starts_with("h/"))
-        .map(|(path, text)| (path.as_str(), text.as_str()))
+        .map(|(path, text)| (path.as_str(), text.lines().next().unwrap_or_default()))
         .collect();
     let recipient = format!("{FOLDER}/recipient.txt");
-    assert_eq!(written, [(KEYS, "sealed 0"), (&recipient, "age1pq0")]);
+    let armor = "-----BEGIN AGE ENCRYPTED FILE-----";
+    assert_eq!(written, [(KEYS, armor), (&recipient, &machine.recipient())]);
     for secret in secrets {
         assert_eq!(secret.len(), 43);
         for (place, text) in [
@@ -712,49 +569,51 @@ fn a_first_run_makes_everything_in_order_and_shows_the_link_alone() -> Result<()
 }
 
 #[test]
-fn the_configuration_is_the_built_one_with_the_deployments_own() -> Result<(), String> {
+fn a_deployment_has_what_was_built_and_its_own() -> Result<(), String> {
     let mut machine = Fake::new();
     run(
         &mut machine,
         &format!("{FIRST} --clients clients.json --mail-from id@example.org"),
     )?;
-    let text = machine.files.get(MAIN_JSON).cloned().unwrap_or_default();
-    let (names, vars) = config(&text);
+    let main = sent(&machine);
+    for (name, kind) in [
+        ("ACCOUNTS", "durable_object_namespace"),
+        ("BACKUPS", "r2_bucket"),
+        ("FOLLOWUPS", "queue"),
+        ("HASHER", "service"),
+        ("LIMIT_LOGIN", "ratelimit"),
+        ("MAIL", "send_email"),
+    ] {
+        assert!(binds(&machine, name, kind), "{name}: {:?}", main.bindings);
+    }
+    assert_eq!(main.crons, ["17 * * * *", "41 7,8,9 * * *"]);
+    for worker in [MAIN, HASHER] {
+        let open = machine.workers.get(worker).and_then(|one| one.open);
+        assert_eq!(open, Some(false), "{worker}");
+    }
+    let domain = ("id.example.org".to_owned(), MAIN.to_owned());
+    assert_eq!(machine.domains, [domain].into());
     assert_eq!(
-        names.into_iter().collect::<Vec<_>>(),
-        [
-            "main",
-            "name",
-            "r2_buckets",
-            "routes",
-            "send_email",
-            "triggers",
-            "vars",
-            "workers_dev"
-        ]
+        machine.readers.get("operator-commands").map(String::as_str),
+        Some(
+            r#"ident {"batch_size":1,"max_concurrency":1,"max_retries":5,"max_wait_time_ms":1000,"retry_delay":20}"#
+        )
     );
-    let bare: String = text.split_whitespace().collect();
-    assert!(
-        bare.contains(r#""routes":[{"pattern":"id.example.org","custom_domain":true}]"#),
-        "{text}"
-    );
-    assert!(bare.contains(r#""send_email":[{"name":"MAIL"}]"#), "{text}");
-    assert!(
-        bare.contains(r#""r2_buckets":[{"binding":"BACKUPS","bucket_name":"sign-in-backups"}]"#),
-        "{text}"
-    );
+    assert_eq!(machine.readers.len(), 3);
+    let recipient = machine.recipient();
     let want = [
         ("IDENT_CLIENTS", r#"{"clients":[]}"#),
-        ("IDENT_EXPORT_TO", "age1pq0"),
+        ("IDENT_EXPORT_TO", recipient.as_str()),
         ("IDENT_ISSUER", "https://id.example.org"),
         ("IDENT_MAIL_FROM", "id@example.org"),
         ("IDENT_NEAR", "enam"),
         ("IDENT_PEPPERS", "1"),
         ("IDENT_RP_ID", "id.example.org"),
         ("IDENT_SERVICE_NAME", "Hearth"),
+        ("MADE_BY", "deploy"),
     ];
     assert_eq!(
-        vars,
+        main.variables,
         want.map(|(name, text)| (name.to_owned(), text.to_owned()))
             .into()
     );
@@ -765,12 +624,8 @@ fn the_configuration_is_the_built_one_with_the_deployments_own() -> Result<(), S
 fn mail_is_turned_off_again_and_the_plan_says_so() -> Result<(), String> {
     const OFF: &str = "It sends no mail from now on";
     let sender = |machine: &Fake| {
-        let text = machine.files.get(MAIN_JSON).cloned().unwrap_or_default();
-        let (names, vars) = config(&text);
-        (
-            names.contains("send_email"),
-            vars.get("IDENT_MAIL_FROM").cloned(),
-        )
+        let from = sent(machine).variables.get("IDENT_MAIL_FROM").cloned();
+        (binds(machine, "MAIL", "send_email"), from)
     };
     let on = (true, Some("id@example.org".to_owned()));
     let mut machine = founded()?;
@@ -826,9 +681,106 @@ fn passwords_are_switched_on_kept_and_switched_off_by_the_command() -> Result<()
     Ok(())
 }
 
+fn lifetimes(machine: &Fake) -> Vec<(&str, &str)> {
+    let main = machine.workers.get(MAIN);
+    let variables = main.into_iter().flat_map(|main| &main.variables);
+    variables
+        .filter(|(name, _)| {
+            ["REFRESH", "PASSKEY", "PAIR"]
+                .iter()
+                .any(|kind| name.starts_with(&format!("IDENT_{kind}_")))
+        })
+        .map(|(name, value)| (name.as_str(), value.as_str()))
+        .collect()
+}
+
+#[test]
+fn a_dry_run_shows_a_lifetime_and_sends_nothing() -> Result<(), String> {
+    let mut machine = Fake::new();
+    machine.token = None;
+    run(
+        &mut machine,
+        "--address id.example.org --refresh-secs 7776000 --dry-run",
+    )?;
+    let shown = "Lifetimes     --refresh-secs 7776000; any other as deployed";
+    assert!(machine.said.contains(shown), "{}", machine.said);
+    run(
+        &mut machine,
+        "--address id.example.org --refresh-secs none --dry-run",
+    )?;
+    let shown = "Lifetimes     --refresh-secs none; any other as deployed";
+    assert!(machine.said.contains(shown), "{}", machine.said);
+    assert!(machine.requests.is_empty() && machine.workers.is_empty());
+    Ok(())
+}
+
+#[test]
+fn a_lifetime_is_set_kept_and_taken_back() -> Result<(), String> {
+    let mut machine = founded()?;
+    machine.dns = Some(true);
+    assert_eq!(lifetimes(&machine), []);
+    if let Some(main) = machine.workers.get_mut(MAIN) {
+        main.variables
+            .insert("IDENT_PAIR_IDLE_SECS".to_owned(), "86400".to_owned());
+    }
+    let set = [
+        ("IDENT_PAIR_ABSOLUTE_SECS", "172800"),
+        ("IDENT_PAIR_IDLE_SECS", "86400"),
+        ("IDENT_PASSKEY_ABSOLUTE_SECS", "31536000"),
+        ("IDENT_PASSKEY_IDLE_SECS", "7200"),
+        ("IDENT_REFRESH_SECS", "7776000"),
+    ];
+    let flags = "--refresh-secs 7776000 --passkey-absolute-secs 31536000 --passkey-idle-secs 7200 --pair-absolute-secs 172800";
+    for flags in [flags, ""] {
+        run(&mut machine, &format!("--yes {flags}"))?;
+        assert_eq!(lifetimes(&machine), set, "{flags}");
+        assert!(
+            machine.said.contains("--pair-idle-secs 86400"),
+            "{}",
+            machine.said
+        );
+    }
+    run(&mut machine, "--yes --refresh-secs none")?;
+    assert_eq!(lifetimes(&machine), set[..4]);
+    Ok(())
+}
+
+#[test]
+fn a_lifetime_the_worker_would_refuse_is_refused_first() -> Result<(), String> {
+    let mut machine = founded()?;
+    machine.dns = Some(true);
+    machine.built = 0;
+    let session = "from 7200 to 31536000";
+    for (flag, value, range) in [
+        ("--refresh-secs", "0", "from 1 to 31536000"),
+        ("--refresh-secs", "31536001", "from 1 to 31536000"),
+        ("--passkey-absolute-secs", "7199", session),
+        ("--passkey-idle-secs", "31536001", session),
+        ("--pair-absolute-secs", "30d", session),
+        ("--pair-idle-secs", "07200", session),
+    ] {
+        let why = refused(&mut machine, &format!("--yes {flag} {value}"));
+        let word = format!("{flag} takes whole seconds {range}");
+        assert!(why.contains(&word), "{flag} {value}: {why}");
+    }
+    // one that the dashboard holds stops the update too, also when its other half is given
+    if let Some(main) = machine.workers.get_mut(MAIN) {
+        main.variables
+            .insert("IDENT_PASSKEY_IDLE_SECS".to_owned(), "60".to_owned());
+    }
+    let why = refused(&mut machine, "--yes --passkey-absolute-secs 86400");
+    assert!(
+        why.starts_with("IDENT_PASSKEY_IDLE_SECS is refused. --passkey-idle-secs"),
+        "{why}"
+    );
+    run(&mut machine, "--yes --passkey-idle-secs none")?;
+    assert_eq!(lifetimes(&machine), []);
+    Ok(())
+}
+
 #[test]
 fn a_second_run_keeps_every_secret_and_variable() -> Result<(), String> {
-    let mut machine = founded()?;
+    let mut machine = settled()?;
     if let Some(main) = machine.workers.get_mut(MAIN) {
         main.variables
             .insert("IDENT_CODE_SECS".to_owned(), "30".to_owned());
@@ -846,35 +798,51 @@ fn a_second_run_keeps_every_secret_and_variable() -> Result<(), String> {
     assert_eq!(
         machine.changes,
         [
-            format!("deploy {HASHER_JSON}"),
-            format!("deploy {MAIN_JSON}")
+            "PUT workers/scripts/ident-hasher",
+            "POST workers/scripts/ident-hasher/subdomain",
+            "PUT workers/scripts/ident",
+            "POST workers/scripts/ident/subdomain",
+            "PUT queues/id-ident-followups/consumers/of-ident-followups",
+            "PUT queues/id-logout-notices/consumers/of-logout-notices",
+            "PUT queues/id-operator-commands/consumers/of-operator-commands",
+            "PUT workers/scripts/ident/schedules",
         ]
     );
     assert_eq!(machine.workers, before);
     assert!(
-        machine.links().is_empty() && machine.said.contains("--new-link"),
+        machine.links().is_empty() && !machine.said.contains("--new-link"),
         "{}",
         machine.said
     );
     Ok(())
 }
 
+/// What leads to the deployment.
+fn led(machine: &Fake) -> String {
+    let (main, hasher) = (sent(machine), machine.workers.get(HASHER));
+    let hasher = hasher.map(|one| one.open);
+    let (crons, open) = (main.crons, main.open);
+    let (domains, readers) = (&machine.domains, &machine.readers);
+    format!("{crons:?} {open:?} {hasher:?} {domains:?} {readers:?}")
+}
+
 #[test]
 fn a_run_after_any_stop_finishes_the_work() -> Result<(), String> {
-    for stop in (0..8).flat_map(|at| [Stop::Before(at), Stop::After(at)]) {
+    let whole = founded()?;
+    let steps = whole.changes.len();
+    for stop in (0..steps).flat_map(|at| [Stop::Before(at), Stop::After(at)]) {
         let mut machine = Fake::new();
         machine.stop = Some(stop);
-        let stopped = deploy(&mut machine, "t", &asked(FIRST));
-        assert!(
-            stopped.is_err_and(|why| why.contains("Run the same command again")),
-            "{stop:?}"
-        );
+        let why = deploy(&mut machine, "t", &asked(FIRST)).err();
+        let why = why.unwrap_or_default();
+        assert!(why.contains("Run the same command again"), "{stop:?} {why}");
+        let shown = format!("{why}{}{}", machine.said, machine.arguments);
         assert!(machine.links().is_empty(), "{stop:?}");
         let before = machine.workers.clone();
 
         run(&mut machine, FIRST)?;
         // the digest arrived and the run ended before it could show the link
-        if matches!(stop, Stop::After(7)) {
+        if matches!(stop, Stop::After(at) if at + 1 == steps) {
             assert!(machine.links().is_empty(), "{stop:?}");
             run(&mut machine, "--new-link --yes")?;
         }
@@ -883,19 +851,147 @@ fn a_run_after_any_stop_finishes_the_work() -> Result<(), String> {
             "{stop:?}: {}",
             machine.said
         );
-        assert_eq!(
-            (machine.lines.len(), machine.sealed.len()),
-            (1, 1),
-            "{stop:?}"
-        );
+        assert_eq!(led(&machine), led(&whole), "{stop:?}");
+        assert_eq!(machine.lines.len(), 1, "{stop:?}");
         for (worker, secret) in [(HASHER, PEPPER), (MAIN, KEK)] {
             let now = machine.secret(worker, secret);
             assert_eq!(now.map(String::len), Some(43), "{stop:?}");
+            assert!(now.is_some_and(|now| !shown.contains(now)), "{stop:?}");
             let then = before.get(worker).and_then(|one| one.secrets.get(secret));
             assert!(
                 then.is_none() || then == now,
                 "{stop:?} drew {secret} again"
             );
+        }
+    }
+    Ok(())
+}
+
+/// As release 0.1.1 left one that it restored: with no link, and no word of who made it.
+fn unmarked() -> Result<Fake, String> {
+    let mut machine = founded()?;
+    let main = machine.workers.get_mut(MAIN).ok_or("no Worker")?;
+    main.variables.remove("MADE_BY");
+    main.secrets.remove(DIGEST);
+    // nobody is there to type the line from the paper
+    machine.alone = true;
+    machine.paper.clear();
+    Ok(machine)
+}
+
+const MARK: &str = "HAS_ADMINISTRATOR";
+const CANNOT_TELL: &str = "cannot tell whether there is an administrator";
+
+#[test]
+fn an_update_alone_learns_once_that_there_is_an_administrator() -> Result<(), String> {
+    let mut machine = unmarked()?;
+    machine.running.administered = Some(Reply::Administrator(true));
+    machine.running.drops = 2;
+    run(&mut machine, "--yes")?;
+    assert_eq!(
+        machine.changes[8..],
+        [
+            "PUT workers/scripts/ident/secrets QUESTION_KEY",
+            "POST queues/id-operator-answers/consumers",
+            "PATCH workers/scripts/ident/secrets-bulk",
+        ]
+    );
+    let held: Vec<_> = sent(&machine).secrets.into_keys().collect();
+    assert_eq!(held, [MARK, KEK]);
+    for word in ["It asks the deployment whether", "It has an administrator"] {
+        assert!(machine.said.contains(word), "{word}: {}", machine.said);
+    }
+    assert!(!machine.said.contains(CANNOT_TELL), "{}", machine.said);
+    assert_eq!(machine.running.questions, 3);
+
+    let before = machine.workers.clone();
+    run(&mut machine, "--yes")?;
+    assert_eq!(machine.workers, before);
+    assert_eq!(machine.changes.len(), 8, "{:?}", machine.changes);
+    assert_eq!(machine.running.questions, 3);
+    for word in ["administrator", "setup link", "--new-link"] {
+        assert!(!machine.said.contains(word), "{word}: {}", machine.said);
+    }
+    Ok(())
+}
+
+#[test]
+fn a_deployment_without_an_administrator_is_never_marked_and_the_way_to_a_link_is_told()
+-> Result<(), String> {
+    let mut machine = unmarked()?;
+    machine.running.administered = Some(Reply::Administrator(false));
+    let before = machine.workers.clone();
+    for times in 1..=2 {
+        run(&mut machine, "--yes")?;
+        assert_eq!(machine.workers, before);
+        assert_eq!(machine.running.questions, times);
+        for word in [
+            "Nobody gave their names with a setup link yet, or",
+            "did not finish in the 15 minutes after it. A new link: ident cloudflare deploy --new-link",
+            "the restore holds every administrator who is left. No link opens there:",
+            "ident cloudflare restore`, and choose an administrator who can still sign in",
+        ] {
+            assert!(machine.said.contains(word), "{word}: {}", machine.said);
+        }
+    }
+    run(&mut machine, "--new-link --yes")?;
+    assert!(machine.link_opens(), "{}", machine.said);
+    assert_eq!(machine.running.questions, 2);
+    Ok(())
+}
+
+#[test]
+fn no_answer_or_a_doubtful_one_marks_nothing_and_breaks_no_update() -> Result<(), String> {
+    const NO_RIGHT: &str = "{}\n403";
+    type Case = (Option<Reply>, (usize, &'static str, &'static str));
+    let yes = || Some(Reply::Administrator(true));
+    let cases: [Case; 7] = [
+        (None, (0, "", "")),
+        (Some(Reply::Failed), (0, "", "")),
+        (Some(Reply::Unknown), (0, "", "")),
+        (Some(Reply::Untimely(1)), (0, "", "")),
+        (yes(), (usize::MAX, "/messages", NO_RIGHT)),
+        (yes(), (usize::MAX, "/messages", "\n000")),
+        (
+            yes(),
+            (usize::MAX, "/id-operator-answers/consumers", NO_RIGHT),
+        ),
+    ];
+    for (reply, broken) in cases {
+        let mut machine = unmarked()?;
+        let case = format!("{reply:?} {broken:?}");
+        machine.running.administered = reply;
+        machine.broken = broken;
+        let before = machine.workers.clone();
+        run(&mut machine, "--yes")?;
+        assert_eq!(machine.workers, before, "{case}");
+        assert!(machine.now <= 110, "{case}: {}", machine.now);
+        for word in [
+            CANNOT_TELL,
+            "ident cloudflare deploy --new-link",
+            "is updated. It answers and is ready",
+        ] {
+            assert!(machine.said.contains(word), "{case}: {}", machine.said);
+        }
+        assert!(machine.links().is_empty(), "{case}");
+    }
+    Ok(())
+}
+
+#[test]
+fn a_call_that_fails_while_it_learns_breaks_no_update_and_the_next_one_learns() -> Result<(), String>
+{
+    for stop in (8..11).flat_map(|at| [Stop::Before(at), Stop::After(at)]) {
+        for is in [true, false] {
+            let mut machine = unmarked()?;
+            machine.running.administered = Some(Reply::Administrator(is));
+            machine.changes.clear();
+            machine.stop = Some(stop);
+            deploy(&mut machine, "t", &asked("--yes"))?;
+            run(&mut machine, "--yes")?;
+            let held = sent(&machine).secrets;
+            assert_eq!(held.contains_key(MARK), is, "{stop:?}");
+            assert!(!held.contains_key("QUESTION_KEY"), "{stop:?}");
         }
     }
     Ok(())
@@ -912,14 +1008,18 @@ fn a_new_link_takes_the_place_of_the_old() -> Result<(), String> {
         old.get(MAIN).and_then(|one| one.secrets.get(DIGEST))
     );
     assert_eq!(machine.workers.get(HASHER), old.get(HASHER));
-    assert!(machine.said.contains("an administrator already"));
+    assert!(
+        machine
+            .said
+            .contains("finished with an earlier link, this one opens nothing")
+    );
     Ok(())
 }
 
 #[test]
 fn a_worker_that_came_since_the_look_keeps_its_secret() -> Result<(), String> {
     let there = founded()?.workers;
-    for (name, changes) in [(HASHER, 0), (MAIN, 6)] {
+    for (name, changes) in [(HASHER, 0), (MAIN, 7)] {
         let mut machine = Fake::new();
         machine.other = there.clone();
         machine.other.retain(|one, _| one == name);
@@ -977,7 +1077,8 @@ fn what_is_not_safe_is_refused_with_a_word_on_what_to_do() -> Result<(), String>
             .map(|one| one.secrets.remove(secret));
     };
     let mut hasher_gone = there(|machine| drop(machine.workers.remove(HASHER)))?;
-    assert!(refused(&mut hasher_gone, FIRST).contains("delete nothing"));
+    let why = refused(&mut hasher_gone, FIRST);
+    assert!(why.contains("delete nothing. With a backup they make a new deployment: homelab/RECOVERY.md, \"Restore\"."), "{why}");
     let mut pepper_gone = there(|_| ())?;
     lose(&mut pepper_gone, HASHER, "IDENT_PEPPER_1");
     assert!(refused(&mut pepper_gone, FIRST).contains("without a pepper"));
@@ -1007,11 +1108,11 @@ fn what_is_not_safe_is_refused_with_a_word_on_what_to_do() -> Result<(), String>
     unknown.dns = None;
     assert!(refused(&mut unknown, FIRST).contains("Temporary failure"));
     let mut several = Fake::new();
-    several.accounts = Some(r#"{"accounts":[{"id":"a1","name":"Ada"},{"id":"b2","name":"Bo"}]}"#);
+    several.accounts = Some(r#"[{"id":"a1","name":"Ada"},{"id":"b2","name":"Bo"}]"#);
     assert!(refused(&mut several, FIRST).contains("--account b2  Bo"));
     run(&mut several, &format!("{FIRST} --account a1"))?;
     let mut blind = Fake::new();
-    blind.accounts = Some(r#"{"accounts":[]}"#);
+    blind.accounts = Some("[]");
     assert!(refused(&mut blind, FIRST).contains("the right Account Settings: Read"));
     Ok(())
 }
@@ -1162,6 +1263,11 @@ fn a_refused_list_names_the_client_and_the_member() {
             r#""machines": [{"client_id": "nightly-notes", "jwks": {"keys": []}, "resources": []}], "clients": ["#,
             "jwks of program 1 is not one that can be taken. That is nightly-notes.",
         ),
+        (
+            "[\"family\", \"friends\"]",
+            "\"everybody\"",
+            "groups of client 1 is \"everybody\", and no application is open to everybody any more. Write the names of groups, as in [\"family\"], and put into those groups whom you let in. That is app-0.",
+        ),
     ] {
         let mut machine = Fake::new();
         let text = list(2).replace(from, to);
@@ -1172,24 +1278,48 @@ fn a_refused_list_names_the_client_and_the_member() {
 }
 
 #[test]
+fn a_deployed_list_that_lets_in_everybody_stops_the_update_before_it_changes_anything()
+-> Result<(), String> {
+    let mut machine = Fake::new();
+    machine.files.insert("list.json".to_owned(), list(2));
+    run(&mut machine, &format!("{FIRST} --clients list.json"))?;
+    let main = machine.workers.get_mut(MAIN).ok_or("no Worker")?;
+    let deployed = main.variables.get_mut("IDENT_CLIENTS").ok_or("no list")?;
+    *deployed = deployed.replacen(r#"["family","friends"]"#, r#""everybody""#, 1);
+    machine.built = 0;
+    let why = refused(&mut machine, "--yes");
+    for words in [
+        "That is app-0.",
+        "Write the names of groups",
+        "run this again with --clients FILE",
+        "Nothing was changed.",
+    ] {
+        assert!(why.contains(words), "{words}: {why}");
+    }
+    run(&mut machine, "--clients list.json --yes")
+}
+
+#[test]
 fn the_plan_names_what_nobody_can_enter_and_the_commit() -> Result<(), String> {
     let mut machine = Fake::new();
     let groups = "[\"family\", \"friends\"]";
     let closed = list(4)
         .replacen(&format!("      \"groups\": {groups},\n"), "", 1)
-        .replacen(groups, "[]", 1)
-        .replacen(groups, "\"everybody\"", 1);
+        .replacen(groups, "[]", 1);
     machine.files.insert("list.json".to_owned(), closed);
     machine.commit = Some("8d3ef72");
     run(&mut machine, &format!("{FIRST} --clients list.json"))?;
     let word = "since the list names no groups for them: app-0, app-1. ";
     assert!(machine.said.contains(word), "{}", machine.said);
     assert!(machine.said.contains("Commit        8d3ef72\n"));
+    let unseen = "A service in no group is seen by nobody.";
+    assert!(!machine.said.contains(unseen), "a first deploy has none");
     machine.said.clear();
     machine.commit = None;
     run(&mut machine, "--yes")?;
     assert!(machine.said.contains(word), "{}", machine.said);
     assert!(machine.said.contains("Commit        not known"));
+    assert!(machine.said.contains(unseen));
     machine.said.clear();
     machine.files.insert("list.json".to_owned(), list(1));
     run(&mut machine, "--clients list.json --yes")?;
@@ -1252,8 +1382,7 @@ fn the_name_is_the_address_until_one_is_given_and_then_stays() -> Result<(), Str
         ("--address id.example.org --yes", "Hearth"),
     ] {
         run(&mut machine, flags)?;
-        let text = machine.files.get(MAIN_JSON).cloned().unwrap_or_default();
-        let (_, vars) = config(&text);
+        let vars = sent(&machine).variables;
         let shown = vars.get("IDENT_SERVICE_NAME").map(String::as_str);
         assert_eq!(shown, Some(name), "{flags}");
     }
@@ -1308,19 +1437,23 @@ fn the_region_is_asked_for_once_and_stays_until_another_is_given() -> Result<(),
 }
 
 #[test]
-fn a_dry_run_reads_and_changes_no_account() -> Result<(), String> {
+fn a_dry_run_without_a_token_shows_what_it_would_send_and_asks_nobody() -> Result<(), String> {
     let mut machine = Fake::new();
+    machine.token = None;
     run(
         &mut machine,
         "--address id.example.org --name Hearth --dry-run",
     )?;
-    let calls = [HASHER_JSON, MAIN_JSON].map(|path| format!("deploy --dry-run {path}"));
-    assert_eq!(machine.changes, calls);
-    let all = [HASHER_JSON, MAIN_JSON]
-        .map(|path| format!("deploy --dry-run --config {path} --env "))
-        .concat();
-    assert_eq!(machine.arguments, all);
-    assert!(machine.said.contains("a first deploy asks"));
+    assert!(machine.requests.is_empty() && machine.arguments.is_empty());
+    for word in [
+        "a first deploy asks",
+        "The Worker ident-hasher would be sent",
+        "\"text\": \"https://id.example.org\"",
+        "t/worker/worker/index_bg.wasm",
+        "17 * * * *; 41 7,8,9 * * *",
+    ] {
+        assert!(machine.said.contains(word), "{word}: {}", machine.said);
+    }
     assert!(machine.workers.is_empty() && machine.links().is_empty());
     assert!(!machine.files.keys().any(|path| path.starts_with("h/")));
     Ok(())
@@ -1359,29 +1492,42 @@ fn a_deployment_made_again_gets_the_keys_of_its_file() -> Result<(), String> {
 }
 
 #[test]
+fn a_keys_file_in_the_form_of_0_1_1_that_the_age_program_sealed_opens() -> Result<(), String> {
+    let (line, armor) = SEALED_BY_AGE.split_once('\n').ok_or("no line")?;
+    let mut machine = Fake::new();
+    line.clone_into(&mut machine.paper);
+    machine.files.insert(KEYS.to_owned(), armor.to_owned());
+    run(&mut machine, FIRST)?;
+    for (worker, name, key) in [(HASHER, PEPPER, [1; 32]), (MAIN, KEK, [2; 32])] {
+        assert_eq!(machine.secret(worker, name), Some(&b64url_encode(&key)));
+    }
+    Ok(())
+}
+
+#[test]
 fn a_mistyped_line_is_asked_for_again_and_none_ends_the_run() -> Result<(), String> {
     let mut machine = Fake::new();
     machine.slips = vec![
-        "AGE-SECRET-KEY-PQ-1QZ0".to_owned(),
-        "age-secret-key-pq-1 qq 0".to_owned(),
+        |line| format!("{}!", line.get(..20).unwrap_or_default()),
+        |line| line.to_ascii_lowercase().replace('q', " q "),
     ];
     run(&mut machine, FIRST)?;
     let word = "first 20 characters are right";
     assert_eq!(machine.said.matches(word).count(), 1, "{}", machine.said);
+    assert_eq!(machine.said.matches("That is not the line").count(), 1);
 
     machine.workers.clear();
-    machine.lines.push(format!("{LINE}QQ1"));
-    machine.slips = vec!["mistyped".to_owned(), format!("{LINE}QQ1")];
+    machine.slips = vec![|line| line.replacen("-PQ-1", "-PQ-1Q", 1), |_| old_line()];
     run(&mut machine, FIRST)?;
     let word = "That line does not open the file";
     assert_eq!(machine.said.matches(word).count(), 2, "{}", machine.said);
 
     machine.workers.clear();
     machine.built = 0;
-    machine.slips = vec![String::new()];
+    machine.slips = vec![|_| String::new()];
     assert!(refused(&mut machine, FIRST).contains("If the paper is lost"));
     let mut machine = Fake::new();
-    machine.slips = vec!["mistyped".to_owned(), String::new()];
+    machine.slips = vec![|_| "mistyped".to_owned(), |_| String::new()];
     assert!(refused(&mut machine, FIRST).contains("opens nothing: throw it away"));
     Ok(())
 }
@@ -1392,22 +1538,12 @@ fn a_run_without_what_the_keys_file_needs_changes_nothing() -> Result<(), String
     alone.alone = true;
     assert!(refused(&mut alone, FIRST).contains("at a terminal"));
     assert!(alone.lines.is_empty());
-    let mut missing = Fake::new();
-    missing.no_age = true;
-    assert!(refused(&mut missing, FIRST).contains("age-keygen does not start"));
-    for (argument, word) in [
-        ("-pq", "made no key"),
-        ("-e", "did not seal"),
-        ("-d", "does not open again"),
-    ] {
-        let mut failing = Fake::new();
-        failing.age_fails = Some(argument);
-        assert!(refused(&mut failing, FIRST).contains(word), "{argument}");
-    }
+    let mut spoilt = Fake::new();
+    spoilt.spoils = true;
+    assert!(refused(&mut spoilt, FIRST).contains("does not open again"));
 
     let mut machine = founded()?;
     machine.alone = true;
-    machine.no_age = true;
     run(&mut machine, "--yes")?;
     assert!(!machine.said.contains("no keys file"), "{}", machine.said);
     machine.remove(FOLDER);
@@ -1415,7 +1551,6 @@ fn a_run_without_what_the_keys_file_needs_changes_nothing() -> Result<(), String
     assert!(machine.said.contains("no keys file"), "{}", machine.said);
 
     machine.alone = false;
-    machine.no_age = false;
     machine.built = 0;
     machine.workers.remove(MAIN);
     let why = refused(&mut machine, FIRST);
@@ -1438,9 +1573,8 @@ fn a_keys_file_of_another_deployment_or_another_maker_is_refused() -> Result<(),
         let mut machine = founded()?;
         machine.workers.clear();
         machine.built = 0;
-        for (_, text) in &mut machine.sealed {
-            *text = change(text);
-        }
+        let text = machine.unsealed(KEYS).ok_or("not opened")?;
+        machine.seal(KEYS, &change(&text));
         Ok::<_, String>(refused(&mut machine, FIRST))
     };
     assert!(
@@ -1459,11 +1593,11 @@ fn a_keys_file_of_another_deployment_or_another_maker_is_refused() -> Result<(),
     let keys = Keys {
         peppers: [(1, "a".to_owned())].into(),
         keks: [(1, "b".to_owned())].into(),
-        recipient: "age1pq0".to_owned(),
+        recipient: other.recipient(),
         ..Keys::default()
     };
     let text = written(&keys, "id.example.net", "2026-12-27", &other.paper);
-    other.sealed = vec![("age1pq0".to_owned(), text)];
+    other.seal(KEYS, &text);
     let why = refused(&mut other, FIRST);
     assert!(
         why.contains("of id.example.net and not of id.example.org"),
@@ -1482,18 +1616,15 @@ fn a_later_keys_file_has_the_newest_keys_and_must_agree_with_the_older() -> Resu
         let mut machine = Fake::new();
         machine.files.extend(first.files.clone());
         machine.lines.clone_from(&first.lines);
-        machine.sealed.clone_from(&first.sealed);
         machine.paper.clone_from(&first.paper);
         let keys = Keys {
             peppers: [(1, pepper.clone())].into(),
             keks: [(1, one.to_owned()), (2, "second".to_owned())].into(),
-            recipient: "age1pq0".to_owned(),
+            recipient: machine.recipient(),
             ..Keys::default()
         };
         let text = written(&keys, "id.example.org", "2026-12-28", &machine.paper);
-        machine.sealed.push(("age1pq0".to_owned(), text));
-        let file = format!("{FOLDER}/keys-2.age");
-        machine.files.insert(file, "sealed 1".to_owned());
+        machine.seal(&format!("{FOLDER}/keys-2.age"), &text);
         machine
     };
     let mut machine = again(&kek);
@@ -1509,9 +1640,8 @@ fn a_later_keys_file_has_the_newest_keys_and_must_agree_with_the_older() -> Resu
     let why = refused(&mut again("other"), FIRST);
     assert!(why.contains("do not have the same keys"), "{why}");
     let mut machine = again(&kek);
-    if let Some((recipient, _)) = machine.sealed.first_mut() {
-        "age1pq9".clone_into(recipient);
-    }
+    let other = age_armor(&sealed(&old_line(), b"of another deployment"));
+    machine.files.insert(KEYS.to_owned(), other);
     let why = refused(&mut machine, FIRST);
     assert!(
         why.contains("and not h/ident-backup/id.example.org/keys-1.age"),
@@ -1527,7 +1657,6 @@ fn a_folder_that_is_not_of_the_deployed_keys_is_named() -> Result<(), String> {
     let stopped = deploy(&mut first, "t", &asked(FIRST));
     assert!(stopped.is_err_and(|why| why.contains(AGAIN)));
     let mut second = Fake::new();
-    second.lines.push(String::new());
     run(&mut second, FIRST)?;
     let word = "is not that of the deployed keys";
     run(&mut second, "--yes")?;
@@ -1555,19 +1684,20 @@ fn a_flag_is_known_and_has_its_value() {
 #[test]
 fn a_login_that_may_not_read_the_buckets_is_told_what_to_do_and_changes_nothing() {
     let mut machine = Fake::new();
-    machine.no_right = true;
+    machine.broken = (
+        1,
+        "/r2/",
+        "{\"success\":false,\"errors\":[{\"code\":10000,\"message\":\"Authentication error\"}],\"messages\":[],\"result\":null}\n403",
+    );
     let said = run(&mut machine, FIRST).err().unwrap_or_default();
-    assert!(said.starts_with("Cloudflare does not let this login read the R2 buckets. Nothing was changed. If you use an API token, give it the permission to edit Workers R2 Storage. If you used `wrangler login`, run it again"), "{said}");
-    assert!(said.contains("[code: 10000]"), "{said}");
+    assert!(said.starts_with("The R2 buckets could not be read. The token needs the right Workers R2 Storage: Edit. Nothing was changed."), "{said}");
+    assert!(said.contains("Authentication error (code 10000)"), "{said}");
     assert!(machine.changes.is_empty(), "{:?}", machine.changes);
 }
 
 #[test]
 fn an_account_without_r2_is_deployed_without_backups_until_it_has_it() -> Result<(), String> {
-    let binds = |machine: &Fake| {
-        let text = machine.files.get(MAIN_JSON).cloned().unwrap_or_default();
-        config(&text).0.contains("r2_buckets")
-    };
+    let binds = |machine: &Fake| binds(machine, "BACKUPS", "r2_bucket");
     let mut machine = Fake::new();
     machine.no_r2 = true;
     run(&mut machine, FIRST)?;
@@ -1577,8 +1707,11 @@ fn an_account_without_r2_is_deployed_without_backups_until_it_has_it() -> Result
             .contains("Backups       none: this account has no R2 yet")
     );
     assert!(!binds(&machine) && !machine.bucket && machine.link_opens());
+    if let Some(main) = machine.workers.get_mut(MAIN) {
+        main.secrets.insert(MARK.to_owned(), "yes".to_owned());
+    }
     machine.no_r2 = false;
-    for (changes, makes) in [(3, true), (2, false)] {
+    for (changes, makes) in [(9, true), (8, false)] {
         run(&mut machine, "--yes")?;
         assert_eq!(machine.changes.len(), changes);
         assert_eq!(machine.said.contains("It makes the bucket"), makes);
@@ -1602,13 +1735,22 @@ fn backed_up() -> Result<Fake, String> {
     let mut machine = founded()?;
     let (name, text) = ("nightly/2026-12-27.age", "sealed rows");
     let note = format!(
-        r#"{{"address":"https://id.example.org","recipient":"age1pq0","name":"{name}","time":1798357260,"bytes":11,"sha256":"{}","kek":1,"mac":""}}"#,
+        r#"{{"address":"https://id.example.org","recipient":"{}","name":"{name}","time":1798357260,"bytes":11,"sha256":"{}","kek":1,"mac":""}}"#,
+        machine.recipient(),
         hashed(text)
     );
-    machine.objects.insert(name.to_owned(), text.to_owned());
-    machine.objects.insert("latest.json".to_owned(), note);
+    machine.objects.insert(name.to_owned(), text.into());
+    machine
+        .objects
+        .insert("latest.json".to_owned(), note.into());
     machine.said.clear();
     Ok(machine)
+}
+
+fn download(machine: &mut Fake, account: Option<&str>) -> Result<String, String> {
+    let account = Account::of(machine, account)?;
+    let latest = newest(machine, &account)?;
+    copy(machine, &account, &latest)
 }
 
 const COPY: &str = "h/ident-backup/id.example.org/backup-2026-12-27.age";
@@ -1618,13 +1760,13 @@ fn the_last_backup_is_copied_whole_beside_the_keys_file() -> Result<(), String> 
     let mut machine = backed_up()?;
     let mut files = machine.files.clone();
     files.insert(COPY.to_owned(), "sealed rows".to_owned());
-    download(&mut machine, "t", Some("a1"))?;
+    download(&mut machine, Some("a1"))?;
     assert!(machine.said.contains(&format!("Done: {COPY}")));
     assert_eq!(machine.files, files);
-    download(&mut machine, "t", None)?;
+    download(&mut machine, None)?;
     assert!(machine.said.contains("already and whole"));
     machine.files.insert(COPY.to_owned(), "another".to_owned());
-    let why = download(&mut machine, "t", None).err().unwrap_or_default();
+    let why = download(&mut machine, None).err().unwrap_or_default();
     assert!(why.contains("left as it is"), "{why}");
     assert_eq!(machine.files.get(COPY).map(String::as_str), Some("another"));
     Ok(())
@@ -1635,8 +1777,9 @@ fn a_backup_that_is_not_whole_or_not_of_this_folder_leaves_no_file() -> Result<(
     let changed = |from: &str, to: &str| {
         let mut machine = backed_up()?;
         if let Some(note) = machine.objects.get_mut("latest.json") {
-            assert!(note.contains(from));
-            *note = note.replace(from, to);
+            let text = String::from_utf8_lossy(note);
+            assert!(text.contains(from));
+            *note = text.replace(from, to).into();
         }
         Ok::<_, String>(machine)
     };
@@ -1644,12 +1787,11 @@ fn a_backup_that_is_not_whole_or_not_of_this_folder_leaves_no_file() -> Result<(
     none.objects.clear();
     let mut cut = backed_up()?;
     cut.objects
-        .insert("nightly/2026-12-27.age".to_owned(), "sealed row".to_owned());
+        .insert("nightly/2026-12-27.age".to_owned(), "sealed row".into());
     let mut other_bytes = backed_up()?;
-    other_bytes.objects.insert(
-        "nightly/2026-12-27.age".to_owned(),
-        "Sealed rows".to_owned(),
-    );
+    other_bytes
+        .objects
+        .insert("nightly/2026-12-27.age".to_owned(), "Sealed rows".into());
     let mut gone = backed_up()?;
     gone.objects.remove("nightly/2026-12-27.age");
     let mut no_folder = backed_up()?;
@@ -1658,9 +1800,9 @@ fn a_backup_that_is_not_whole_or_not_of_this_folder_leaves_no_file() -> Result<(
         (none, "names no backup"),
         (cut, "not the whole backup"),
         (other_bytes, "not the whole backup"),
-        (gone, "was not copied"),
+        (gone, "nightly/2026-12-27.age and does not have it"),
         (no_folder, "no keys file for id.example.org"),
-        (changed("age1pq0", "age1pq1")?, "another secret line"),
+        (changed("\"age1pq1", "\"age1pq2")?, "another secret line"),
         (changed("https://id", "https://../id")?, "damaged"),
         (changed("https://id", "http://id")?, "damaged"),
         (changed("id.example.org", "")?, "damaged"),
@@ -1676,10 +1818,83 @@ fn a_backup_that_is_not_whole_or_not_of_this_folder_leaves_no_file() -> Result<(
         ),
     ] {
         let files = machine.files.clone();
-        let why = download(&mut machine, "t", None).err().unwrap_or_default();
+        let why = download(&mut machine, None).err().unwrap_or_default();
         assert!(why.contains(word), "{word}: {why}");
         assert_eq!(machine.files, files, "{word}");
     }
+    Ok(())
+}
+
+#[test]
+fn only_a_bucket_without_the_note_names_no_backup() -> Result<(), String> {
+    const NO_KEY: &str = r#"{"success":false,"errors":[{"code":10007,"message":"no"}]}"#;
+    let none = "names no backup";
+    let without = |change: fn(&mut Fake)| {
+        let mut machine = backed_up()?;
+        change(&mut machine);
+        Ok::<_, String>(machine)
+    };
+    let mut cases = vec![
+        (without(|machine| machine.objects.clear())?, none),
+        (without(|machine| machine.bucket = false)?, "has no bucket"),
+        (without(|machine| machine.no_r2 = true)?, "has no R2"),
+    ];
+    let broken = format!("{NO_KEY}\n500");
+    for (part, first) in [
+        ("/latest.json", "could not be read"),
+        ("/nightly/", "not copied"),
+    ] {
+        for (instead, word) in [
+            (requests::NO_RIGHT, "Workers R2 Storage: Read"),
+            ("<html>\n403", "lacks a right"),
+            ("<html>\n404", "refused this with 404"),
+            (broken.as_str(), "no good answer (status 500)"),
+            ("\n000", "no good answer (status 000)"),
+            ("{}\n429", "Wait five minutes"),
+        ] {
+            let mut machine = backed_up()?;
+            machine.broken = (1, part, instead.to_owned().leak());
+            cases.push((machine, word));
+            let mut machine = backed_up()?;
+            machine.broken = (1, part, instead.to_owned().leak());
+            cases.push((machine, first));
+        }
+    }
+    for (mut machine, word) in cases {
+        let files = machine.files.clone();
+        let why = download(&mut machine, None).err().unwrap_or_default();
+        assert!(why.contains(word), "{word}: {why}");
+        assert_eq!(why.contains(none), word == none, "{word}: {why}");
+        assert_eq!(machine.files, files, "{word}");
+    }
+    Ok(())
+}
+
+#[test]
+fn a_backup_whose_connection_breaks_leaves_no_file_and_is_copied_by_the_next_run()
+-> Result<(), String> {
+    let mut machine = backed_up()?;
+    let note = machine.objects.get("latest.json").map_or(0, Vec::len);
+    // the note is shorter than where it breaks, and arrives whole
+    let long = "r".repeat(note + 9);
+    let text = String::from_utf8_lossy(machine.objects.get("latest.json").ok_or("no note")?);
+    let text = text.replace("\"bytes\":11", &format!("\"bytes\":{}", long.len()));
+    let text = text.replace(&hashed("sealed rows"), &hashed(&long));
+    machine
+        .objects
+        .insert("latest.json".to_owned(), text.into());
+    machine
+        .objects
+        .insert("nightly/2026-12-27.age".to_owned(), long.clone().into());
+    let files = machine.files.clone();
+    machine.breaks_at = Some(note + 4);
+    let why = download(&mut machine, None).err().unwrap_or_default();
+    assert!(why.contains("no good answer (status 200)"), "{why}");
+    assert!(why.contains("bytes missing"), "{why}");
+    assert_eq!(machine.files, files);
+    machine.breaks_at = None;
+    download(&mut machine, None)?;
+    assert_eq!(machine.files.get(COPY), Some(&long));
     Ok(())
 }
 

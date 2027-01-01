@@ -627,10 +627,11 @@ fn decide(
     let other = authn
         .zip(rest.hint.as_ref())
         .is_some_and(|((sub, ..), hint)| sub != hint);
+    let unmet = authn.is_some_and(|(.., session)| client.unmet(session.as_ref()).is_some());
     let fresh = rest.prompt.login || stale;
     let ready = granted(client, remembered, &request.scopes, request.force_consent);
     match authn {
-        Some(who) if !fresh && !other && !rest.prompt.select_account => {
+        Some(who) if !fresh && !other && !unmet && !rest.prompt.select_account => {
             let (rctx, rparsed, rwho) = (ctx.clone(), parsed.clone(), who.clone());
             let again = move |groups| load(rctx, rparsed, Some(rwho), Some(groups));
             match entry(client, who, groups, again) {

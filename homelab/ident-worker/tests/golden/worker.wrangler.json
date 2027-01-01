@@ -1,0 +1,122 @@
+{
+  "main": "entry.mjs",
+  "compatibility_date": "2026-11-20",
+  "no_bundle": true,
+  "rules": [
+    {
+      "type": "ESModule",
+      "globs": [
+        "*.mjs",
+        "*.js"
+      ]
+    },
+    {
+      "type": "CompiledWasm",
+      "globs": [
+        "*.wasm"
+      ],
+      "fallthrough": false
+    }
+  ],
+  "workers_dev": false,
+  "preview_urls": false,
+  "observability": {
+    "enabled": true,
+    "redact_query_string": true,
+    "logs": {
+      "enabled": true,
+      "invocation_logs": false
+    },
+    "traces": {
+      "enabled": false
+    }
+  },
+  "compatibility_flags": [
+    "webcrypto_modern_algorithms",
+    "global_fetch_strictly_public"
+  ],
+  "services": [
+    {
+      "binding": "HASHER",
+      "service": "ident-hasher"
+    }
+  ],
+  "triggers": {
+    "crons": [
+      "17 * * * *",
+      "41 7,8,9 * * *"
+    ]
+  },
+  "queues": {
+    "producers": [
+      {
+        "binding": "FOLLOWUPS",
+        "queue": "ident-followups"
+      },
+      {
+        "binding": "LOGOUTS",
+        "queue": "logout-notices"
+      },
+      {
+        "binding": "OPERATOR_ANSWERS",
+        "queue": "operator-answers"
+      }
+    ],
+    "consumers": [
+      {
+        "queue": "ident-followups",
+        "max_batch_size": 10,
+        "max_batch_timeout": 1,
+        "max_retries": 100,
+        "retry_delay": 900
+      },
+      {
+        "queue": "logout-notices",
+        "max_batch_size": 5,
+        "max_batch_timeout": 1,
+        "max_retries": 100,
+        "retry_delay": 900
+      },
+      {
+        "queue": "operator-commands",
+        "max_batch_size": 1,
+        "max_batch_timeout": 1,
+        "max_concurrency": 1,
+        "max_retries": 5,
+        "retry_delay": 20
+      }
+    ]
+  },
+  "ratelimits": [
+    {
+      "name": "LIMIT_LOGIN",
+      "namespace_id": "942582365",
+      "simple": {
+        "limit": 30,
+        "period": 60
+      }
+    }
+  ],
+  "durable_objects": {
+    "bindings": [
+      {
+        "name": "ACCOUNTS",
+        "class_name": "IdentAccount"
+      },
+      {
+        "name": "PROVIDER",
+        "class_name": "IdentProvider"
+      }
+    ]
+  },
+  "exports": {
+    "IdentAccount": {
+      "type": "durable-object",
+      "storage": "sqlite"
+    },
+    "IdentProvider": {
+      "type": "durable-object",
+      "storage": "sqlite"
+    }
+  }
+}

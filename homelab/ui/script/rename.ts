@@ -18,11 +18,12 @@ export const renaming = (save: (name: string) => void): { called: (name: string 
         event.preventDefault();
         save(field.value);
     });
-    byId('naming').addEventListener('keydown', ({ key }) => {
-        if (key !== 'Escape') return;
+    const closed = (): void => {
         opened(false);
         byId('rename').focus();
-    });
+    };
+    byId('naming').addEventListener('keydown', ({ key }) => key === 'Escape' && closed());
+    byId('naming').querySelector('[type="button"]')?.addEventListener('click', closed);
     return {
         called: (name, account) => {
             byId('rename').hidden = name === null;

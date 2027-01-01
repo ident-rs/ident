@@ -1,9 +1,11 @@
-use ident_accounts::{AuditCursor, Core, Key, Refusal, Untold};
+use ident_accounts::{
+    AuditCursor, Core, Group, Key, Membership, Refusal, Regroup, Regrouped, Untold,
+};
 use ident_oidc_provider::Ended;
 
 use crate::world;
 
-use world::office::{ADA, CHANGES, NOBODY, Office, Op, Person, acct, due_row};
+use world::office::{ADA, BOSS, CHANGES, NOBODY, Office, Op, Person, acct, due_row, note};
 use world::{Any, Check, NOW, World, at, ok};
 
 const SWEPT: u64 = NOW + 600;
@@ -115,6 +117,20 @@ fn a_session_that_a_login_replaces_ends_and_is_told_of_with_no_word_in_the_log()
 }
 
 #[test]
+fn the_applications_are_told_of_the_session_an_admin_ended_and_not_of_the_admins() -> Check {
+    let mut office = Office::new()?;
+    let (w, boss) = (&mut office.w, &office.boss);
+    let own = ident_base::b64url_encode(&[ADA; 16]);
+    let session = ident_accounts::SessionId::parse(&own)?;
+    let step = w
+        .core
+        .user_session_end(boss, &acct(ADA)?, &session, at(NOW));
+    ok(w.drive(step)?.0.into_parts().0)?;
+    assert_eq!(seen(w)?, Some((vec![own], true)));
+    Ok(())
+}
+
+#[test]
 fn a_loss_while_another_is_told_of_stays() -> Check {
     let mut office = Office::new()?;
     let (w, boss) = (&mut office.w, &office.boss);
@@ -215,5 +231,57 @@ fn a_deleted_account_is_looked_at_until_its_applications_are_told() -> Check {
     assert!(untold(w, NOBODY)?.is_none());
     let gone = op("disable")?(w, boss, &acct(ADA)?, NOW, None)?;
     assert_eq!(gone, Some(Refusal::Missing));
+    Ok(())
+}
+
+#[test]
+fn a_renamed_group_is_kept_and_nobody_told_and_a_removed_one_is_lost() -> Check {
+    let named = |name| Group::parse(name);
+    let (staff, crew) = (named("staff")?, named("crew")?);
+    for (held, to, left, told) in [
+        (
+            &["admins", "staff"][..],
+            Some(&crew),
+            &["admins", "crew"][..],
+            false,
+        ),
+        (&["crew", "staff"], Some(&crew), &["crew"], false),
+        (&["admins", "staff"], None, &["admins"], true),
+    ] {
+        let mut office = Office::new()?;
+        let w = &mut office.w;
+        let ada = |groups| Person {
+            groups,
+            ..Person::new("ada", 0)
+        };
+        w.person(ADA, &ada(held))?;
+        let mut expected = w.rows();
+        let regroup = Regroup::new(staff.clone(), to.cloned());
+        let (ada_id, boss) = (acct(ADA)?, acct(BOSS)?);
+        let in_staff = |w: &mut World| -> Any<Membership> {
+            let step = Core::membership(&ada_id, staff.clone(), at(NOW));
+            ok(w.drive(step)?.0.into_parts().0)
+        };
+        let Membership::Held(seen) = in_staff(w)? else {
+            return Err("not in the group".into());
+        };
+        let step = || Core::regroup(&ada_id, seen, regroup.clone(), &boss, at(NOW));
+        let followed = ok(w.drive(step())?.0.into_parts().0)?;
+        assert_eq!(followed, Regrouped::Followed);
+        let now = w.rows();
+        assert_eq!(now.contains_key(&Key::Untold(acct(ADA)?)), told);
+        expected.insert(Key::Identity(acct(ADA)?), ada(left).row()?);
+        note(&mut expected, &acct(ADA)?, &[19], (Some(BOSS), None, None))?;
+        let losses = |key: &Key| matches!(key, Key::Untold(_) | Key::Due(_));
+        let rest = now.clone().into_iter().filter(|(key, _)| !losses(key));
+        assert_eq!(
+            rest.collect::<Vec<_>>(),
+            expected.into_iter().collect::<Vec<_>>()
+        );
+        let again = w.drive(step())?.0.into_parts().0;
+        assert_eq!(again, Err(Refusal::Changed));
+        assert_eq!(in_staff(w)?, Membership::Absent);
+        assert_eq!(w.rows(), now);
+    }
     Ok(())
 }

@@ -3,8 +3,8 @@ use std::ops::Deref;
 use ident_host::{Left, MAX_NAMED, Order, Reply, Rewrapped, SecretKind};
 
 use super::keys_file::{add, marks};
-use super::operate::{Channel, Opened, agreed, refused, vouched, when};
-use super::{AGAIN, Asked, BULK, HASHER, MAIN, Secrets, commit, deleting, deploy, secrets};
+use super::operate::{Channel, Opened, agreed, refused, stranger, vouched, when};
+use super::{AGAIN, Asked, HASHER, MAIN, Secrets, commit, deleting, deploy_to, step};
 use crate::machine::Machine;
 
 fn called(kind: SecretKind) -> (&'static str, &'static str) {
@@ -94,7 +94,7 @@ This replaces the {called}. The new one goes into a new keys file first. Then th
     }
     let next = filed(of, kind);
     let name = format!("{}{next}", kind.prefix());
-    let there = secrets(machine, Some(&of.account), &of.bare, worker, AGAIN)?;
+    let there = of.account.secrets(machine, worker, AGAIN)?;
     if there.iter().flatten().any(|one| *one == name) {
         return Err(format!(
             "Another run gave the deployment a {called} of this version meanwhile, so this one left it. {AGAIN}"
@@ -104,12 +104,16 @@ This replaces the {called}. The new one goes into a new keys file first. Then th
     if kind == SecretKind::Pepper {
         let given = Secrets::newest(kind, &of.keys.peppers);
         let Secrets(given) = given.ok_or("The keys file has no pepper.")?;
-        of.change(machine, &what, &BULK, &given)?;
+        step(machine, &what, |machine| {
+            let given = given.iter().map(|(name, text)| (name, Some(text)));
+            of.account.change_secrets(machine, worker, given)
+        })?;
         of.peppers.push(next);
     } else {
         let value = of.keys.keks.get(&next).cloned().unwrap_or_default();
-        let args = ["secret", "put", &name, "--name", worker];
-        of.change(machine, &what, &args, &value)?;
+        step(machine, &what, |machine| {
+            of.account.put_secret(machine, worker, &name, &value)
+        })?;
         of.keks.push(next);
     }
     Ok(())
@@ -154,7 +158,7 @@ fn kek(machine: &mut impl Machine, of: &Opened, next: u32) -> Result<(), String>
     let damaged = walk.keys.shut + walk.keys.lost + walk.accounts.shut + walk.accounts.lost;
     if damaged > 0 {
         return Err(format!(
-            "{} signing keys and {} one-time-code keys open with no key that the deployment has, so the old one stays until none is left. Both keys stay, and everything else works. A person among them signs in with a passkey, or by a recovery, and sets up password and code anew. Replace such a signing key with ident replace-key. Then run this again.{}",
+            "{} signing keys and {} one-time-code keys open with no key that the deployment has, so the old one stays until none is left. Both keys stay, and everything else works. A person among them signs in with a passkey, or by a recovery, and sets up password and code anew. Replace such a signing key with ident cloudflare replace-key. Then run this again.{}",
             walk.keys.shut + walk.keys.lost,
             walk.accounts.shut + walk.accounts.lost,
             walk.named(Left::Shut)
@@ -191,7 +195,7 @@ fn pepper(
         let left: u32 = walk.peppers.values().sum();
         if left > 0 {
             machine.say(&format!(
-                "\n{left} passwords are under the old pepper. Each moves when its person signs in with it, and everything works meanwhile. Run `ident rotate pepper` again now and then: it finishes once there is none left. Somebody who uses a passkey alone can remove the password on the account page.{}",
+                "\n{left} passwords are under the old pepper. Each moves when its person signs in with it, and everything works meanwhile. Run `ident cloudflare rotate pepper` again now and then: it finishes once there is none left. Somebody who uses a passkey alone can remove the password on the account page.{}",
                 walk.named(Left::Password)
             ));
             return Ok(());
@@ -216,10 +220,13 @@ fn pepper(
 }
 
 fn vouch(machine: &mut impl Machine, of: &Opened, version: u32) -> Result<(), String> {
-    let names = secrets(machine, Some(&of.account), &of.bare, HASHER, AGAIN)?;
+    let names = of.account.secrets(machine, HASHER, AGAIN)?;
     match vouched(&names.unwrap_or_default(), &of.keys, version) {
         Some(true) => Ok(()),
-        Some(false) => Err(format!("{} Both peppers stay.", of.stranger(version))),
+        Some(false) => Err(format!(
+            "{} Both peppers stay.",
+            stranger(&of.place, version)
+        )),
         None => Err(format!(
             "Nothing at Cloudflare says whether the pepper {version} of the deployment is the one in your keys files, since no command of this version put it there. So both peppers stay, and everything works."
         )),
@@ -249,12 +256,11 @@ fn list(
         );
     }
     let asked = Asked {
-        account: Some(of.account.id.clone()),
         yes: true,
         peppers: Some(versions.to_owned()),
         ..Asked::default()
     };
-    deploy(machine, target, &asked)
+    deploy_to(machine, target, &asked, Some(of.account.clone()))
 }
 
 fn delete(
@@ -266,16 +272,22 @@ fn delete(
     let (called, worker) = called(kind);
     let name = format!("{}{old}", kind.prefix());
     let what = format!("Deleting the old {called}");
-    if kind == SecretKind::Pepper {
-        let held = secrets(machine, Some(&of.account), &of.bare, worker, AGAIN)?;
+    let deleted = if kind == SecretKind::Pepper {
+        let held = of.account.secrets(machine, worker, AGAIN)?;
         let marks = marks(old);
         let mut gone: Vec<_> = held.into_iter().flatten().collect();
         gone.retain(|one| *one == name || one.starts_with(&marks));
-        of.change(machine, &what, &BULK, &deleting(&gone))?;
+        step(machine, &what, |machine| {
+            of.account.change_secrets(machine, worker, deleting(&gone))
+        })
     } else {
-        let args = ["secret", "delete", &name, "--name", worker];
-        of.change(machine, &what, &args, "")?;
-    }
+        step(machine, &what, |machine| {
+            of.account.delete_secret(machine, worker, &name)
+        })
+    };
+    deleted.map_err(|why| {
+        format!("{why} If it then offers to replace the {called}, the old one is gone already and nothing is left to do: answer n.")
+    })?;
     machine.say(&format!(
         "\nDone. The deployment has the new {called} alone. Keep every keys file: a backup from before needs the older ones."
     ));
@@ -289,7 +301,7 @@ fn later(kind: SecretKind, old: u32, clear: u64) -> String {
         _ => KEK,
     };
     format!(
-        "\nThe deployment uses the new {called}. The old one, version {old}, stays until {}, since a mail or a request on its way may still need it. Run `ident rotate {word}` again after that: it looks once more and deletes it. Until then everything works, and nothing hurries.",
+        "\nThe deployment uses the new {called}. The old one, version {old}, stays until {}, since a mail or a request on its way may still need it. Run `ident cloudflare rotate {word}` again after that: it looks once more and deletes it. Until then everything works, and nothing hurries.",
         when(clear)
     )
 }

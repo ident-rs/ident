@@ -17,6 +17,7 @@ const CODES = ['AAAAAA-BBBBBB', 'CCCCCC-DDDDDD'];
 const json = (body) => () => new Response(JSON.stringify(body));
 const problem = (slug, status, headers) => () => new Response(JSON.stringify({ type: `https://ident.rs/problem/${slug}`, title: 'A title', status }), { status, headers });
 const silent = () => Promise.reject(new TypeError('no network'));
+const unlogged = () => new Response(JSON.stringify({ type: 'https://ident.rs/problem/full', title: 'A title', status: 409, reason: 'log', detail: 'A text.' }), { status: 409 });
 const named = (name) => () => Promise.reject(new DOMException('no', name));
 
 const page = (t, { token = TOKEN, credentials = async () => MADE, ...host } = {}) => {
@@ -91,6 +92,7 @@ const enrolments = [
     ['a finish answered rejected', { [FINISH]: problem('rejected', 400) }, 'rejected'],
     ['a finish without an answer', { [FINISH]: silent }, 'lost'],
     ['a finish without room for the passkey', { [FINISH]: problem('full', 409) }, 'full'],
+    ['a finish that the history has no room for', { [FINISH]: unlogged }, 'spent'],
     ['a finish answered malformed', { [FINISH]: problem('malformed', 400) }, 'failed'],
     ['a finish answered limited', { [FINISH]: problem('limited', 429, { 'Retry-After': '60' }) }, 'limited 60'],
     ['a finish without codes', { [FINISH]: json({}) }, 'done'],

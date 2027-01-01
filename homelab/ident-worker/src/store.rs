@@ -1,7 +1,7 @@
 use std::collections::BTreeSet;
 
 use ident_base::{
-    Codec, Conflict, Effect, List, Listed, MAX_EFFECT_SIZE, Page, Purge, Receipt, Row, Rows, Store,
+    Codec, Conflict, Effect, List, Listed, MAX_LOAD_KEYS, Page, Purge, Receipt, Row, Rows, Store,
     StoreKey, UnixTime, Version,
 };
 
@@ -112,7 +112,7 @@ impl<K: StoreKey + Codec, R: Codec> Purge<K, R> for ObjectStore {
 
 impl<K: StoreKey + Codec> List<K> for ObjectStore {
     fn list(&mut self, after: Option<&K>, now: UnixTime) -> Result<Page<K>, Fault> {
-        let limit = i64::try_from(MAX_EFFECT_SIZE + 1).map_err(|_| Fault::Range)?;
+        let limit = i64::try_from(MAX_LOAD_KEYS + 1).map_err(|_| Fault::Range)?;
         let mut bound = vec![Value::Integer(int(now.secs())?)];
         let query = match after {
             None => {

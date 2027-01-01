@@ -1,6 +1,6 @@
 use std::sync::Arc;
 
-use ident_base::{Builder, Digest, Effect, Entropy, Pending, Rows, UnixTime};
+use ident_base::{Builder, Digest, Effect, Entropy, Pending, Rows, Slot, UnixTime};
 use ident_factor::{RecoveryCode, RecoveryCount};
 use ident_webauthn_rp::CredentialId;
 
@@ -16,7 +16,7 @@ use crate::browsers::Browsers;
 use crate::error::Refusal;
 use crate::names::{AccountId, Email, Standing, Username};
 use crate::passkey::passkey_of;
-use crate::session::{Method, Read, done, entries_of, placed, read, session_of};
+use crate::session::{Method, Read, attempts_key, done, entries_of, placed, read, session_of};
 use crate::step::{Followup, Load, Mail, MailTemplate, Next, Outcome, Step};
 use crate::store::{CodesRow, Domain, Identity, Key, Record, Row, UntoldRow};
 
@@ -145,6 +145,7 @@ pub(crate) fn granted(
     }
     if recovers {
         wanted.extend(grant.beside.iter().cloned());
+        wanted.push(attempts_key(account));
     }
     if wanted.iter().any(|key| rows.get(key).is_none()) {
         wanted.extend(held_by.into_iter().map(|(key, _)| key));
@@ -231,9 +232,13 @@ pub(crate) fn granted(
     let builder = stays
         .into_iter()
         .fold(builder, |builder, key| kept(builder, rows, key));
+    // A count of wrong tries that does not read stops no recovery.
+    let tries = recovers.then(|| attempts_key(account));
+    let tries = tries.filter(|key| !matches!(rows.get(key), Some(Slot::Corrupt)));
     let cleared = gone
         .into_iter()
         .chain(&replaced)
+        .chain(&tries)
         .try_fold(builder, |builder, key| cleared(builder, rows, key));
     let Some(builder) = cleared else {
         return done(Err(Refusal::Busy));

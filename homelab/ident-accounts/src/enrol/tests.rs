@@ -28,8 +28,8 @@ use crate::rig::{self, Held, T0, at, config, deciding, digest_of, ok, until_done
 use crate::session::{Caller, Method, finished, renew};
 use crate::step::{BreachRange, Commit, Followup, Load, MailTemplate, Outcome, Signal, Step};
 use crate::store::{
-    AuditRow, Domain, EnrolmentRow, Identity, Key, LinkRow, PasskeyEntry, Record, Row, SessionRow,
-    Stand,
+    AuditRow, Domain, EnrolmentRow, Hold, Identity, Key, LinkRow, LooseRow, PasskeyEntry, Record,
+    Row, SessionRow, Stand,
 };
 use crate::token::{BrowserToken, EnrolToken, LinkToken, SessionToken, SetupToken};
 use crate::{
@@ -40,9 +40,13 @@ use crate::{
 type Check = Result<(), String>;
 
 fn founder(name: &str) -> Result<Founder, String> {
+    founder_at(name, name)
+}
+
+fn founder_at(name: &str, mailbox: &str) -> Result<Founder, String> {
     Ok(Founder::new(
         ok(Username::parse(name))?,
-        ok(Email::parse(&format!("{name}@example.org")))?,
+        ok(Email::parse(&format!("{mailbox}@example.org")))?,
         ok(FullName::parse("Ada"))?,
     ))
 }
@@ -103,10 +107,13 @@ impl World {
     }
 
     fn setup(&mut self, name: &str) -> Result<(Opened, Vec<Signal>), String> {
-        let step = self
-            .core
-            .setup(&self.token, founder(name)?, &self.browser, at(T0));
-        self.run(step, &mut seeded(5))
+        self.setup_as(founder(name)?)
+    }
+
+    fn setup_as(&mut self, founder: Founder) -> Result<(Opened, Vec<Signal>), String> {
+        let step = self.core.setup(&self.token, founder, &self.browser, at(T0));
+        self.round += 1;
+        self.run(step, &mut seeded(self.round))
     }
 
     fn opened(&mut self) -> Result<Enrolment, String> {
@@ -380,6 +387,259 @@ fn setup_twice() -> Check {
     Ok(())
 }
 
+impl World {
+    fn new_link(&mut self, seed: u64) -> Check {
+        self.token = SetupToken::generate(&mut seeded(seed));
+        self.core = core(Some(&self.token))?;
+        Ok(())
+    }
+
+    fn by(&mut self, name: &str) -> Result<Enrolment, String> {
+        ok(self.setup(name)?.0)
+    }
+
+    fn gone(&mut self, why: &str) -> Check {
+        let before = self.rows();
+        for name in ["ada", "grace"] {
+            let (verdict, _) = self.setup(name)?;
+            assert_eq!(verdict.err(), Some(Refusal::Gone), "{why}, {name}");
+            assert_eq!(self.rows(), before, "{why}, {name}");
+        }
+        Ok(())
+    }
+
+    fn finish(&mut self, founder: &Enrolment) -> Result<Authenticator, String> {
+        let device = passkey(3);
+        self.offer(founder.token(), [0x42; 32], T0 + 1)?;
+        let made = registration(&device, &[0x42; 32], true)?;
+        let outcome = self.complete(founder.token(), made, T0 + 2)?;
+        assert_eq!(refusal_of(&outcome), None);
+        Ok(device)
+    }
+
+    /// Runs a setup until its commit after the first `applied`.
+    fn stopped(&mut self, name: &str, applied: usize) -> Result<Commit<Opened>, String> {
+        let mut step = self
+            .core
+            .setup(&self.token, founder(name)?, &self.browser, at(T0));
+        self.round += 1;
+        let (mut e, mut left) = (seeded(self.round), applied);
+        loop {
+            step = match step {
+                Step::Load(load) => {
+                    let rows = ok(self.store.load(load.keys(), load.now()))?;
+                    load.resume(rows, &mut e)
+                }
+                Step::Commit(commit) if left == 0 => return Ok(commit),
+                Step::Commit(commit) => {
+                    left -= 1;
+                    let result = ok(self.store.apply(commit.effect(), commit.now()))?;
+                    commit.resume(result)
+                }
+                _ => return Err("no further commit".into()),
+            };
+        }
+    }
+
+    fn resumed(&mut self, commit: Commit<Opened>) -> Result<Opened, String> {
+        let result = ok(self.store.apply(commit.effect(), commit.now()))?;
+        self.round += 1;
+        Ok(self.run(commit.resume(result), &mut seeded(self.round))?.0)
+    }
+
+    fn directory(&self) -> BTreeMap<Key, Record> {
+        let mut rows = self.rows();
+        rows.retain(|key, _| key.domain() == Domain::Directory);
+        rows
+    }
+}
+
+fn directory_of(
+    account: &AccountId,
+    name: &str,
+    mailbox: &str,
+) -> Result<BTreeMap<Key, Record>, String> {
+    let rows = [
+        (Key::Founded, Row::Founded(account.clone())),
+        (
+            Key::Username(key_of(name)),
+            Row::Username(Some(account.clone())),
+        ),
+        (
+            Key::Email(key_of(&format!("{mailbox}@example.org"))),
+            Row::Email(account.clone()),
+        ),
+        (
+            Key::Roster(0),
+            Row::Roster(vec![(account.clone(), ok(Username::parse(name))?)]),
+        ),
+    ];
+    Ok(rows
+        .map(|(key, row)| (key, Record::from_row(row)))
+        .into_iter()
+        .collect())
+}
+
+#[test]
+fn a_new_link_takes_over_a_founder_who_never_finished() -> Check {
+    for (name, mailbox) in [
+        ("ada", "ada"),
+        ("grace", "grace"),
+        ("ada", "grace"),
+        ("grace", "ada"),
+    ] {
+        let mut w = World::new()?;
+        let old = w.opened()?;
+        w.offer(old.token(), [0x41; 32], T0 + 1)?;
+        w.new_link(12)?;
+        let new = ok(w.setup_as(founder_at(name, mailbox)?)?.0)?;
+        let account = new.token().account().clone();
+        assert_ne!(&account, old.token().account());
+        assert_eq!(w.directory(), directory_of(&account, name, mailbox)?);
+
+        let own = w.own()?;
+        w.refused(old.token(), &own, T0 + 1)?;
+        let made = registration(&passkey(4), &[0x41; 32], true)?;
+        let outcome = w.complete(old.token(), made, T0 + 2)?;
+        assert_eq!(refusal_of(&outcome), Some(Refusal::Gone));
+        w.new_link(11)?;
+        w.gone("the old link")?;
+
+        let mut device = w.finish(&new)?;
+        logs_in(&mut w, &mut device, &account)?;
+        w.new_link(13)?;
+        w.gone("once the new founder finished")?;
+    }
+    Ok(())
+}
+
+#[test]
+fn a_founder_who_finished_is_never_taken_over() -> Check {
+    let standing = |standing, epoch| -> Result<Row, String> {
+        Ok(Row::Identity(Identity {
+            standing: Stand::new(standing),
+            epoch,
+            ..identity()?
+        }))
+    };
+    for (why, identity) in [
+        ("active", standing(Standing::Active, 1)?),
+        ("turned off", standing(Standing::Disabled, 2)?),
+        ("held by a restore", standing(Standing::Held, 2)?),
+        (
+            "restored without a passkey",
+            standing(Standing::Pending, 2)?,
+        ),
+    ] {
+        let mut w = World::new()?;
+        let account = w.opened()?.token().account().clone();
+        w.set(Key::Identity(account), identity, None)?;
+        w.new_link(12)?;
+        w.gone(why)?;
+    }
+
+    for deleted in [false, true] {
+        let mut w = World::new()?;
+        let founder = w.opened()?;
+        w.finish(&founder)?;
+        let account = founder.token().account().clone();
+        let key = Key::Identity(account.clone());
+        let rows = ok(w.store.load(std::slice::from_ref(&key), at(T0)))?;
+        let Some(ident_base::Slot::Row(row)) = rows.get(&key) else {
+            return Err("no identity".into());
+        };
+        let builder = Effect::builder(&mut w.e).delete(key.clone(), row);
+        let effect = ok(builder.build())?;
+        ok(ok(w.store.apply(&effect, at(T0)))?)?;
+        if deleted {
+            let other = AccountId::generate(&mut seeded(40));
+            let listed = vec![(other, ok(Username::parse("grace"))?)];
+            w.set(Key::Roster(0), Row::Roster(listed), None)?;
+        } else {
+            let loose = LooseRow {
+                hold: Hold::Deleted,
+                username: key_of("ada"),
+                emails: vec![key_of("ada@example.org")],
+            };
+            w.set(Key::Loose(account), Row::Loose(loose), None)?;
+        }
+        w.new_link(12)?;
+        w.gone(if deleted { "deleted" } else { "half deleted" })?;
+    }
+    Ok(())
+}
+
+#[test]
+fn a_passkey_made_just_before_the_takeover_keeps_the_account() -> Check {
+    let mut w = World::new()?;
+    let old = w.opened()?;
+    w.new_link(12)?;
+    let takeover = w.stopped("grace", 0)?;
+    let mut device = w.finish(&old)?;
+    let before = w.rows();
+    assert_eq!(w.resumed(takeover)?.err(), Some(Refusal::Gone));
+    assert_eq!(w.rows(), before);
+    logs_in(&mut w, &mut device, old.token().account())
+}
+
+#[test]
+fn a_takeover_that_stopped_is_done_by_the_same_link_or_the_next() -> Check {
+    for (applied, seed) in [(0, 12), (1, 12), (2, 13), (3, 13)] {
+        let mut w = World::new()?;
+        w.opened()?;
+        w.new_link(12)?;
+        if applied < 3 {
+            let _ = w.stopped("grace", applied)?;
+        } else {
+            w.by("grace")?;
+        }
+        w.new_link(seed)?;
+        let new = w.by("joan")?;
+        let account = new.token().account().clone();
+        let mut want = directory_of(&account, "joan", "joan")?;
+        if applied == 2 {
+            // nothing but the directory knew the address yet
+            let stray = Key::Email(key_of("grace@example.org"));
+            let held = w.directory().remove(&stray).ok_or("no stray address")?;
+            want.insert(stray, held);
+        }
+        assert_eq!(w.directory(), want, "after {applied}");
+        let mut device = w.finish(&new)?;
+        logs_in(&mut w, &mut device, &account)?;
+    }
+    Ok(())
+}
+
+#[test]
+fn a_founding_overtaken_half_way_makes_no_account() -> Check {
+    let mut w = World::new()?;
+    let slow = w.stopped("ada", 1)?;
+    w.new_link(12)?;
+    let new = w.by("ada")?;
+    assert_eq!(w.resumed(slow)?.err(), Some(Refusal::Busy));
+    let people: Vec<_> = w
+        .rows()
+        .into_keys()
+        .filter(|key| matches!(key, Key::Identity(_)))
+        .collect();
+    assert_eq!(people, [Key::Identity(new.token().account().clone())]);
+    Ok(())
+}
+
+#[test]
+fn of_two_who_use_a_new_link_at_once_one_founds() -> Check {
+    let mut w = World::new()?;
+    w.opened()?;
+    w.new_link(12)?;
+    let slow = w.stopped("grace", 1)?;
+    let new = w.by("ada")?;
+    let before = w.rows();
+    assert_eq!(w.resumed(slow)?.err(), Some(Refusal::Gone));
+    assert_eq!(w.rows(), before);
+    w.finish(&new)?;
+    Ok(())
+}
+
 #[test]
 fn an_enrolment_is_of_one_browser_and_unexpired() -> Check {
     let mut w = World::new()?;
@@ -518,7 +778,9 @@ fn offered(w: &mut World, listed: &[PasskeyEntry]) -> Check {
         Requirement::Required,
         ResidentKey::Required,
         ok(Timeout::from_secs(PASSKEY_CEREMONY_SECS))?,
-    );
+    )
+    .algorithm(ident_webauthn_rp::CoseAlgorithm::Es256)
+    .algorithm(ident_webauthn_rp::CoseAlgorithm::Rs256);
     let (creation, start) = ok(rp.start_registration(
         &entity,
         &exclude,

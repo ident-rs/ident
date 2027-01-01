@@ -106,7 +106,7 @@ const second = many.slice(0, 64).map(([key], n) => [key, randomBytes(32_768), n 
 const widest = effect(second, LAST);
 made.push(await applies(widest), await applies(widest));
 const all = [...second.map(([key, record], n) => [key, 129 + n, record]), ...many.slice(64).map(([key, record], n) => [key, 65 + n, record])];
-row("the_largest_effect_and_the_largest_load_pass_the_store", same(made, Array(4).fill(true)) && widest.frame.length === 2_229_788 && (await holds(all)) === 4_458_372, JSON.stringify([made, widest.frame.length, await holds(all)]));
+row("a_large_effect_and_the_largest_load_pass_the_store", same(made, Array(4).fill(true)) && widest.frame.length === 2_229_788 && (await holds(all)) === 4_458_372, JSON.stringify([made, widest.frame.length, await holds(all)]));
 
 const walk = [];
 for (let key = null; key !== undefined; ) {
@@ -130,7 +130,7 @@ const small = Buffer.from("small");
 const past = [
   await said("apply", effect([[small, Buffer.alloc(32_769)]]).frame),
   await said("apply", effect([[Buffer.alloc(2_049), small]]).frame),
-  await said("apply", effect(Array.from({ length: 65 }, (_, n) => [Buffer.from([n]), small])).frame),
+  await said("apply", effect(Array.from({ length: 257 }, (_, n) => [int(2, n), small])).frame),
   await said("load", loading(Array.from({ length: 129 }, (_, n) => Buffer.from([n])))),
   await said("load", Buffer.alloc(4_458_373, 1)),
 ].map(word);
@@ -157,4 +157,10 @@ row(
   full.every((text) => text === "500 database or disk is full: SQLITE_FULL") && unchanged.every((length) => length > 0) && purged.status === 200 && purged.body.equals(Buffer.from([1, 6])) && [...dropped, ...freed, ...next].every(Boolean),
   JSON.stringify([full, unchanged, dropped, word(purged), freed, next]),
 );
+await said("room", "100000");
+const most = Array.from({ length: 256 }, (_, n) => [long(n), randomBytes(32_768)]);
+const largest = effect(most.map(([key, record], n) => [key, record, 259 + n]), LAST);
+const kept = [await applies(effect(most)), await applies(largest)];
+for (const from of [0, 128]) kept.push((await holds(most.slice(from, from + 128).map(([key, record], n) => [key, 515 + from + n, record]))) === 4_458_372);
+row("the_largest_effect_passes_the_store", largest.frame.length === 8_919_068 && same(kept, Array(4).fill(true)), JSON.stringify([largest.frame.length, kept]));
 end();

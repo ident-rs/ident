@@ -1,4 +1,4 @@
-import { member } from './api.ts';
+import { member } from './answer.ts';
 import type { Refusal } from './api.ts';
 
 export type Passkey = { id: string; label: string; added: number };
@@ -76,22 +76,28 @@ export type Fields = Readonly<Record<string, string>>;
 
 export type Shown = { own: Own | null; asked: { action: Action; proof: boolean } | null; fields: Fields };
 
-export type View = 'none' | 'again' | 'codes' | 'key' | 'device' | 'ask' | 'account';
+export type View = 'none' | 'again' | 'codes' | 'key' | 'device' | 'proof' | 'ask' | 'account';
 
-/** An action stays in sight from the question to its end, but for the name's, which asks nothing. */
+/** What lies over the account. */
+export const OVER: readonly View[] = ['codes', 'key', 'device', 'proof', 'ask'];
+const UNASKED: readonly Action['does'][] = ['name', 'add', 'pair', 'device'];
+
+/** A question stays in sight to the end of its action. Some actions ask nothing, but all may want a proof. */
 export const viewOf = (state: State, { own, asked }: Pick<Shown, 'own' | 'asked'>): View => {
-    if (state === 'loading' || state === 'signed-out' || state === 'left') return 'none';
+    if ((state === 'loading' && own === null) || state === 'signed-out' || state === 'left') return 'none';
     if (state === 'codes' || state === 'copied' || state === 'uncopied') return 'codes';
     if (state === 'key' || state === 'key-copied' || state === 'key-uncopied') return 'key';
     if (state === 'device' || state === 'link-copied' || state === 'link-uncopied') return 'device';
-    if (asked !== null && asked.action.does !== 'name') return asked.action.does === 'confirm' ? 'key' : 'ask';
+    if (asked?.proof === true) return 'proof';
+    if (asked?.action.does === 'confirm') return 'key';
+    if (asked !== null && !UNASKED.includes(asked.action.does)) return 'ask';
     return own === null ? 'again' : 'account';
 };
 
 export const GOING: readonly State[] = ['loading', 'working', 'waiting', 'checking', 'left'];
 
-export const CALM: readonly State[] = [...GOING, 'prove', 'added', 'key-copied', 'link-copied', 'paired', 'named', 'renamed', 'removed', 'unpaired', 'ended', 'revoked', 'copied'];
-export const SILENT: readonly State[] = ['ready', 'ask', 'key', 'codes', 'device'];
+export const CALM: readonly State[] = [...GOING, 'added', 'key-copied', 'link-copied', 'paired', 'named', 'renamed', 'removed', 'unpaired', 'ended', 'revoked', 'copied'];
+export const SILENT: readonly State[] = ['ready', 'ask', 'prove', 'key', 'codes', 'device'];
 
 export const day = (seconds: number, now = new Date()): string => {
     const [at, before] = [new Date(seconds * 1000), new Date(now)];
@@ -171,7 +177,7 @@ export const list = <T>(json: unknown, name: string, read: (entry: unknown) => T
     if (!Array.isArray(value)) throw new TypeError(name);
     return value.map(read);
 };
-export const methodOf = (json: unknown): Session['method'] => {
+const methodOf = (json: unknown): Session['method'] => {
     const value = text(json, 'method');
     if (value !== 'passkey' && value !== 'pair') throw new TypeError('method');
     return value;
@@ -182,6 +188,7 @@ export const linkOf = (json: unknown): string | null => {
     return typeof link === 'string' && /^\/link#[A-Za-z0-9_-]{22}[.][A-Za-z0-9_-]{43}$/.test(link) ? link : null;
 };
 
+export const openedIn = (json: unknown): Omit<Opened, 'current'> => ({ id: id(json), created: count(json, 'created'), last_seen: count(json, 'last_seen'), method: methodOf(json), browser: text(json, 'browser'), passkey: member(json, 'passkey') === undefined ? '' : text(json, 'passkey') });
 export const passkeyOf = (json: unknown): Passkey => ({ id: id(json), label: text(json, 'label'), added: count(json, 'added') });
 
 export const ownOf = ([account, sessions, consents]: readonly unknown[]): Own | null => {
@@ -197,7 +204,7 @@ export const ownOf = ([account, sessions, consents]: readonly unknown[]): Own | 
             pair: flag(account, 'pair'),
             codes_left: count(account, 'codes_left'),
             codes_made: member(account, 'codes_made') === undefined ? null : count(account, 'codes_made'),
-            sessions: list(sessions, 'sessions', (one) => ({ id: id(one), created: count(one, 'created'), last_seen: count(one, 'last_seen'), method: methodOf(one), current: flag(one, 'current'), browser: text(one, 'browser'), passkey: member(one, 'passkey') === undefined ? '' : text(one, 'passkey') })),
+            sessions: list(sessions, 'sessions', (one) => ({ ...openedIn(one), current: flag(one, 'current') })),
             consents: list(consents, 'consents', (one) => ({ id: id(one), client_id: text(one, 'client_id'), client_name: member(one, 'client_name') === undefined ? '' : text(one, 'client_name'), resource: member(one, 'resource') === undefined ? '' : text(one, 'resource'), expires: count(one, 'expires') })),
         };
         return own.sessions.filter(({ current }) => current).length === 1 ? own : null;

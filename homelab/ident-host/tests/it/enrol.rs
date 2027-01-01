@@ -1,8 +1,9 @@
 use crate::common;
+use crate::restore::restored;
 
 use common::answer::{lines, refused as problem, stated, unanswered};
 use common::enrol::{CLEARED, FINISH, Jar, Offer, START, challenged, finish_of, opened};
-use common::passkey::{Authenticator, Registration, run, twin};
+use common::passkey::{Authenticator, Registration, login, relinked, run, twin};
 use common::ring::{full, seeded_ring};
 use common::same_objects;
 use common::setup::{JSON, OWN, SETUP, body_of, post, served};
@@ -82,7 +83,7 @@ fn options(account: &AccountId, challenge: &str, listed: &str) -> String {
         r#"{"rp":{"id":"example.org","name":"Example"},"#,
         &format!(r#""user":{{"id":"{user}","name":"ada","displayName":"Ada"}},"#),
         &format!(r#""challenge":"{challenge}","#),
-        r#""pubKeyCredParams":[{"type":"public-key","alg":-7}],"timeout":300000,"#,
+        r#""pubKeyCredParams":[{"type":"public-key","alg":-7},{"type":"public-key","alg":-257}],"timeout":300000,"#,
         &format!(r#""excludeCredentials":[{listed}],"#),
         r#""authenticatorSelection":{"residentKey":"required","requireResidentKey":true,"#,
         r#""userVerification":"required"},"attestation":"none"}"#,
@@ -99,6 +100,19 @@ fn trips(account: &AccountId) -> Vec<(Object, &'static str)> {
         (account, "apply"),
     ]
 }
+
+/// The entry in the log stands before the passkey does, and its outcome after.
+fn logged(account: &AccountId) -> Vec<(Object, &'static str)> {
+    let note = [(Object::Provider, "load"), (Object::Provider, "apply")];
+    let mut all = vec![(Object::Account(account.clone()), "load")];
+    all.extend(note.clone());
+    all.extend(trips(account));
+    all.extend(note);
+    all
+}
+
+/// What the draws of a finish are on from its seed, once the entry is made.
+const LOGGED: u64 = 2_000_000;
 
 fn logs_in(
     rig: &Rig,
@@ -152,6 +166,41 @@ fn a_deployment_set_up_through_serve_ends_with_an_admin_who_logs_in() -> Check {
     };
     assert_eq!(session.context().account(), &account);
     assert_eq!(session.role(), Role::Admin);
+    Ok(())
+}
+
+/// Some devices, older ones with Windows among them, make no other key.
+#[test]
+fn a_passkey_with_an_rsa_key_is_enrolled_signs_in_and_comes_back_from_a_backup() -> Check {
+    let (rig, mut jar) = opened(11)?;
+    seeded_ring(&rig.mem, &full()?)?;
+    let mut device = Authenticator::rsa()?;
+    let account = account_of(&jar)?;
+    let body = finish_of("PC", &device.register(&challenged(&rig, &mut jar, 12)?));
+    let got = jar.send(&rig, FINISH, &body, 13)?;
+    assert_eq!(got.status().as_u16(), 200, "{}", text(&got));
+    logs_in(&rig, &mut jar, &mut device, &account, 14)?;
+    let sizes: Vec<_> = rig
+        .mem
+        .core_contents(&Object::Passkeys)
+        .into_values()
+        .collect();
+    assert!(
+        sizes.iter().any(|row| row.len() > 256),
+        "no row holds the key"
+    );
+
+    let new = restored(&rig.mem, &account)?;
+    let now = new.now.get();
+    login(
+        &new,
+        &rig.core,
+        &jar.browser()?,
+        &mut device,
+        &account,
+        90,
+        now,
+    )?;
     Ok(())
 }
 
@@ -323,7 +372,8 @@ fn a_finish_grants_the_passkey_and_gives_the_codes_once() -> Check {
     let mut device = Authenticator::new();
     let registration = device.register(&challenged(&rig, &mut jar, 42)?);
     let twin = twin(&rig.mem);
-    let codes = oracle(&rig, &twin, &jar, &registration, 43)?.ok_or("core issued no codes")?;
+    let codes =
+        oracle(&rig, &twin, &jar, &registration, 43 + LOGGED)?.ok_or("core issued no codes")?;
     let distinct: std::collections::BTreeSet<&String> = codes.iter().collect();
     assert_eq!(distinct.len(), 10);
     assert!(codes.iter().all(|code| code.len() == 27));
@@ -333,8 +383,8 @@ fn a_finish_grants_the_passkey_and_gives_the_codes_once() -> Check {
     let body = finish_of("Phone", &registration);
     let got = jar.send(&rig, FINISH, &body, 43)?;
     answered(&got, &[CLEARED], &given(&codes));
-    assert_eq!(rig.mem.calls(), trips(&account));
-    assert_eq!(rig.mem.minted().len(), 2);
+    assert_eq!(rig.mem.calls(), logged(&account));
+    assert_eq!(rig.mem.minted().len(), 4);
     same_objects(
         &rig.mem,
         &twin,
@@ -377,13 +427,13 @@ fn of_two_finishes_of_one_enrolment_one_gives_codes() -> Check {
     let second = Authenticator::named(b"second-credential");
     let second = second.register(&challenged(&rig, &mut jar, 63)?);
     let twin = twin(&rig.mem);
-    let codes = oracle(&rig, &twin, &jar, &first, 64)?.ok_or("core issued no codes")?;
+    let codes = oracle(&rig, &twin, &jar, &first, 64 + LOGGED)?.ok_or("core issued no codes")?;
     assert_eq!(codes.len(), 10);
     let winner = twin.core_store(&object);
     let won = twin.core_contents(&object);
     rig.mem.forget();
     rig.mem.script(
-        3,
+        6,
         Script::CoreHook(Box::new(move |store: &mut CoreObject| {
             *store = winner;
             Ok(())
@@ -391,12 +441,14 @@ fn of_two_finishes_of_one_enrolment_one_gives_codes() -> Check {
     );
     let got = jar.send(&rig, FINISH, &finish_of("Phone", &second), 65)?;
     gone(&got, "the finish that lost");
-    let mut trips = trips(&account);
+    let mut trips = logged(&account);
+    let noted = trips.split_off(7);
     trips.extend([
         (object.clone(), "load"),
         (Object::Passkeys, "load"),
         (Object::Passkeys, "apply"),
     ]);
+    trips.extend(noted);
     assert_eq!(rig.mem.calls(), trips);
     assert_eq!(rig.mem.core_contents(&object), won);
     Ok(())
@@ -430,6 +482,7 @@ fn an_enrolment_is_of_one_browser_one_account_and_its_fifteen_minutes() -> Check
     gone(&jar.send(&rig, FINISH, &body, 78)?, "a finish too late");
     let mut calls = trips(&account);
     calls.pop();
+    calls.insert(0, (Object::Account(account), "load"));
     assert_eq!(rig.mem.calls(), calls);
 
     for (wait, status) in [(299, 200), (300, 400)] {
@@ -445,11 +498,12 @@ fn an_enrolment_is_of_one_browser_one_account_and_its_fifteen_minutes() -> Check
         }
     }
 
-    let (rig, mut jar) = opened(91)?;
+    let (mut rig, mut jar) = opened(91)?;
     let ada = jar.clone();
     rig.mem.with_core(&Object::Directory, |store| {
         *store = CoreObject::new();
     });
+    (rig.core, rig.setup) = relinked()?;
     let got = jar.send(&rig, SETUP, &body_of(&rig.setup, "grace"), 92)?;
     assert_eq!(got.status().as_u16(), 200);
     let (ada_id, grace_id) = (account_of(&ada)?, account_of(&jar)?);
@@ -484,7 +538,15 @@ fn an_enrolment_whose_round_trip_failed_gives_no_codes() -> Check {
         rig.mem.now.set(T0.saturating_add(1));
         challenged(&rig, &mut jar, 103)?;
     }
-    for (nth, sent, again) in [(0, 3, 200), (1, 4, 200), (2, 5, 200), (3, 6, 400)] {
+    for (nth, sent, again) in [
+        (0, 3, 200),
+        (1, 4, 200),
+        (2, 5, 200),
+        (3, 6, 200),
+        (4, 7, 200),
+        (5, 8, 200),
+        (6, 9, 400),
+    ] {
         let (rig, mut jar, registration) = ready(111)?;
         let body = finish_of("Phone", &registration);
         rig.mem.script(nth, Script::Fail(RpcError::Store));
@@ -504,15 +566,15 @@ fn an_enrolment_whose_round_trip_failed_gives_no_codes() -> Check {
             assert_eq!(text(&got).matches('-').count(), 30, "after call {nth}");
         }
     }
-    for nth in 0..4 {
+    for nth in 0..9 {
         let (rig, mut jar, registration) = ready(121)?;
         let account = account_of(&jar)?;
         let twin = twin(&rig.mem);
-        let codes = oracle(&rig, &twin, &jar, &registration, 123)?.ok_or("no codes")?;
+        let codes = oracle(&rig, &twin, &jar, &registration, 123 + LOGGED)?.ok_or("no codes")?;
         rig.mem.script(nth, Script::Lose);
         let got = jar.send(&rig, FINISH, &finish_of("Phone", &registration), 123)?;
         answered(&got, &[CLEARED], &given(&codes));
-        let mut trips = trips(&account);
+        let mut trips = logged(&account);
         let lost = trips.get(nth).cloned().ok_or("no such trip")?;
         trips.insert(nth, lost);
         assert_eq!(rig.mem.calls(), trips, "call {nth}");
@@ -525,7 +587,7 @@ fn an_enrolment_whose_round_trip_failed_gives_no_codes() -> Check {
 
     let (rig, mut jar, registration) = ready(131)?;
     let account = account_of(&jar)?;
-    for nth in 3..6 {
+    for nth in 6..9 {
         rig.mem.script(nth, Script::Lose);
     }
     let body = finish_of("Phone", &registration);

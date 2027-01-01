@@ -7,7 +7,7 @@ use ident_oidc_provider::{
     Route as ProviderRoute, Step,
 };
 
-use crate::authorize::{claimed, moved, unavailable, unbound, unsupported};
+use crate::authorize::{claimed, moved, unbound, unsupported};
 use crate::consents::{called, spelt};
 use crate::ended::{Next, Place, Said, next};
 use crate::pair::body;
@@ -48,7 +48,7 @@ async fn reply<S: Shell>(
         step = match step {
             Step::Load(load) => match rpc::provider_load(shell, load.keys(), now).await {
                 Ok(rows) => load.resume(rows, e),
-                Err(_) => return Err(unavailable()),
+                Err(failed) => return Err(rpc::lost_to(&failed)),
             },
             Step::Done(Outcome::EndSession(end)) => return Ok(Reply::End(end)),
             Step::Done(Outcome::NeedLogout(need)) => return Ok(Reply::Ask(need)),

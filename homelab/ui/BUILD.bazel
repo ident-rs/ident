@@ -1,21 +1,36 @@
 load("@rules_shell//shell:sh_binary.bzl", "sh_binary")
 load("@rules_shell//shell:sh_test.bzl", "sh_test")
-load("//.bazel:defs.bzl", "NODE", "PRESERVE", "pages")
+load("//.bazel:defs.bzl", "NODE", "PRESERVE", "node_modules", "pages")
 
 package(default_visibility = ["//homelab:__subpackages__"])
 
-exports_files(["pages/account.html"])
+exports_files([
+    "package-lock.json",
+    "pages/account.html",
+    "pages/setup.html",
+    "parts/reminders.html",
+])
+
+node_modules(
+    name = "node_modules",
+    packages = "@npm//:node_modules",
+)
 
 pages(
     name = "built",
     srcs = ["layout.html"] + glob([
+        "components/*",
         "font/*",
+        "icon/*",
         "pages/*",
         "parts/*",
+        "screens/*",
         "script/*",
         "style/*",
+        "tools/*",
     ]),
     build = "tools/build.mjs",
+    packages = "@npm//:node_modules",
 )
 
 sh_binary(
@@ -53,6 +68,27 @@ sh_test(
     ]),
 )
 
+sh_test(
+    name = "screens-types",
+    size = "small",
+    srcs = ["@typescript//:lib/tsc"],
+    args = [
+        "-p",
+        "$(rootpath screens/tsconfig.json)",
+    ],
+    data = [
+        "screens/tsconfig.json",
+        "tests/refused.tsx",
+        "tsconfig.json",
+        ":node_modules",
+        "@typescript//:lib",
+    ] + glob([
+        "components/*.ts*",
+        "screens/*.tsx",
+        "script/*.ts",
+    ]),
+)
+
 [sh_test(
     name = test.split("/")[-1].removesuffix(".test.mjs"),
     size = "small",
@@ -61,6 +97,15 @@ sh_test(
     data = glob(
         ["**"],
         exclude = ["BUILD.bazel"],
-    ) + ["//homelab/ident-host:sources"],
+    ) + [
+        ":node_modules",
+        "//:NOTICES.md",
+        "//homelab/ident-host:sources",
+        "//homelab/ident-host:tests/applications.json",
+        "//homelab/ident-host:tests/groups.json",
+        "//homelab/ident-host:tests/history.json",
+        "//homelab/ident-host:tests/people.json",
+        "//homelab/ident-host:tests/services.json",
+    ],
     env = {"NODE_OPTIONS": PRESERVE},
 ) for test in glob(["tests/*.test.mjs"])]

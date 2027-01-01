@@ -1,5 +1,6 @@
 use std::collections::{BTreeMap, BTreeSet};
 
+use crate::applications::{Home, PASSKEY_ONLY};
 use crate::backup::{Shelf, made, node};
 use crate::common;
 use crate::logouts::{OUTSIDE, deployment, reached};
@@ -49,6 +50,21 @@ pub(crate) fn restorable(mem: &Mem) -> Check {
     ok(read(&clear(mem)?)?).map(|_| ())
 }
 
+/// A new deployment made out of a backup of this one, where `chosen` can sign in.
+pub(crate) fn restored(mem: &Mem, chosen: &AccountId) -> Result<Mem, String> {
+    let plan = planned(&clear(mem)?, chosen)?;
+    let new = New::after(mem.now.get(), &plan);
+    assert_eq!(new.run()?, Ok(DONE));
+    Ok(new.mem)
+}
+
+fn planned(clear: &[u8], chosen: &AccountId) -> Result<RestorePlan, String> {
+    let chosen = BTreeSet::from([chosen.clone()]);
+    let (kek, key) = (Secret::new([0x22; 32]), Secret::new(PIECES));
+    let plan = ok(read(clear)?)?.plan(&chosen, &kek, &key, &mut seeded(3));
+    ok(plan.ok_or("no key")?)
+}
+
 struct Old {
     site: Site,
     bob: AccountId,
@@ -68,10 +84,7 @@ impl Old {
     }
 
     fn planned(&self, clear: &[u8]) -> Result<RestorePlan, String> {
-        let chosen = BTreeSet::from([self.site.account.clone()]);
-        let (kek, key) = (Secret::new([0x22; 32]), Secret::new(PIECES));
-        let plan = ok(read(clear)?)?.plan(&chosen, &kek, &key, &mut seeded(3));
-        ok(plan.ok_or("no key")?)
+        planned(clear, &self.site.account)
     }
 }
 
@@ -84,10 +97,14 @@ struct New {
 
 impl New {
     fn of(old: &Old, plan: &RestorePlan) -> Self {
+        Self::after(old.site.rig.mem.now.get(), plan)
+    }
+
+    fn after(made: u64, plan: &RestorePlan) -> Self {
         let (mem, shelf) = (Mem::new(), Shelf::default());
         mem.fresh.set(true);
         mem.post.open(&[1, 2]);
-        mem.now.set(old.site.rig.mem.now.get() + DAY);
+        mem.now.set(made + DAY);
         for (name, piece) in plan.pieces() {
             shelf.held.borrow_mut().insert(name, piece.to_vec());
         }
@@ -188,6 +205,28 @@ fn a_new_deployment_restores_itself_and_its_admin_signs_in() -> Check {
 }
 
 #[test]
+fn a_restored_application_still_takes_a_passkey_only() -> Check {
+    let home = Home::new()?;
+    home.add("app", PASSKEY_ONLY)?;
+    let (bob, _, _) = joined(&home.site.rig, home.site.live.token())?;
+    let clear = clear(&home.site.rig.mem)?;
+    let id = common::digest("app");
+    let keys = [
+        ProviderKey::Application(id),
+        ProviderKey::Provider(ident_oidc_provider::Key::Client(id)),
+    ];
+    let had = keys.each_ref().map(|key| home.row(key));
+    assert!(had.iter().all(Option::is_some));
+    let site = home.site;
+    let old = Old { site, bob, clear };
+    let new = New::of(&old, &old.plan()?);
+    assert_eq!(new.run()?, Ok(DONE));
+    let mut rows = new.mem.store.borrow().contents(new.mem.clock());
+    assert_eq!(keys.map(|key| rows.remove(&key)), had);
+    Ok(())
+}
+
+#[test]
 fn a_run_that_breaks_off_anywhere_ends_as_one_that_did_not() -> Check {
     let old = Old::new()?;
     let plan = old.plan()?;
@@ -228,6 +267,40 @@ fn a_run_that_breaks_off_anywhere_ends_as_one_that_did_not() -> Check {
         new.shelf.fails.set(None);
         assert_eq!(new.run()?, Ok(DONE), "{call}");
         assert_eq!(new.rows(), want, "{call}");
+    }
+    Ok(())
+}
+
+#[test]
+fn a_restore_that_stops_anywhere_leaves_one_entry_of_it() -> Check {
+    let old = Old::new()?;
+    let plan = old.plan()?;
+    let whole = New::of(&old, &plan);
+    assert_eq!(whole.run()?, Ok(DONE));
+    let made = old.site.rig.mem.now.get();
+    let want = format!(r#"[{{"what":"backup","at":{made}}}]"#);
+    for nth in 0..whole.mem.calls().len() {
+        for script in [Script::Fail, |_| Script::Lose] {
+            let new = New::of(&old, &plan);
+            new.mem.script(nth, script(RpcError::Store));
+            new.mem.script(nth + 1, Script::Fail(RpcError::Store));
+            for _ in 0..4 {
+                if matches!(new.run()?, Ok(RestoreStage::Done { .. })) {
+                    break;
+                }
+                new.mem.stuck.borrow_mut().clear();
+                let later = new.mem.now.get() + RESTORE_LEASE_SECS;
+                new.mem.now.set(later);
+            }
+            assert_eq!(new.is_restored()?, Ok(true), "{nth}");
+            let log = common::log::log(&new.mem)?;
+            let restored: Vec<_> = log.iter().filter(|one| one.act == "restored").collect();
+            let [one] = restored.as_slice() else {
+                return Err(format!("{nth}: {} entries", restored.len()));
+            };
+            assert_eq!((one.who.kind.as_str(), one.how()), ("operator", "done"));
+            assert_eq!(common::log::changes(&new.mem)?, want, "{nth}");
+        }
     }
     Ok(())
 }

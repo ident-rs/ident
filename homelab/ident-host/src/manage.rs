@@ -1,23 +1,22 @@
 use std::collections::BTreeMap;
 
 use http::{Request, Response, StatusCode};
-use ident_accounts::{ApplicationAction, Core, Relying, SessionToken};
+use ident_accounts::{Core, Relying};
 use ident_base::Digest;
 use serde::de::DeserializeOwned;
 use serde_json::value::RawValue;
 
 use crate::api::{ApplicationForm, ApplicationSaved, Applied, Why};
-use crate::applications::name_of;
+use crate::audit::{Act, Acting, Change, Deed, Kind, On, settled};
 use crate::authorize::bare;
 use crate::client::{ALG, CLIENT_ID, DEVICES, MEMBERS, METHOD, REQUIRED, SECRET};
 use crate::pair::body;
 use crate::posted::Posted;
 use crate::problem::{explained, refused};
 use crate::services::{Answer, against, let_through, shown};
-use crate::sessions::asked;
 use crate::{
-    ApplicationEntry, ApplicationError, Applications, Deployment, EntryError, EntryRefusal,
-    ProblemType, Shell, api,
+    Application, ApplicationEntry, ApplicationError, Applications, Deployment, EntryError,
+    EntryRefusal, ProblemType, Shell, api,
 };
 
 const UNSURE: Why = Why {
@@ -91,6 +90,10 @@ fn entry(refusal: EntryRefusal) -> Why {
             "The declared list does not have the resource server, or not with each of these scopes.",
         ),
         EntryError::Https => ("https", "Each address has to begin with https://."),
+        EntryError::Everybody => (
+            "everybody",
+            "It is stored as open to everybody, which no application is any more. Nobody can enter it until it is saved with the groups that may.",
+        ),
         EntryError::NotBuilt => ("not-built", "This release cannot do this yet."),
     };
     why(member, reason, detail)
@@ -110,6 +113,11 @@ pub(crate) fn told(error: ApplicationError) -> Option<Why> {
             "keyless",
             "No key signs in this algorithm yet. Choose ES256 or RS256. ML-DSA-65 has to be asked for in the declared list first.",
         ),
+        ApplicationError::Preparing => Why {
+            member: None,
+            reason: "keyless",
+            detail: "The signing keys are being prepared. Until then no application can be added or used. It can take an hour and a half.",
+        },
         _ => return None,
     })
 }
@@ -128,9 +136,11 @@ fn refusal(error: ApplicationError) -> Response<Vec<u8>> {
     }
 }
 
-fn unread(error: ApplicationError) -> Response<Vec<u8>> {
+pub(crate) fn unread(error: ApplicationError) -> Response<Vec<u8>> {
     match error {
-        ApplicationError::Unavailable => refused(ProblemType::Unavailable),
+        ApplicationError::Unavailable | ApplicationError::Preparing => {
+            refused(ProblemType::Unavailable)
+        }
         ApplicationError::Changed => refused(ProblemType::Busy),
         error => refusal(error),
     }
@@ -153,9 +163,10 @@ fn misread(posted: &Posted) -> Option<Why> {
         let mut one: Raw<'_> = serde_json::from_str(LEAST).ok()?;
         one.insert(name.to_owned(), value);
         let text = serde_json::to_string(&one).ok()?;
-        let Ok(_) = serde_json::from_str::<ApplicationEntry>(&text) else {
+        let read = serde_json::from_str::<ApplicationEntry>(&text);
+        if !read.is_ok_and(|one| !one.is_open()) {
             return Some(why(name, "value", wanted(name)));
-        };
+        }
     }
     let known = |name: &String| MEMBERS.contains(&name.as_str());
     (!sent.keys().all(known)).then_some(Why {
@@ -170,7 +181,9 @@ fn form(posted: &Posted) -> Answer<ApplicationForm> {
         Some(why) => explained(ProblemType::Application, &why),
         None => refused(ProblemType::Malformed),
     };
-    body::<ApplicationForm>(posted).ok_or_else(malformed)
+    body::<ApplicationForm>(posted)
+        .filter(|form| !form.application.is_open())
+        .ok_or_else(malformed)
 }
 
 fn target(request: &Request<Vec<u8>>) -> Answer<Digest> {
@@ -185,22 +198,18 @@ fn target(request: &Request<Vec<u8>>) -> Answer<Digest> {
         .ok_or_else(|| refused(ProblemType::Malformed))
 }
 
-async fn recorded<S: Shell>(
-    shell: &S,
-    core: &Core,
-    posted: &Posted,
-    client: &str,
-    action: ApplicationAction,
-) -> Answer<()> {
-    let client = Relying::parse(client).map_err(|_| {
+fn on(id: &Digest, client: Option<&str>) -> On {
+    On::one(Kind::Application, id.to_b64url(), client)
+}
+
+fn relying(client: &str) -> Answer<()> {
+    Relying::parse(client).map(|_| ()).map_err(|_| {
         let id = EntryRefusal {
             member: CLIENT_ID,
             why: EntryError::Value,
         };
         refusal(ApplicationError::Entry(id))
-    })?;
-    let step = |token: &SessionToken, now| core.application_change(token, &client, action, now);
-    asked(shell, posted.request(), step).await
+    })
 }
 
 fn allowed(deployment: &Deployment, entry: &ApplicationEntry) -> Answer<()> {
@@ -230,16 +239,21 @@ pub(crate) async fn all<S: Shell>(
 ) -> Response<Vec<u8>> {
     let seen = async {
         let_through(shell, core, request).await?;
-        let open = Applications::open(shell, deployment)
-            .await
-            .map_err(unread)?;
-        let (version, stored) = open.all().await.map_err(unread)?;
+        let open = match Applications::open(shell, deployment).await {
+            Err(ApplicationError::Preparing) => {
+                return Ok(shown(Ok(api::ApplicationList::keyless(deployment))));
+            }
+            open => open.map_err(unread)?,
+        };
+        let (version, stored, since) = open.all().await.map_err(unread)?;
         let mut applications: Vec<Applied<'_>> = open.declared().collect();
         applications.extend(stored.into_iter().map(Applied::stored));
         let list = api::ApplicationList {
             version,
+            since,
             applications,
             algorithms: open.algorithms(),
+            signs_from: open.signs_from(),
             device_grant: deployment.has_device_page(),
             issuer: deployment.issuer(),
         };
@@ -259,14 +273,22 @@ pub(crate) async fn add<S: Shell>(
             version,
             application,
         } = form(posted)?;
-        let action = ApplicationAction::Added;
-        recorded(shell, core, posted, application.client_id(), action).await?;
-        allowed(deployment, &application)?;
+        let acting = Acting::admin(shell, core, posted.request()).await?;
+        relying(application.client_id())?;
         let (id, enters) = (application.id(), application.enters());
-        let open = Applications::open(shell, deployment)
-            .await
-            .map_err(unread)?;
-        let secret = open.add(version, application).await.map_err(refusal)?;
+        let changes = Change::between(None, Some(&application));
+        let on = on(&id, Some(application.client_id()));
+        let deed = Deed::new(Act::ApplicationAdded, on, changes);
+        let act = async {
+            allowed(deployment, &application)?;
+            let open = Applications::open(shell, deployment).await;
+            let open = open.map_err(|error| match error {
+                ApplicationError::Preparing => refusal(error),
+                error => unread(error),
+            })?;
+            open.add(version, application).await.map_err(refusal)
+        };
+        let secret = acting.recorded(deed, act).await?;
         Ok(ApplicationSaved::of(&id, enters, secret.as_ref()))
     };
     shown(added.await)
@@ -293,15 +315,23 @@ pub(crate) async fn replace<S: Shell>(
             );
             return Err(explained(ProblemType::Application, &fixed));
         }
-        let action = ApplicationAction::Changed;
-        recorded(shell, core, posted, application.client_id(), action).await?;
-        allowed(deployment, &application)?;
+        let acting = Acting::admin(shell, core, posted.request()).await?;
+        relying(application.client_id())?;
         let enters = application.enters();
-        let open = Applications::open(shell, deployment)
-            .await
-            .map_err(unread)?;
-        undeclared(&open, &id)?;
-        let secret = open.replace(version, application).await.map_err(refusal)?;
+        let on = on(&id, Some(application.client_id()));
+        let seen = settled(opened(shell, deployment, &id).await)?;
+        let was = seen.as_ref().ok().and_then(|(_, was)| was.entry.as_ref());
+        let changes = match was {
+            Some(was) => Change::between(Some(was), Some(&application)),
+            None => Vec::new(),
+        };
+        let deed = Deed::new(Act::ApplicationChanged, on, changes);
+        let act = async {
+            allowed(deployment, &application)?;
+            let (open, _) = seen?;
+            open.replace(version, application).await.map_err(refusal)
+        };
+        let secret = acting.recorded(deed, act).await?;
         Ok(ApplicationSaved::of(&id, enters, secret.as_ref()))
     };
     shown(replaced.await)
@@ -314,26 +344,20 @@ fn undeclared<S: Shell>(open: &Applications<'_, S>, id: &Digest) -> Answer<()> {
     Ok(())
 }
 
+/// An application as it is before an act on it.
 async fn opened<'a, S: Shell>(
     shell: &'a S,
-    core: &Core,
     deployment: &'a Deployment,
-    posted: &Posted,
     id: &Digest,
-    action: ApplicationAction,
-) -> Answer<Applications<'a, S>> {
-    let_through(shell, core, posted.request()).await?;
+) -> Answer<(Applications<'a, S>, Application)> {
     let open = Applications::open(shell, deployment)
         .await
         .map_err(unread)?;
     undeclared(&open, id)?;
-    let (_, stored) = open.all().await.map_err(unread)?;
-    let one = stored.iter().find(|one| one.id == *id);
-    let name = one
-        .map(name_of)
-        .ok_or_else(|| refused(ProblemType::Missing))?;
-    recorded(shell, core, posted, &name, action).await?;
-    Ok(open)
+    let (_, stored, _) = open.all().await.map_err(unread)?;
+    let one = stored.into_iter().find(|one| one.id == *id);
+    let one = one.ok_or_else(|| refused(ProblemType::Missing))?;
+    Ok((open, one))
 }
 
 pub(crate) async fn renew<S: Shell>(
@@ -345,20 +369,27 @@ pub(crate) async fn renew<S: Shell>(
     let renewed = async {
         let id = target(posted.request())?;
         let form = read::<api::ApplicationVersion>(posted)?;
-        let action = ApplicationAction::SecretRenewed;
-        let open = opened(shell, core, deployment, posted, &id, action).await?;
-        let secret = open.renew(form.version, &id).await;
-        let secret = secret.map_err(|error| match error {
-            ApplicationError::Entry(EntryRefusal {
-                member: SECRET,
-                why: EntryError::Secret,
-            }) => explained(
-                ProblemType::Application,
-                &why(METHOD, "public", "This application has no secret to renew."),
-            ),
-            ApplicationError::Server => explained(ProblemType::Server, &Why::of(error)),
-            error => refusal(error),
-        })?;
+        let acting = Acting::admin(shell, core, posted.request()).await?;
+        let seen = settled(opened(shell, deployment, &id).await)?;
+        let was = seen.as_ref().ok().and_then(|(_, was)| was.entry.as_ref());
+        let on = on(&id, was.map(ApplicationEntry::client_id));
+        let deed = Deed::new(Act::SecretRenewed, on, Vec::new());
+        let act = async {
+            let (open, _) = seen?;
+            let secret = open.renew(form.version, &id).await;
+            secret.map_err(|error| match error {
+                ApplicationError::Entry(EntryRefusal {
+                    member: SECRET,
+                    why: EntryError::Secret,
+                }) => explained(
+                    ProblemType::Application,
+                    &why(METHOD, "public", "This application has no secret to renew."),
+                ),
+                ApplicationError::Server => explained(ProblemType::Server, &Why::of(error)),
+                error => refusal(error),
+            })
+        };
+        let secret = acting.recorded(deed, act).await?;
         Ok(api::ApplicationRenewed::of(&secret))
     };
     shown(renewed.await)
@@ -377,9 +408,16 @@ pub(crate) async fn remove<S: Shell>(
     let removed = async {
         let id = target(posted.request())?;
         let version = against(posted.request())?;
-        let action = ApplicationAction::Removed;
-        let open = opened(shell, core, deployment, posted, &id, action).await?;
-        open.remove(version, &id).await.map_err(refusal)
+        let acting = Acting::admin(shell, core, posted.request()).await?;
+        let seen = settled(opened(shell, deployment, &id).await)?;
+        let was = seen.as_ref().ok().and_then(|(_, was)| was.entry.as_ref());
+        let on = on(&id, was.map(ApplicationEntry::client_id));
+        let deed = Deed::new(Act::ApplicationRemoved, on, Vec::new());
+        let act = async {
+            let (open, _) = seen?;
+            open.remove(version, &id).await.map_err(refusal)
+        };
+        acting.recorded(deed, act).await
     };
     match removed.await {
         Ok(_) => bare(StatusCode::NO_CONTENT, true),

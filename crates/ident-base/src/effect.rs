@@ -7,7 +7,8 @@ use sha2::{Digest as _, Sha256};
 
 use crate::{Entropy, Error, ErrorKind, Row, StoreKey, UnixTime, Version};
 
-pub const MAX_EFFECT_SIZE: usize = 128;
+/// A guard counts one, a change of a row two.
+pub const MAX_EFFECT_SIZE: usize = 512;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct EffectId(pub(crate) [u8; 16]);

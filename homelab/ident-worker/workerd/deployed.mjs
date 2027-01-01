@@ -46,7 +46,7 @@ export const variables = {
       preauthorized: true,
       device_grant: client_id === CLIENT,
       refresh: true,
-      groups: "everybody",
+      groups: ["staff"],
     })),
   }),
 };
@@ -113,7 +113,8 @@ export const browse = async (path, init = {}) => {
   }
   return answer;
 };
-export const post = (path, body) => browse(path, { method: "POST", headers: { origin: ORIGIN, "content-type": "application/json" }, body });
+const change = (method, path, body) => browse(path, { method, headers: { origin: ORIGIN, "content-type": "application/json" }, body });
+export const post = (path, body) => change("POST", path, body);
 export const json = async (path, body) => JSON.parse(good(path, await post(path, body)).body || "null");
 
 const { privateKey, publicKey } = generateKeyPairSync("ec", { namedCurve: "P-256" });
@@ -148,12 +149,23 @@ export const drive = {
   purge: async (object) => good("a purge", await send(`/drive/purge/${object}`, {}, HAND)).body,
 };
 
-let options;
+let [options, grouped] = [];
 export const begin = () => json("/api/v1/setup", JSON.stringify({ token: b64u(setup), username: "ada", email: "ada@example.org", name: "Ada" }));
 export const found = async () => {
   await begin();
+  grouped = false;
   options = await json("/api/v1/enrol/passkey/start", "{}");
   await json("/api/v1/enrol/passkey/finish", JSON.stringify({ label: "Gate", response: create(options.challenge) }));
+};
+
+// the founder is in no group at first, and the applications let in `staff`
+const enter = async () => {
+  if (grouped) return;
+  const { version } = JSON.parse(good("the groups", await browse("/api/v1/admin/groups")).body);
+  good("the group", await post("/api/v1/admin/groups", JSON.stringify({ version, name: "staff" })), 204);
+  const own = `/api/v1/admin/users/${options.user.id}/groups`;
+  good("the founder's groups", await change("PUT", own, JSON.stringify({ from: [], groups: ["staff"] })), 204);
+  grouped = true;
 };
 
 export const load = async (path) => {
@@ -201,6 +213,7 @@ export const signIn = async (app = CLIENT) => {
     if (!ticket) return sent;
     const { challenge } = await json("/api/v1/login/passkey/start", "{}");
     await json("/api/v1/login/passkey", JSON.stringify(get(challenge, options.user.id)));
+    await enter();
     return (await json("/login/resume", JSON.stringify({ ticket }))).location;
   })();
   const back = new URL(location, ORIGIN).searchParams;

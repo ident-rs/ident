@@ -4,8 +4,9 @@ use ident_base::UnixTime;
 use ident_oidc_provider::{ErrorCode, Outcome, Provider, SignRequest, Step, SubjectWait};
 
 use crate::authorize::{unavailable, unsupported};
+use crate::services::beside;
 use crate::wait::{Read, Told, tell};
-use crate::{KeyCustody, Ring, Shell, rpc, signer};
+use crate::{Cause, Halt, KeyCustody, Ring, Shell, groups, rpc, signer};
 
 pub(crate) async fn token<S: Shell>(
     shell: &S,
@@ -40,13 +41,13 @@ pub(crate) async fn answer<S: Shell>(
     let mut step = step;
     loop {
         step = match step {
-            Step::Load(load) => match rpc::provider_load(shell, load.keys(), now).await {
+            Step::Load(load) => match rpc::entry_load(shell, load.keys(), now).await {
                 Ok(rows) => load.resume(rows, &mut e),
-                Err(_) => return unavailable(),
+                Err(failed) => return rpc::lost_to(&failed),
             },
             Step::Commit(commit) => match rpc::provider_apply(shell, commit.effect(), now).await {
                 Ok(result) => commit.resume(result),
-                Err(_) => return unavailable(),
+                Err(failed) => return rpc::lost_to(&failed),
             },
             Step::Subject(wait) => match subject(shell, core, wait, now, &mut e).await {
                 Some(next) => next,
@@ -54,7 +55,11 @@ pub(crate) async fn answer<S: Shell>(
             },
             Step::Sign(request) => match signature(shell, ring, &request, &mut e).await {
                 Some(signature) => request.resume(&signature),
-                None => return ErrorCode::ServerError.response(),
+                None => {
+                    let mut unsigned = ErrorCode::ServerError.response();
+                    unsigned.extensions_mut().insert(Cause::here());
+                    return unsigned;
+                }
             },
             Step::Done(Outcome::Respond(response)) => return response,
             _ => return unsupported(),
@@ -75,13 +80,23 @@ pub(crate) async fn subject<S: Shell>(
     let (read, state) = match named {
         Err(_) => (Read::Unnamed, None),
         Ok((id, session)) => {
-            match rpc::operate(shell, core.subject(&id, session.as_ref(), now), now, e).await {
-                Ok(Some(view)) => {
+            let step = core.subject(&id, session.as_ref(), now);
+            let read = async {
+                rpc::operate(shell, step, now, e)
+                    .await
+                    .map_err(Halt::answer)
+            };
+            match beside(read, groups::regroup(shell)).await {
+                Ok((Some(view), regroup)) => {
+                    let view = match regroup {
+                        Some(regroup) => view.regrouped(&regroup),
+                        None => view,
+                    };
                     let state = view.state().ok();
                     let stated = state.is_some();
                     (Read::Found { stated }, state)
                 }
-                Ok(None) => (Read::Absent, None),
+                Ok((None, _)) => (Read::Absent, None),
                 Err(_) => (Read::Failed, None),
             }
         }

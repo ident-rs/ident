@@ -1,36 +1,16 @@
-import { begun, draftOf, EMPTY, followed } from '../script/entry.ts';
-import type { Application, Known, Made, Ready, Row, Shown, State } from '../script/entry.ts';
-import { me, people as everybody } from './admin.ts';
+import { differences, NONE, WORDS } from '../script/applied.ts';
+import type { Shown } from '../script/applied.ts';
+import { begun, draftOf, followed, NEW } from '../script/entry.ts';
+import type { Draft, Made, Ready } from '../script/entry.ts';
+import { GROUP_RULE } from '../script/group.ts';
+import { MANY } from '../script/regroup.ts';
+import type { Many } from '../script/regroup.ts';
+import { limited, TOLD, UNCONFIRMED } from '../script/told.ts';
+import type { Said } from '../script/told.ts';
+import { me } from './admin.ts';
+import { all, people, rows, stored as one } from './groups.ts';
 
 const ISSUER = 'https://id.example';
-const one = (client_id: string, client_name: string, redirect: string, more: Partial<Application> = {}): Application => ({
-    client_id,
-    client_name,
-    redirect_uris: [redirect],
-    post_logout_redirect_uris: [],
-    token_endpoint_auth_method: 'client_secret_basic',
-    id_token_signed_response_alg: 'RS256',
-    pkce_optional: false,
-    preauthorized: false,
-    refresh: false,
-    groups: ['household'],
-    resources: [],
-    backchannel_logout_session_required: false,
-    device_grant: false,
-    ...more,
-});
-const id = (letter: string): string => letter.repeat(43);
-const { groups: _, ...open } = one('wiki', 'Wiki', 'https://wiki.example/callback', { post_logout_redirect_uris: ['https://wiki.example/'] });
-
-export const rows: Row[] = [
-    { id: id('w'), declared: true, enters: 'everybody', application: open, fault: '' },
-    { id: id('n'), declared: false, enters: 'groups', application: one('nextcloud', 'Nextcloud', 'https://cloud.example/apps/user_oidc/code', { backchannel_logout_uri: 'https://cloud.example/index.php/apps/user_oidc/backchannel-logout/sso', backchannel_logout_session_required: true, service: 'x'.repeat(22) }), fault: '' },
-    { id: id('g'), declared: false, enters: 'groups', application: one('grafana', 'Grafana', 'https://graphs.example/login/generic_oauth', { groups: ['finance', 'household'], role_claim: { name: 'role', roles: [{ group: 'finance', value: 'Admin' }] } }), fault: '' },
-    { id: id('m'), declared: false, enters: 'nobody', application: one('mealie', 'Mealie', 'https://meals.example/login', { groups: [] }), fault: '' },
-    { id: id('q'), declared: false, enters: 'groups', application: one('notes', 'Notes', 'https://notes.example/cb', { id_token_signed_response_alg: 'ML-DSA-65' }), fault: 'No key signs in this algorithm yet. Choose ES256 or RS256. ML-DSA-65 has to be asked for in the declared list first.' },
-    { id: id('b'), declared: false, enters: null, application: null, fault: 'This release cannot read how the application is stored. Give it again under the same client_id, or remove it.' },
-];
-
 const settings = (client_id: string, client_name: string, redirects: string[], steps: string, more: Partial<Ready> = {}): Ready => {
     const { groups: _, ...application } = one(client_id, client_name, '');
     return { application: { ...application, redirect_uris: redirects }, claim: '', values: [], kept: false, steps: `${steps} The application's own password login stays open until you turn it off there. Try the sign-in from here first.`, tried: false, ...more };
@@ -48,64 +28,71 @@ export const known: Ready[] = [
 ];
 const [grafana, immich] = known as [Ready, Ready, Ready];
 
-const people: Known[] = everybody.map(({ id, name, groups, standing }) => ({ id, name, groups, in: standing === 'active' }));
-const list: Shown = { me, listed: true, rows, issuer: ISSUER, algorithms: ['ES256', 'RS256'], devices: true, place: { at: 'list', id: '' }, draft: EMPTY, typed: false, theirs: null, known, made: null, sure: null, leaving: false, proving: false, people, counted: true, untold: [{ client_id: 'nextcloud', account: 'id-grace', at: 1_790_000_000, why: 'unreached' }], fields: {} };
-const none: Shown = { ...list, me: null, listed: false, rows: [], untold: null, people: null };
+const list: Shown = { ...NONE, me, is: 'ready', rows, version: 4, issuer: ISSUER, algorithms: ['ES256', 'RS256'], devices: true, groups: all.groups, people, known, untold: [{ client_id: 'nextcloud', account: 'id-grace', at: 1_790_000_000, why: 'unreached' }] };
 const at = (letter: string, more: Partial<Shown> = {}): Shown => {
-    const row = rows.find((row) => row.id === id(letter));
-    return { ...list, place: { at: 'application', id: id(letter) }, draft: row?.application ? draftOf(row.application) : EMPTY, fields: { name: row?.application?.client_name ?? '' }, ...more };
+    const row = rows.find((row) => row.id === letter.repeat(43));
+    const from = row?.application ? draftOf(row.application) : NONE.from;
+    return { ...list, place: { at: 'application', id: letter.repeat(43) }, from, draft: from, ...more };
 };
-const edited = at('g');
-const typed: Shown = { ...edited, draft: { ...edited.draft, name: 'Graphs' }, typed: true };
-const blank: Shown = { ...list, place: { at: 'new', id: '' }, fields: {} };
+const draft = (shown: Shown, more: Partial<Draft>): Shown => ({ ...shown, draft: { ...shown.draft, ...more } });
+const said = (text: string, is: Said['is'] = 'done', again = false): Partial<Shown> => ({ said: { text, is, again } });
+const open = at('g');
+const typed = draft(open, { name: 'Graphs', groups: ['finance'] });
+const theirs: Draft = { ...open.from, groups: [], refresh: true };
+const blank: Shown = { ...list, place: NEW };
 const start = begun(immich, rows, list.algorithms);
-const adding: Shown = { ...blank, draft: followed(start, { ...start, address: 'https://photos.example', groups: ['household'] }, immich, rows), typed: true };
-const own: Shown = { ...blank, draft: { ...begun(null, rows, list.algorithms), name: 'Notes for all', client_id: 'notes-for-all', groups: ['household'] }, typed: true };
-const secret = 'vGm2Zr0b3uJ8dN5qXyT7kLwE1sHfRc9aPoUi4BtMgVQ';
-const made: Made = { name: 'Grafana', client_id: 'grafana', secret, ready: grafana, address: 'https://graphs.example', again: false, closed: false };
-const proving: Shown = { ...typed, proving: true };
-
-export const fixtures = {
-    loading: none,
+const adding: Shown = { ...blank, from: start, draft: followed(start, { ...start, address: 'https://photos.example', groups: ['household'] }, immich, rows) };
+const own: Shown = draft({ ...blank, from: begun(null, rows, list.algorithms) }, { ...begun(null, rows, list.algorithms), name: 'Notes for all', client_id: 'notes-for-all', groups: ['household'] });
+const made: Made = { client_id: 'grafana', secret: 'vGm2Zr0b3uJ8dN5qXyT7kLwE1sHfRc9aPoUi4BtMgVQ', ready: grafana, address: 'https://graphs.example', again: false };
+const many: Many = { is: 'asking', how: 'add', groups: ['guests'], waits: 0, all: rows.slice(0, 4).map(({ id, application }) => ({ id, name: application?.client_name ?? '', is: 'waits', says: '' })) };
+const [wiki, cloud, graphs, meals] = many.all as [Many['all'][0], Many['all'][0], Many['all'][0], Many['all'][0]];
+const chosen = many.all.map(({ id }) => id);
+export const fixtures: Record<string, Shown> = {
+    loading: NONE,
     ready: list,
-    unread: none,
-    unreadable: list,
-    'signed-out': none,
-    over: { ...edited, made },
-    forbidden: none,
-    prove: proving,
-    waiting: proving,
-    checking: proving,
-    cancelled: proving,
-    rejected: proving,
-    unmatched: proving,
-    unproven: typed,
-    check: { ...own, draft: { ...own.draft, name: '', redirects: 'notes.example', groups: [] }, fields: { at: 'name redirects' } },
-    refused: { ...adding, fields: { at: 'client-id', detail: 'Another application has this id.' } },
-    working: adding,
-    sure: { ...edited, sure: 'renew' },
-    leave: { ...edited, made, leaving: true },
-    added: { ...edited, made },
-    saved: edited,
-    renewed: { ...edited, made: { ...made, ready: null, again: true } },
-    unchanged: at('m'),
-    removed: { ...list, rows: [], untold: [], fields: { name: 'Grafana' } },
-    gone: { ...list, fields: { name: '' } },
-    orphaned: own,
-    changed: { ...typed, theirs: { ...edited.draft, groups: [], refresh: true } },
-    'changed-unread': typed,
-    unmade: at('n'),
-    stale: at('w'),
-    full: own,
-    'too-large': own,
-    malformed: own,
-    busy: { ...edited, sure: 'remove' },
-    limited: { ...typed, fields: { seconds: '60' } },
-    unsure: { ...at('g'), rows: rows.map((row) => (row.id === id('g') ? { ...row, fault: 'This release cannot read how the application is stored. Give it again under the same client_id, or remove it.' } : row)) },
-    'unsure-new': blank,
-    unseen: edited,
-    copied: { ...edited, made: { ...made, name: 'Notes', client_id: 'notes', ready: null, closed: true } },
-    uncopied: { ...edited, made },
-    unreachable: { ...typed, draft: { ...typed.draft, secret: false } },
-    failed: at('b'),
-} satisfies Record<State, Shown>;
+    empty: { ...list, rows: [] },
+    waiting: { ...list, rows: [], algorithms: [], signs_from: 1_790_000_000 },
+    unread: { ...NONE, me, is: 'unread' },
+    damaged: { ...NONE, me, is: 'unread', ...said(WORDS.damaged, 'wrong') },
+    'signed-out': { ...NONE, is: 'signed-out' },
+    forbidden: { ...NONE, me: { ...me, admin: false }, is: 'forbidden' },
+    unproven: { ...NONE, me, is: 'unproven' },
+    open,
+    partly: { ...open, partly: true },
+    'partly-list': { ...list, partly: true },
+    file: at('w'),
+    nobody: at('m'),
+    untold: at('n'),
+    mend: at('q', { algorithms: ['ES256', 'RS256', 'ML-DSA-65'] }),
+    unreadable: at('b'),
+    gone: { ...list, place: { at: 'application', id: 'x'.repeat(43) } },
+    typed,
+    group: { ...typed, adding: 'Brass Band', wrong: { 'new-group': GROUP_RULE } },
+    'new-group': draft(typed, { groups: ['finance', 'prompt-admin'] }),
+    anew: draft(open, { secret: false }),
+    undecided: { ...typed, theirs, met: 1 },
+    over: { ...typed, from: theirs, over: { theirs, took: differences(typed, theirs) } },
+    leave: { ...typed, asks: 'leave' },
+    new: { ...blank, known: 'reading' },
+    'known-unread': { ...blank, known: 'unread' },
+    'ready-settings': adding,
+    own,
+    'waiting-new': { ...own, algorithms: [] },
+    wrong: { ...draft(own, { name: '', redirects: 'notes.example', after: 'x' }), wrong: { name: '1 to 64 characters.', redirects: 'A whole address.', after: 'A whole address.' }, ...said(TOLD.check, 'wrong') },
+    working: { ...adding, working: true, ...said(TOLD.working, 'working') },
+    secret: { ...open, made },
+    'secret-again': { ...open, made: { ...made, ready: null, again: true } },
+    'secret-leave': { ...open, made, asks: 'leave' },
+    entered: { ...open, made: { ...made, secret: '' } },
+    renew: { ...open, asks: 'renew' },
+    remove: { ...open, asks: 'remove' },
+    chosen: { ...list, chosen },
+    many: { ...list, chosen, many },
+    going: { ...list, chosen, working: true, many: { ...many, is: 'going', waits: 20, all: [{ ...wiki, is: 'left', says: WORDS.fromFile }, { ...cloud, is: 'done' }, graphs, meals] } },
+    done: { ...list, chosen, many: { ...many, is: 'over', all: [{ ...wiki, is: 'left', says: WORDS.fromFile }, { ...cloud, is: 'done' }, { ...graphs, is: 'failed', says: MANY.changed }, { ...meals, is: 'not', says: 'Not done.' }] } },
+    prove: { ...typed, proof: '' },
+    unmatched: { ...typed, proof: UNCONFIRMED['unmatched'] ?? '' },
+    saved: { ...open, ...said('Grafana is saved.') },
+    limited: { ...typed, ...said(limited('60'), 'wrong') },
+    unsure: { ...typed, ...said(TOLD.undecided, 'wrong', true) },
+};

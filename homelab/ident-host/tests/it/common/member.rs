@@ -54,7 +54,8 @@ pub(crate) fn joined(
         Role::Member,
         ok(Groups::new(Vec::new()))?,
     );
-    let step = core.invite(admin, bob, Delivery::Copy, mem.clock());
+    let account = AccountId::generate(&mut seeded(699));
+    let step = core.invite(admin, &account, bob, Delivery::Copy, mem.clock());
     let invited = ok(run(mem, step, &mut seeded(700))?)?;
     let link = invited.link().ok_or("no link to copy")?;
     let mut jar = Jar::default();

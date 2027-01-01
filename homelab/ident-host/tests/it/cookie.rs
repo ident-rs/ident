@@ -1,13 +1,13 @@
 use crate::common;
 
 use common::enrol::{FINISH, Jar, Offer, START, finish_of};
-use common::passkey::Authenticator;
+use common::passkey::{Authenticator, join};
 use common::ring::{full, with_ring};
 use common::setup::{SETUP, body_of, served};
 use common::{CB, Check, authorize_request, ok, resumed_to, ticket_body};
 use http::Response;
 use http::header::{LOCATION, SET_COOKIE};
-use ident_accounts::{BROWSER_COOKIE, ENROL_COOKIE, SESSION_COOKIE};
+use ident_accounts::{BROWSER_COOKIE, ENROL_COOKIE, SESSION_COOKIE, SessionToken};
 use ident_host::{
     CookieName, LOGIN_PASSKEY_PATH, PASSKEY_START_PATH, RESUME_PATH, SameSite, SetCookie,
 };
@@ -160,6 +160,8 @@ fn no_token_in_a_row_or_a_url() -> Check {
     let assertion = device.assert(&challenge, &account).body();
     let welcomed = jar.send(&rig, LOGIN_PASSKEY_PATH, &assertion, 16)?;
     let session = jar.value(SESSION_COOKIE)?.to_owned();
+    let first = ok(SessionToken::parse(&session))?;
+    join(&rig, &first, &account, "staff", 18)?;
     let resumed = jar.send(&rig, RESUME_PATH, &ticket_body(&ticket), 17)?;
     let back = resumed_to(&resumed)?;
     assert!(back.starts_with(&format!("{CB}?")), "{back}");

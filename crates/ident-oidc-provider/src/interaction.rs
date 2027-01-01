@@ -15,7 +15,7 @@ use crate::names::{ClientId, Scopes, Subject, Ticket};
 use crate::profile::{Acr, Amr, Group, Sid};
 use crate::provider::Provider;
 use crate::record::{ConsentRecord, Key, Reauth, Record, Request, Requested, Session, Stage};
-use crate::step::{Load, Next, Step};
+use crate::step::{Load, Next, Outcome, Step};
 use crate::subject::Generation;
 use crate::token::deny;
 
@@ -264,6 +264,9 @@ fn decide(
                 return refuse(ctx, e, &seen, request, ErrorCode::LoginRequired);
             }
             let who = claim.authn();
+            if let Some(amr) = client.unmet(who.3.as_ref()) {
+                return Next::Done(Outcome::NeedAmr(amr));
+            }
             match enters(&who) {
                 Entry::Open => {}
                 Entry::Closed => return closed(ctx, e, &seen, request, who),
@@ -285,6 +288,10 @@ fn decide(
             };
             if !request.scopes.covers(&grant.scopes) || !grant.scopes.has("openid") {
                 return deny(ErrorCode::ServerError);
+            }
+            if client.unmet(who.3.as_ref()).is_some() {
+                let stage = Stage::Login(Reauth::NotRequired);
+                return ask(ctx, e, &seen, request, stage, None);
             }
             match enters(who) {
                 Entry::Open => {}

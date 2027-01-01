@@ -9,9 +9,10 @@ use crate::authorize::{bare, lines, unavailable};
 use crate::ended::{Cookie, Ended};
 use crate::login::entered;
 use crate::posted::Posted;
-use crate::problem::refused;
+use crate::problem::{refused, refusing};
+use crate::services::beside;
 use crate::start::{known, offered};
-use crate::{CookieName, ProblemType, SetCookie, Shell, api, cookie, ended, layer, rpc};
+use crate::{CookieName, ProblemType, SetCookie, Shell, api, cookie, ended, groups, layer, rpc};
 
 pub(crate) fn held(request: &Request<Vec<u8>>) -> Option<SessionToken> {
     SessionToken::parse(cookie::one(lines(request), SESSION_COOKIE)?).ok()
@@ -65,7 +66,7 @@ pub(crate) async fn run<S: Shell, T: 'static>(
 ) -> Result<T, Response<Vec<u8>>> {
     match rpc::operate(shell, step, now, e).await {
         Ok(Ok(value)) => Ok(value),
-        Ok(Err(refusal)) => Err(refused(ProblemType::of(refusal))),
+        Ok(Err(refusal)) => Err(refusing(refusal)),
         Err(halt) => Err(halt.answer()),
     }
 }
@@ -139,7 +140,8 @@ pub(crate) async fn account<S: Shell>(
     request: &Request<Vec<u8>>,
 ) -> Response<Vec<u8>> {
     let step = |token: &SessionToken, now| core.overview(token, now);
-    match asked(shell, request, step).await {
+    let read = beside(asked(shell, request, step), groups::regroup(shell)).await;
+    match read.map(|(view, regroup)| groups::as_of(view, regroup.as_ref())) {
         Ok(view) => offered(
             api::Account::of(&view).and_then(|body| serde_json::to_vec(&body).ok()),
             None,

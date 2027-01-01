@@ -2,6 +2,7 @@ use core::fmt;
 
 use ident_base::{BrowserBinding, Digest, Entropy, Secret, b64url_encode};
 use ident_expose::Expose as _;
+use sha2::{Digest as _, Sha256};
 use zeroize::Zeroizing;
 
 use crate::error::{Error, ErrorKind};
@@ -212,5 +213,16 @@ impl SetupToken {
     /// What the deployment keeps.
     pub fn digest(&self) -> Digest {
         self.0.digest()
+    }
+
+    /// The account that this link founds, another for each link.
+    pub(crate) fn account(&self) -> AccountId {
+        let hash = Sha256::new()
+            .chain_update(b"ident/v1/founder")
+            .chain_update(self.digest().as_bytes());
+        let hash = <[u8; 32]>::from(hash.finalize());
+        let mut id = [0; 16];
+        id.iter_mut().zip(hash).for_each(|(to, byte)| *to = byte);
+        AccountId::from_bytes(id)
     }
 }

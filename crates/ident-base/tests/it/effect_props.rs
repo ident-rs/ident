@@ -38,7 +38,7 @@ enum Kind {
 
 type Spec = Vec<(Kind, K, bool)>;
 
-const SIZE_BOUND: usize = 128;
+const SIZE_BOUND: usize = 512;
 
 fn kind() -> impl Strategy<Value = Kind> {
     prop_oneof![
@@ -56,7 +56,7 @@ fn pool(n: u8) -> Vec<K> {
 }
 
 fn spec(max: usize) -> impl Strategy<Value = Spec> {
-    prop::sample::subsequence(pool(80), 0..=max)
+    prop::sample::subsequence(pool(250), 0..=max)
         .prop_flat_map(|keys| {
             let n = keys.len();
             let again = (
@@ -121,7 +121,7 @@ fn build(
     seen: &BTreeMap<K, Version>,
 ) -> Result<Effect<K, u8>, ident_base::Error> {
     let mut b: Builder<K, u8> = Effect::builder(&mut seeded(seed));
-    for (&(kind, k, fresh), r) in spec.iter().zip(0u8..) {
+    for (&(kind, k, fresh), r) in spec.iter().zip((0..=u8::MAX).cycle()) {
         let v = seen.get(&k).copied().filter(|_| fresh).unwrap_or(STALE);
         let row = Row::new(0, v);
         b = match kind {
@@ -217,7 +217,7 @@ fn config() -> ProptestConfig {
 #[test]
 fn construction_never_unguarded() -> Result<(), TestError<(Spec, Spec, bool)>> {
     TestRunner::new(config()).run(
-        &(spec(100), spec(40), any::<bool>()),
+        &(spec(400), spec(160), any::<bool>()),
         |(a, b, to_global)| {
             let none = BTreeMap::new();
             let built = build(&a, 1, &none);

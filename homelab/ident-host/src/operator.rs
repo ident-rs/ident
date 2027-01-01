@@ -11,14 +11,21 @@ use zeroize::{Zeroize as _, Zeroizing};
 use crate::custody::derived;
 use crate::{AgeIdentity, AgeRecipient, AgeSealer, LatestBackup, sealed};
 
+pub(crate) use run::waiting;
 pub use run::{CommandError, SETTLED_SECS, run_command};
 
 pub const OPERATOR_INFO: &[u8] = b"operator/v1/seal";
 
 pub const COMMAND_SECS: u64 = 600;
 
+/// The version of the key that a deploy sets for its one question. No key-encryption key has it.
+pub const DEPLOY_KEY: u32 = 0;
+
 const COMMAND: &[u8] = b"operator/v1/command";
 const ANSWER: &[u8] = b"operator/v1/answer";
+
+/// The length of every reply under `DEPLOY_KEY`, so that it does not tell which one it is.
+const EVEN: usize = 64;
 
 pub const MAX_NAMED: usize = 20;
 
@@ -26,10 +33,21 @@ pub const MAX_NAMED: usize = 20;
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
 pub enum Order {
     Keys,
-    Link { username: String },
-    Replace { kids: Vec<String>, leaked: bool },
-    Rewrap { page: u32 },
+    Link {
+        username: String,
+    },
+    Replace {
+        kids: Vec<String>,
+        leaked: bool,
+    },
+    Rewrap {
+        page: u32,
+    },
     Backup,
+    /// Whether there is an active administrator. It is all that `DEPLOY_KEY` opens.
+    Administrator,
+    /// The sign-in names of the administrators who are active.
+    Administrators,
 }
 
 #[derive(Debug)]
@@ -55,6 +73,8 @@ pub enum Reply {
     Rewrapped(Rewrapped),
     Backup(LatestBackup),
     NoBackup(String),
+    Administrator(bool),
+    Administrators(Vec<String>),
     Missing,
     Forbidden,
     /// Too old, or ahead of this time.
@@ -219,7 +239,12 @@ impl Received {
         now: UnixTime,
         e: &mut impl Entropy,
     ) -> Option<Vec<u8>> {
-        let plain = Zeroizing::new(serde_json::to_vec(reply).ok()?);
+        let mut plain = Zeroizing::new(serde_json::to_vec(reply).ok()?);
+        if kek == DEPLOY_KEY {
+            // JSON may end in spaces
+            let length = EVEN.max(plain.len());
+            plain.resize(length, b' ');
+        }
         let mut nonce = [0; 12];
         e.fill(&mut nonce);
         let label = answer_label(&self.id);

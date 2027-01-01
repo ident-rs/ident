@@ -2,7 +2,7 @@
 
 Building blocks that anybody may use, each with its own bounds. Nothing here depends on pages, a cloud or [`homelab/`](../homelab/README.md), tests included.
 
-Pre-release and not audited: see [SECURITY.md](../SECURITY.md). Take one with `cargo add ident-jose`. All but `ident-wipe` are published, with one version, and any interface may change with the next.
+Use them at your own risk: see [SECURITY.md](../SECURITY.md). Take one with `cargo add ident-jose`. All but `ident-wipe` are published, with one version, and any interface may change with the next.
 
 | Crate | What it is for |
 |---|---|

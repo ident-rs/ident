@@ -4,7 +4,7 @@ use ident_base::{Effect, Store};
 use ident_host::Object;
 use ident_testkit::seeded;
 
-use super::passkey::{Authenticator, enrolled, founder, logged_in, login, run};
+use super::passkey::{Authenticator, enrolled, founder, logged_in, login, relinked, run};
 use super::setup::{JSON, OWN, sent, served};
 use super::{Mem, Rig, Shape, T0, at, browser_cookie, ok, request, shape};
 
@@ -78,12 +78,12 @@ impl Site {
     }
 
     pub(crate) fn other(&self) -> Result<(LoggedIn, Authenticator), String> {
-        let (mem, core) = (Mem::new(), &self.rig.core);
+        let (mem, (core, setup)) = (Mem::new(), relinked()?);
         let mut device = Authenticator::named(b"another-credential");
-        let step = core.setup(&self.rig.setup, founder("bob")?, &self.browser, at(T0));
+        let step = core.setup(&setup, founder("bob")?, &self.browser, at(T0));
         let opened = ok(run(&mem, step, &mut seeded(50))?)?;
-        let account = enrolled(&mem, core, opened.token(), &self.browser, &device, T0)??;
-        let live = login(&mem, core, &self.browser, &mut device, &account, 4, T0)?;
+        let account = enrolled(&mem, &core, opened.token(), &self.browser, &device, T0)??;
+        let live = login(&mem, &core, &self.browser, &mut device, &account, 4, T0)?;
         for (n, (key, bytes)) in (900..).zip(mem.core_contents(&Object::Passkeys)) {
             let effect = Effect::created(&mut seeded(n), key, bytes, None);
             self.rig.mem.with_core(&Object::Passkeys, |store| {

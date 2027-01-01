@@ -347,8 +347,18 @@ files = [
 url = "https://github.com/C2SP/CCTV"
 revision = "b88c4b206254ac543df240097e0f1fcc6a664821"
 licence = "0BSD OR CC0-1.0 OR Unlicense"
-changes = "made once (2026-12-27): six files of age/testdata written as JSON; of the streams the lengths and SHA-256 digests alone; `recipient` is what age-keygen 1.4.0 prints for the identity, and `plain` of `hybrid` is the text of the published digest"
+changes = "made once (2026-12-27): six files of age/testdata written as JSON; of the streams the lengths and SHA-256 digests alone; `recipient` is what age-keygen 1.4.0 prints for the identity, and `plain` of `hybrid` is the text of the published digest; `armor.json` (2027-01-01): 36 files `armor_*`, without their headers"
 files = [
+  "cctv-age/armor.json",
   "cctv-age/hybrid.json",
   "cctv-age/stream.json",
+]
+
+[source."age"]
+url = "https://github.com/FiloSottile/age"
+revision = "v1.4.0"
+licence = "MIT OR Apache-2.0"
+changes = "nothing copied: a key and a file that the program made"
+files = [
+  "age/keygen.json",
 ]

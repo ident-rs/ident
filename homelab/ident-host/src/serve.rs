@@ -15,19 +15,22 @@ use crate::count;
 use crate::device;
 use crate::enrol::{enrol_finish, enrol_start};
 use crate::fetched;
+use crate::groups;
 use crate::hand::{Door, Hand, Post, door, hand};
 use crate::headers::{Class, dress};
 use crate::health::{backup, health};
+use crate::history::{exported, history};
 use crate::limits::over;
 use crate::listed::reads;
 use crate::login::login;
 use crate::manage;
+use crate::messages;
 use crate::pair;
 use crate::posted::Posted;
 use crate::problem::refused;
 use crate::ready::ready;
 use crate::recover::{by_code, by_email};
-use crate::resume::{decided, resumed};
+use crate::resume::{asking, decided, resumed};
 use crate::route::only_get;
 use crate::services;
 use crate::sessions::{account, logout, session_revoke, sessions, sessions_end, step_up};
@@ -37,8 +40,8 @@ use crate::start::start;
 use crate::token::{token, userinfo};
 use crate::untold::untold;
 use crate::{
-    Address, Bundle, ClientsError, Event, LimitName, Page, ProblemType, Reached, Ring, RingError,
-    Route, Shell, Target, public_metadata, unrouted,
+    Address, Bundle, Cause, ClientsError, Event, LimitName, Page, ProblemType, Reached, Ring,
+    RingError, Route, Shell, Target, public_metadata, unrouted,
 };
 
 #[derive(Clone, Debug)]
@@ -47,7 +50,8 @@ pub struct Deployment {
     lifetimes: Lifetimes,
     pages: Bundle,
     pub(crate) clients: Clients,
-    mails: bool,
+    pub(crate) mails: bool,
+    pub(crate) passwords: bool,
 }
 
 impl Deployment {
@@ -58,6 +62,7 @@ impl Deployment {
             pages,
             clients: Clients::NONE,
             mails: true,
+            passwords: false,
         }
     }
 
@@ -80,6 +85,14 @@ impl Deployment {
     pub fn without_mail(self) -> Self {
         Self {
             mails: false,
+            ..self
+        }
+    }
+
+    #[must_use]
+    pub fn with_passwords(self) -> Self {
+        Self {
+            passwords: true,
             ..self
         }
     }
@@ -150,18 +163,22 @@ async fn first_party<S: Shell>(
         Post::Route(Route::RecoverCode) => by_code(shell, core, posted).await,
         Post::Route(Route::RecoverEmail) if !deployment.mails => refused(ProblemType::Missing),
         Post::Route(Route::RecoverEmail) => by_email(shell, core, posted),
-        Post::Route(Route::Invite) => admin::invite(shell, core, deployment.mails, posted).await,
+        Post::Route(Route::Invite) => admin::invite(shell, core, deployment, posted).await,
         Post::Route(Route::Delete) => admin::delete(shell, core, posted).await,
         Post::Route(Route::Disable) => admin::disable(shell, core, posted).await,
         Post::Route(Route::Enable) => admin::enable(shell, core, posted).await,
         Post::Route(Route::Open) => admin::open(shell, core, posted).await,
-        Post::Route(Route::OpenAll) => admin::open_all(shell, core, posted).await,
-        Post::Route(Route::SetGroups) => admin::set_groups(shell, core, posted).await,
+        Post::Route(Route::SetGroups) => admin::set_groups(shell, core, deployment, posted).await,
+        Post::Route(Route::GroupMake) => groups::make(shell, core, deployment, posted).await,
+        Post::Route(Route::GroupRename) => groups::rename(shell, core, deployment, posted).await,
+        Post::Route(Route::GroupRemove) => groups::remove(shell, core, deployment, posted).await,
         Post::Route(Route::ChangeName) => admin::change_name(shell, core, posted).await,
         Post::Route(Route::ChangeEmail) => admin::change_email(shell, core, posted).await,
         Post::Route(Route::Vouch) => admin::vouch(shell, core, posted).await,
         Post::Route(Route::SetEnd) => admin::set_end(shell, core, posted).await,
-        Post::Route(Route::AdminLink) => admin::link(shell, core, posted).await,
+        Post::Route(Route::SetRole) => admin::set_role(shell, core, posted).await,
+        Post::Route(Route::AdminLink) => admin::link(shell, core, deployment.mails, posted).await,
+        Post::Route(Route::UserSessionEnd) => admin::user_session_end(shell, core, posted).await,
         Post::Route(Route::UserSessionsEnd) => admin::user_sessions_end(shell, core, posted).await,
         Post::Route(Route::ApplicationAdd) => manage::add(shell, core, deployment, posted).await,
         Post::Route(Route::ApplicationReplace) => {
@@ -179,9 +196,18 @@ async fn first_party<S: Shell>(
         Post::Route(Route::ServiceRemove) => services::remove(shell, core, posted).await,
         Post::Route(Route::LogoReplace) => services::logo_replace(shell, core, posted).await,
         Post::Route(Route::PictureAdd) => services::picture_add(shell, core, posted).await,
+        Post::Route(Route::ServiceHide) => services::hide(shell, core, posted).await,
+        Post::Route(Route::ReminderDismiss) => messages::dismiss(shell, core, posted).await,
+        Post::Route(Route::Export) => exported(shell, core, posted).await,
+        Post::Route(Route::MessageSend) => messages::send(shell, core, deployment, posted).await,
+        Post::Route(Route::MessageRemove) => messages::remove(shell, core, posted).await,
         Post::Resume
         | Post::Route(
-            Route::Consent | Route::SignOut | Route::DeviceVerify | Route::DeviceApprove,
+            Route::LoginApplication
+            | Route::Consent
+            | Route::SignOut
+            | Route::DeviceVerify
+            | Route::DeviceApprove,
         ) => {
             let Some((ring, provider)) = provider(shell, deployment).await else {
                 return unavailable();
@@ -193,6 +219,9 @@ async fn first_party<S: Shell>(
                 return unavailable();
             }
             match post {
+                Post::Route(Route::LoginApplication) => {
+                    asking(shell, core, &provider, posted).await
+                }
                 Post::Route(Route::Consent) => {
                     decided(shell, core, &deployment.clients, &provider, posted).await
                 }
@@ -211,6 +240,7 @@ async fn first_party<S: Shell>(
             | Route::Sessions
             | Route::Consents
             | Route::Users
+            | Route::Groups
             | Route::User
             | Route::UserSessions
             | Route::Audit
@@ -223,7 +253,9 @@ async fn first_party<S: Shell>(
             | Route::ReadyApplications
             | Route::AdminServices
             | Route::AdminService
-            | Route::Untold,
+            | Route::Untold
+            | Route::Messages
+            | Route::History,
         ) => unsupported(),
     }
 }
@@ -240,7 +272,11 @@ pub async fn serve<S: Shell>(
     let (class, mut response) =
         answer(shell, core, deployment, request, &target, &mut reached).await;
     let problem = response.extensions_mut().remove::<ProblemType>();
-    shell.event(Event::new(reached, response.status().as_u16(), problem));
+    let status = response.status().as_u16();
+    // A 500 that this crate did not make is the provider's.
+    let cause = response.extensions_mut().remove::<Cause>();
+    let cause = cause.or_else(|| (status == 500).then_some(Cause::Provider));
+    shell.event(Event::new(reached, status, problem).because(cause));
     dress(class, response)
 }
 
@@ -283,7 +319,7 @@ async fn answer<S: Shell>(
             (None, Route::User) => admin::user(shell, core, &request).await,
             (None, Route::UserSessions) => admin::user_sessions(shell, core, &request).await,
             (None, Route::Audit) => admin::audit(shell, core, &request).await,
-            (None, Route::Services) => services::own(shell, core, &request).await,
+            (None, Route::Services) => services::own(shell, core, deployment, &request).await,
             (None, Route::Service) => services::guide(shell, core, &request).await,
             (None, Route::ServiceLogo) => match services::logo(shell, core, &request).await {
                 Ok(logo) => return (Class::Logo, logo),
@@ -296,8 +332,11 @@ async fn answer<S: Shell>(
             (None, Route::LastBackup) => services::last_backup(shell, core, &request).await,
             (None, Route::Applications) => manage::all(shell, core, deployment, &request).await,
             (None, Route::ReadyApplications) => ready(shell, core, &request).await,
+            (None, Route::Groups) => groups::all(shell, core, deployment, &request).await,
             (None, Route::AdminServices) => services::all(shell, core, &request).await,
             (None, Route::Untold) => untold(shell, core, &request).await,
+            (None, Route::Messages) => messages::all(shell, core, &request).await,
+            (None, Route::History) => history(shell, core, &request).await,
             (None, Route::AdminService) => services::whole(shell, core, &request).await,
             (None, Route::Consents) => consents(shell, core, &deployment.clients, &request).await,
             (None, _) => unsupported(),

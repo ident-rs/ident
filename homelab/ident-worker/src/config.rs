@@ -166,6 +166,9 @@ const fn reason(why: EntryError) -> &'static str {
         EntryError::Secret => {
             "is missing, is no digest or that of an empty secret, or is given for a client without a secret"
         }
+        EntryError::Everybody => {
+            "is \"everybody\", and no application is open to everybody any more. Write the names of groups, as in [\"family\"], and put into those groups whom you let in"
+        }
         EntryError::Public => "is not for a client without a secret",
         EntryError::Grant => "names a resource server or a scope that is not in the list",
         _ => "is not one that can be taken",
@@ -225,6 +228,10 @@ impl Settings {
         let pages = pages.named(&self.service, self.ranges.is_some(), mails);
         let made = Deployment::new(self.address.clone(), self.lifetimes, pages);
         let made = if mails { made } else { made.without_mail() };
+        let made = match self.ranges {
+            Some(_) => made.with_passwords(),
+            None => made,
+        };
         match &self.clients {
             None => Ok(made),
             Some(list) => made.with_clients(list).map_err(Refused::Clients),

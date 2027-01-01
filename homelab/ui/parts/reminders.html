@@ -1,0 +1,7 @@
+<div id="reminders" class="box" role="group" aria-label="Reminders"></div>
+<template id="reminder-message"><div><div><div class="said"></div><small>From an administrator, <span data-field="sent"></span></small></div><button class="plain" type="button">Dismiss<span class="unseen"> this message</span></button></div></template>
+<template id="reminder-backup-overdue"><div><p>No recent backup<small>The nightly backup is late, or none was made with the current key yet.</small></p><a class="button plain" href="/admin">See People</a></div></template>
+<template id="reminder-rotate-kek"><div><p>The key-encryption key is not fully replaced<small>The old one stays until whoever runs this service runs <code>ident cloudflare rotate kek</code> again.</small></p></div></template>
+<template id="reminder-rotate-pepper"><div><p>The pepper is not fully replaced<small>Each password moves when its person signs in. Whoever runs this service runs <code>ident cloudflare rotate pepper</code> again now and then, until the old one is gone.</small></p></div></template>
+<template id="reminder-one-passkey"><div><p>You have one passkey<small>Set up a second device, in case you lose the first.</small></p><a class="button plain" href="/account">Add a second<span class="unseen"> device</span></a></div></template>
+<template id="reminder-unseen-services"><div><p>Seen by nobody, as they are in no group: <span data-field="services"></span><small>Each is shown to the groups that you pick for it.</small></p><a class="button plain" href="/services">Edit services</a></div></template>

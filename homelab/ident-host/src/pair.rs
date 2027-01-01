@@ -1,7 +1,7 @@
 use http::Response;
 use ident_accounts::Core;
 
-use crate::enrol::{completed, holder};
+use crate::enrol::{completed, finished, holder};
 use crate::login::{entered, replaced};
 use crate::posted::Posted;
 use crate::problem::refused;
@@ -90,9 +90,12 @@ pub(crate) async fn enrol_finish<S: Shell>(
         Ok(held) => held,
         Err(kind) => return refused(kind),
     };
-    let now = shell.now();
-    let step = core.enrol_pair_finish(&enrol, code, older, &browser, now);
-    match run(shell, step, now, &mut shell.entropy()).await {
+    let finish = async {
+        let now = shell.now();
+        let step = core.enrol_pair_finish(&enrol, code, older, &browser, now);
+        run(shell, step, now, &mut shell.entropy()).await
+    };
+    match finished(shell, core, posted, (&enrol, &browser), finish).await {
         Ok(enrolled) => completed(&enrolled),
         Err(answer) => answer,
     }

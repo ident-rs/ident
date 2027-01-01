@@ -148,7 +148,7 @@ for (const at of [seven - 1, seven, seven + 3_600, last + 299, last + 300, last 
   const outcome = await event(cron, at);
   hours.push([outcome, mine().slice(before[0]), (await queued()).length - before[1]]);
 }
-row("the_hourly_event_tells_of_a_last_day_and_finds_it_once", same([quiet, hours], [Array(2).fill("the sweep failed: Undecided"), [["ok", [], 0], ["ok", [swept(1, 0)], 1], ["ok", [], 0], ["ok", [], 0], ["ok", [swept(0, 1)], 0], ["ok", [], 0]]]), JSON.stringify([quiet, hours]));
+row("the_hourly_event_tells_of_a_last_day_and_finds_it_once", same([quiet, hours], [["1 left for a later one", "Failed(Reply)", "Failed(Reply)"].map((why) => `the sweep failed: ${why}`), [["ok", [], 0], ["ok", [swept(1, 0)], 1], ["ok", [], 0], ["ok", [], 0], ["ok", [swept(0, 1)], 0], ["ok", [], 0]]]), JSON.stringify([quiet, hours]));
 await site.stop();
 
 const flag = /"webcrypto_modern_algorithms"(, )?/g;

@@ -34,6 +34,7 @@ enum Kind {
     Style,
     Script,
     Font,
+    Icon,
 }
 
 impl Kind {
@@ -43,6 +44,7 @@ impl Kind {
             Self::Style => "text/css; charset=utf-8",
             Self::Script => "text/javascript; charset=utf-8",
             Self::Font => "font/woff2",
+            Self::Icon => "image/svg+xml",
         }
     }
 }
@@ -82,6 +84,7 @@ fn kind(path: &str) -> Option<Kind> {
         "css" => Kind::Style,
         "js" => Kind::Script,
         "woff2" => Kind::Font,
+        "svg" => Kind::Icon,
         _ => return None,
     };
     (is_hash(hash) && is_name(name)).then_some(kind)
@@ -178,18 +181,20 @@ impl Bundle {
     }
 
     pub(crate) fn saying(&self, title: &str, words: &[&str]) -> Vec<u8> {
-        let mut files = self.files.iter();
-        let style = files.find(|(_, file)| file.kind == Kind::Style);
-        let style = style.map_or_else(String::new, |(path, _)| {
-            format!(r#"<link rel="stylesheet" href="{path}">"#)
-        });
+        let link = |rel: &str, name: &str| {
+            let found = self.files.keys().find(|path| path.ends_with(name));
+            found.map_or_else(String::new, |path| {
+                format!(r#"<link rel="{rel}" href="{path}">"#)
+            })
+        };
+        let (icon, style) = (link("icon", "/icon.svg"), link("stylesheet", "/base.css"));
         let words: Vec<String> = words
             .iter()
             .map(|word| format!("<p>{}</p>", word.replace(HERE, &self.service)))
             .collect();
         let words = words.concat();
         format!(
-            r#"<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><meta name="color-scheme" content="light dark"><title>{title}</title>{style}</head><body><main><h1>{title}</h1>{words}<p><a href="/">Go to your services</a></p></main></body></html>"#
+            r#"<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><meta name="color-scheme" content="light dark"><title>{title}</title>{icon}{style}</head><body><main><h1>{title}</h1>{words}<p><a href="/">Go to your services</a></p></main></body></html>"#
         )
         .into_bytes()
     }
@@ -236,8 +241,10 @@ mod tests {
             "/device",
             "/account",
             "/admin",
+            "/groups",
             "/services",
             "/applications",
+            "/history",
         ] {
             assert_eq!(kind(page), Some(Kind::Page), "{page}");
         }
@@ -246,6 +253,7 @@ mod tests {
             ("/ui/0123456789abcdef/login.js", Kind::Script),
             ("/ui/ffffffffffffffff/a-1.js", Kind::Script),
             ("/ui/0123456789abcdef/a-1.woff2", Kind::Font),
+            ("/ui/0123456789abcdef/icon.svg", Kind::Icon),
         ] {
             assert_eq!(kind(path), Some(want), "{path}");
         }

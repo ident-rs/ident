@@ -1,0 +1,6 @@
+# the command names their sections, and its tests read them
+exports_files([
+    "APPLICATIONS.md",
+    "DEPLOY.md",
+    "RECOVERY.md",
+])

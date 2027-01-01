@@ -252,6 +252,7 @@ fn nothing_else_is_opened_to_another_origin() -> Check {
     Ok(())
 }
 
+const LOGIN_APPLICATION: &str = "/api/v1/login/application";
 const CONSENT: &str = "/api/v1/consent";
 const SIGN_OUT: &str = "/api/v1/sign-out";
 const DEVICE_VERIFY: &str = "/api/v1/device/verify";
@@ -303,6 +304,7 @@ fn only_bounded_json_reaches_an_operation() -> Check {
         let want = problem(400, MALFORMED);
         let ring = if [
             RESUME_PATH,
+            LOGIN_APPLICATION,
             CONSENT,
             SIGN_OUT,
             DEVICE_VERIFY,
@@ -334,9 +336,13 @@ fn only_bounded_json_reaches_an_operation() -> Check {
             | "/api/v1/account/sessions/x"
             | "/api/v1/account/passkeys/x"
             | "/api/v1/admin/services/x"
+            | "/api/v1/admin/groups/x"
+            | "/api/v1/admin/messages/x"
+            | "/api/v1/reminders/x"
             | "/api/v1/admin/applications/x"
             | "/api/v1/admin/users/x"
-            | "/api/v1/admin/users/x/sessions" => problem(400, MALFORMED),
+            | "/api/v1/admin/users/x/sessions"
+            | "/api/v1/admin/users/x/sessions/{session}" => problem(400, MALFORMED),
             "/api/v1/account/sessions" | "/api/v1/account/pair" => problem(403, ANONYMOUS),
             _ => bare(501),
         };
@@ -348,7 +354,7 @@ fn only_bounded_json_reaches_an_operation() -> Check {
         }
         deletes += 1;
     }
-    assert_eq!(deletes, 9);
+    assert_eq!(deletes, 13);
     assert_eq!(rig.mem.calls(), Vec::new());
     Ok(())
 }

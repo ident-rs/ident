@@ -2,14 +2,14 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::marker::PhantomData;
 
-use ident_accounts::AccountId;
+use ident_accounts::{AccountId, Regroup};
 use ident_base::{Codec, Digest, Effect, Entropy, Row, SecretBytes, Slot, UnixTime, Version};
 use ident_jose::Jwk;
 use ident_oidc_provider::{
-    Admission, BackchannelLogout, Client, ClientId, ClientKeys, ConsentPolicy, DeviceGrant, Group,
-    Incarnation, IssuerUrl, Key, KeyPurpose, MachineRegistration, Name, Pkce, Provider, Record,
-    RedirectUri, Refresh, Registration, Resource, ResourceGrant, ResourceId, RoleClaim, Scopes,
-    SecretMethod, TokenAlg, register,
+    Admission, Amr, BackchannelLogout, Client, ClientId, ClientKeys, ConsentPolicy, DeviceGrant,
+    Group, Incarnation, IssuerUrl, Key, KeyPurpose, MachineRegistration, Name, Pkce, Provider,
+    Record, RedirectUri, Refresh, Registration, Resource, ResourceGrant, ResourceId, RoleClaim,
+    Scopes, SecretMethod, TokenAlg, register,
 };
 use serde::de::value::MapAccessDeserializer;
 use serde::de::{MapAccess, Visitor};
@@ -17,8 +17,9 @@ use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use serde_json::value::RawValue;
 
 use crate::applications;
+use crate::groups::{Use, turned};
 use crate::listed::{Held, Mend, held, mend};
-use crate::services::is_id;
+use crate::services::{Answer, is_id};
 use crate::{Counter, Object, ProviderKey, Ring, Shell, rpc};
 
 pub const MAX_LIST_BYTES: usize = 65_536;
@@ -52,6 +53,7 @@ pub enum EntryError {
     Grant,
     Https,
     NotBuilt,
+    Everybody,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -78,11 +80,13 @@ const ROLES: &str = "role_claim";
 pub(crate) const DEVICES: &str = "device_grant";
 const SERVICE: &str = "service";
 
+const PASSKEY_ONLY: &str = "passkey_only";
+
 const EVERYBODY: &str = "everybody";
 
 pub(crate) const REQUIRED: [&str; 4] = [CLIENT_ID, REDIRECTS, METHOD, ALG];
 
-pub(crate) const MEMBERS: [&str; 17] = [
+pub(crate) const MEMBERS: [&str; 18] = [
     CLIENT_ID,
     REDIRECTS,
     AFTER,
@@ -100,13 +104,14 @@ pub(crate) const MEMBERS: [&str; 17] = [
     ROLES,
     DEVICES,
     SERVICE,
+    PASSKEY_ONLY,
 ];
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct List {
     #[serde(deserialize_with = "entries")]
-    clients: Vec<Entry<Declared>>,
+    clients: Vec<Entry>,
     #[serde(default, deserialize_with = "entries")]
     machines: Vec<ListedMachine>,
     #[serde(default, deserialize_with = "entries")]
@@ -129,88 +134,75 @@ pub fn misread(text: &str) -> Option<String> {
     Some(format!("{what}, at line {line} column {column}"))
 }
 
-pub(crate) trait Enters: Default {
-    fn admission(&self) -> Result<Admission, EntryError>;
-
-    fn enters(&self) -> &'static str;
-
-    fn is_open(&self) -> bool {
-        self.enters() == EVERYBODY
-    }
-}
-
-#[derive(Clone, Deserialize, Serialize)]
-#[serde(try_from = "Said", untagged)]
-pub(crate) enum Declared {
-    Picked(Picked),
-    Everybody,
-}
-
-#[derive(Deserialize)]
+/// An application could once be open to everybody. The word is still read, so that it can be
+/// refused by its name, and lets nobody in.
+#[derive(Clone, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(untagged)]
-enum Said {
-    Names(Picked),
-    Word(String),
+pub(crate) enum Picked {
+    Groups(Vec<String>),
+    Open(Everybody),
 }
 
-impl TryFrom<Said> for Declared {
+#[derive(Clone, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(try_from = "String", into = "&'static str")]
+pub(crate) struct Everybody;
+
+impl TryFrom<String> for Everybody {
     type Error = &'static str;
 
-    fn try_from(said: Said) -> Result<Self, Self::Error> {
-        match said {
-            Said::Names(names) => Ok(Self::Picked(names)),
-            Said::Word(word) if word == EVERYBODY => Ok(Self::Everybody),
-            Said::Word(_) => Err("another word than `everybody`"),
+    fn try_from(word: String) -> Result<Self, Self::Error> {
+        if word == EVERYBODY {
+            Ok(Self)
+        } else {
+            Err("no list of groups")
         }
     }
 }
 
-impl Default for Declared {
+impl From<Everybody> for &'static str {
+    fn from(_: Everybody) -> Self {
+        EVERYBODY
+    }
+}
+
+impl Default for Picked {
     fn default() -> Self {
-        Self::Picked(Picked::default())
+        Self::Groups(Vec::new())
     }
 }
 
-impl Enters for Declared {
+impl Picked {
     fn admission(&self) -> Result<Admission, EntryError> {
         match self {
-            Self::Picked(names) => names.admission(),
-            Self::Everybody => Ok(Admission::EVERYBODY),
+            Self::Groups(names) if names.is_empty() => Ok(Admission::NOBODY),
+            Self::Groups(names) => value(Admission::groups(groups(names)?)),
+            Self::Open(_) => Err(EntryError::Everybody),
         }
     }
 
-    fn enters(&self) -> &'static str {
-        match self {
-            Self::Picked(names) => names.enters(),
-            Self::Everybody => EVERYBODY,
-        }
-    }
-}
-
-#[derive(Clone, Default, Deserialize, Serialize, PartialEq, Eq)]
-#[serde(transparent)]
-pub(crate) struct Picked(Vec<String>);
-
-impl Enters for Picked {
-    fn admission(&self) -> Result<Admission, EntryError> {
-        if self.0.is_empty() {
-            return Ok(Admission::NOBODY);
-        }
-        value(Admission::groups(groups(&self.0)?))
-    }
-
-    fn enters(&self) -> &'static str {
-        if self.0.is_empty() {
+    pub(crate) fn enters(&self) -> &'static str {
+        if self.names().is_empty() {
             "nobody"
         } else {
             "groups"
         }
     }
+
+    fn names(&self) -> &[String] {
+        match self {
+            Self::Groups(names) => names,
+            Self::Open(_) => &[],
+        }
+    }
+
+    pub(crate) const fn is_open(&self) -> bool {
+        matches!(self, Self::Open(_))
+    }
 }
 
 #[derive(Clone, Deserialize, Serialize, PartialEq, Eq)]
-#[serde(deny_unknown_fields, bound(serialize = "G: Enters + Serialize"))]
-pub(crate) struct Entry<G> {
+#[serde(deny_unknown_fields)]
+pub(crate) struct Entry {
     pub(crate) client_id: String,
     redirect_uris: Vec<String>,
     #[serde(default)]
@@ -225,8 +217,8 @@ pub(crate) struct Entry<G> {
     preauthorized: bool,
     #[serde(default)]
     refresh: bool,
-    #[serde(default, skip_serializing_if = "Enters::is_open")]
-    pub(crate) groups: G,
+    #[serde(default)]
+    pub(crate) groups: Picked,
     #[serde(default, deserialize_with = "entries")]
     resources: Vec<Granted>,
     #[serde(
@@ -257,9 +249,54 @@ pub(crate) struct Entry<G> {
         skip_serializing_if = "Option::is_none"
     )]
     service: Option<String>,
+    /// Written only when true, so that the row of any other application reads in 0.1.1 too.
+    #[serde(default, deserialize_with = "given", skip_serializing_if = "is_off")]
+    passkey_only: Option<bool>,
 }
 
-impl<G> fmt::Debug for Entry<G> {
+impl Entry {
+    pub(crate) fn used(&self) -> Use {
+        Use {
+            id: id_digest(&self.client_id).to_b64url(),
+            name: self.client_name.as_ref().unwrap_or(&self.client_id).clone(),
+            groups: self.groups.names().to_vec(),
+            roles: self.role_groups(),
+        }
+    }
+
+    fn role_groups(&self) -> Vec<String> {
+        let roles = self.role_claim.iter().flat_map(|claim| &claim.0.roles);
+        roles.map(|role| role.group.clone()).collect()
+    }
+
+    /// Whether it named the group.
+    pub(crate) fn regroup(&mut self, regroup: &Regroup) -> Answer<bool> {
+        let groups = turned(self.groups.names(), regroup)?;
+        let roles = turned(&self.role_groups(), regroup)?;
+        let named = groups.is_some() || roles.is_some();
+        if let Some(groups) = groups {
+            self.groups = Picked::Groups(groups);
+        }
+        if roles.is_some()
+            && let Some(Members(claim)) = &mut self.role_claim
+        {
+            let from = regroup.from().as_str();
+            match regroup.to() {
+                Some(to) => {
+                    let held = claim.roles.iter_mut().filter(|role| role.group == from);
+                    held.for_each(|role| role.group = to.as_str().to_owned());
+                }
+                None => claim.roles.retain(|role| role.group != from),
+            }
+            if claim.roles.is_empty() {
+                self.role_claim = None;
+            }
+        }
+        Ok(named)
+    }
+}
+
+impl fmt::Debug for Entry {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_tuple("Entry").field(&self.client_id).finish()
     }
@@ -399,6 +436,11 @@ pub(crate) fn given<'de, T: Deserialize<'de>, D: Deserializer<'de>>(
     T::deserialize(from).map(Some)
 }
 
+#[expect(clippy::ref_option, reason = "serde gives a reference")]
+fn is_off(set: &Option<bool>) -> bool {
+    *set != Some(true)
+}
+
 fn value<T, E>(read: Result<T, E>) -> Result<T, EntryError> {
     read.map_err(|_| EntryError::Value)
 }
@@ -477,9 +519,13 @@ fn granted(
     grants.map_err(at(RESOURCES))
 }
 
-impl<G: Enters> Entry<G> {
+impl Entry {
     pub(crate) fn client_name(&self) -> Option<&str> {
         self.client_name.as_deref()
+    }
+
+    pub(crate) const fn passkey_only(&self) -> Option<bool> {
+        self.passkey_only
     }
 
     pub(crate) fn asks(&self) -> Result<Vec<(ClientId, Option<ResourceId>)>, EntryRefusal> {
@@ -516,7 +562,11 @@ impl<G: Enters> Entry<G> {
         };
         let registration = value(registration.with_resources(grants)).map_err(at(RESOURCES))?;
         let registration = value(registration.with_logout_uris(after)).map_err(at(AFTER))?;
-        let registration = self.told(registration)?;
+        let mut registration = self.told(registration)?;
+        if self.passkey_only == Some(true) {
+            let held = value(Amr::parse(ident_accounts::Amr::Pop.as_str()));
+            registration = registration.with_amr(held.map_err(at(PASSKEY_ONLY))?);
+        }
         if self.service.as_deref().is_some_and(|id| !is_id(id)) {
             return Err(at(SERVICE)(EntryError::Value));
         }
@@ -630,7 +680,7 @@ pub(crate) struct Clients {
     machines: Vec<(String, Client)>,
     pub(crate) resources: Vec<(Resource, Scopes, TokenAlg)>,
     asks: Vec<(ClientId, Option<ResourceId>)>,
-    entries: Vec<Entry<Declared>>,
+    entries: Vec<Entry>,
 }
 
 impl Clients {
@@ -715,7 +765,7 @@ impl Clients {
         clients.chain(machines).chain(resources)
     }
 
-    pub(crate) fn entries(&self) -> impl Iterator<Item = (&Entry<Declared>, TokenAlg)> {
+    pub(crate) fn entries(&self) -> impl Iterator<Item = (&Entry, TokenAlg)> {
         let algs = self.clients.iter().map(|(_, alg)| *alg);
         self.entries.iter().zip(algs)
     }
@@ -868,7 +918,7 @@ fn specimens() -> Option<Vec<Vec<u8>>> {
     bare.into_iter().chain(whole).map(row).collect()
 }
 
-fn specimen(alg: TokenAlg, method: Method, whole: bool) -> Entry<Picked> {
+fn specimen(alg: TokenAlg, method: Method, whole: bool) -> Entry {
     let given = |text: &str| whole.then(|| text.to_owned());
     let many = |texts: &[&str]| -> Vec<String> {
         let texts = texts.iter().filter(|_| whole);
@@ -889,7 +939,7 @@ fn specimen(alg: TokenAlg, method: Method, whole: bool) -> Entry<Picked> {
         pkce_optional: whole && secret,
         preauthorized: whole && secret,
         refresh: whole,
-        groups: Picked(many(&["a", "b"])),
+        groups: Picked::Groups(many(&["a", "b"])),
         resources: many(&["read write"])
             .into_iter()
             .map(|scope| Granted {
@@ -908,6 +958,7 @@ fn specimen(alg: TokenAlg, method: Method, whole: bool) -> Entry<Picked> {
         }),
         device_grant: whole,
         service: given("AAAAAAAAAAAAAAAAAAAAAA"),
+        passkey_only: whole.then_some(true),
     }
 }
 

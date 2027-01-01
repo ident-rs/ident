@@ -6,6 +6,7 @@ use std::process::ExitCode;
 use std::sync::Mutex;
 use std::thread;
 
+use http::StatusCode;
 use ident_accounts::SetupToken;
 use ident_base::{Entropy, b64url_encode};
 use ident_host::{
@@ -14,8 +15,8 @@ use ident_host::{
 };
 use ident_jose::{JwkSet, SigningAlg};
 use ident_oidc_provider::{
-    Admission, Client, ClientId, ConsentPolicy, EMERGENCY_LEAD_SECS, IssuerUrl, Pkce, RedirectUri,
-    Refresh, Registration, TokenAlg,
+    Admission, Client, ClientId, ConsentPolicy, EMERGENCY_LEAD_SECS, Group, IssuerUrl, Pkce,
+    RedirectUri, Refresh, Registration, TokenAlg,
 };
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
@@ -31,6 +32,7 @@ const USAGE: &str = "usage: demo [--serve PAGES]";
 const ISSUER: &str = "https://id.example";
 const RP: &str = "id.example";
 const CLIENT: &str = "demo-app";
+const STAFF: &str = "staff";
 const CALLBACK: &str = "https://app.example/cb";
 const UNLISTED: &str = "00000000000000000000000000000000000:0";
 const CALLBACK_QUERY: &str = "https%3A%2F%2Fapp.example%2Fcb";
@@ -38,6 +40,16 @@ const CALLBACK_QUERY: &str = "https%3A%2F%2Fapp.example%2Fcb";
 #[derive(Deserialize)]
 struct Codes {
     codes: Vec<String>,
+}
+
+pub(crate) struct Enrolled {
+    pub(crate) account: String,
+    codes: usize,
+}
+
+#[derive(Deserialize)]
+struct Listed {
+    version: String,
 }
 
 #[derive(Deserialize)]
@@ -110,7 +122,7 @@ fn registration() -> Result<Registration, Box<dyn Error>> {
         vec![RedirectUri::parse(CALLBACK)?],
         Refresh::Denied,
         TokenAlg::Es256,
-        Admission::EVERYBODY,
+        Admission::groups(vec![Group::parse(STAFF)?])?,
     )?)
 }
 
@@ -133,14 +145,46 @@ pub(crate) fn founder(setup: &str, username: &str, domain: &str) -> String {
 pub(crate) fn enrol(
     browser: &mut Browser,
     device: &mut Authenticator,
-) -> Result<usize, Box<dyn Error>> {
+) -> Result<Enrolled, Box<dyn Error>> {
     let start = format!("{API_PREFIX}{}", Route::EnrolPasskeyStart.path());
     let options: Creation = serde_json::from_slice(&browser.post(&start, "{}")?)?;
     let response = device.create(&options.challenge, &options.user.id)?;
     let finish = format!("{API_PREFIX}{}", Route::EnrolPasskeyFinish.path());
     let body = format!(r#"{{"label":"Demo passkey","response":{response}}}"#);
     let codes: Codes = serde_json::from_slice(&browser.post(&finish, &body)?)?;
-    Ok(codes.codes.len())
+    Ok(Enrolled {
+        account: options.user.id,
+        codes: codes.codes.len(),
+    })
+}
+
+/// Who administers makes the group that the applications let in, and joins it.
+pub(crate) fn join(
+    browser: &mut Browser,
+    device: &mut Authenticator,
+    account: &str,
+) -> Result<(), Box<dyn Error>> {
+    let asked: Asked = serde_json::from_slice(&browser.post(PASSKEY_START_PATH, "{}")?)?;
+    browser.post(LOGIN_PASSKEY_PATH, &device.get(&asked.challenge)?)?;
+    let groups = format!("{API_PREFIX}{}", Route::Groups.path());
+    let listed = browser.change("GET", &groups, "", StatusCode::OK)?;
+    let Listed { version } = serde_json::from_slice(&listed)?;
+    let changes = [
+        (
+            Route::GroupMake,
+            format!(r#"{{"version":"{version}","name":"{STAFF}"}}"#),
+        ),
+        (
+            Route::SetGroups,
+            format!(r#"{{"from":[],"groups":["{STAFF}"]}}"#),
+        ),
+    ];
+    for (route, body) in changes {
+        let path = route.path().replace("{id}", account);
+        let target = format!("{API_PREFIX}{path}");
+        browser.change(route.method(), &target, &body, StatusCode::NO_CONTENT)?;
+    }
+    Ok(())
 }
 
 fn tell(out: &mut impl Write) -> Result<(), Box<dyn Error>> {
@@ -163,7 +207,7 @@ fn tell(out: &mut impl Write) -> Result<(), Box<dyn Error>> {
         "2. The setup token is used once: ada is the first administrator."
     )?;
 
-    let codes = enrol(&mut browser, &mut device)?;
+    let Enrolled { account, codes } = enrol(&mut browser, &mut device)?;
     writeln!(
         out,
         "3. ada's device makes a passkey, and ada is given {codes} recovery codes."
@@ -192,9 +236,11 @@ fn tell(out: &mut impl Write) -> Result<(), Box<dyn Error>> {
         "4. The app {CLIENT} sends the browser to sign in, and the login page opens."
     )?;
 
-    let asked: Asked = serde_json::from_slice(&browser.post(PASSKEY_START_PATH, "{}")?)?;
-    browser.post(LOGIN_PASSKEY_PATH, &device.get(&asked.challenge)?)?;
-    writeln!(out, "5. ada signs in with the passkey.")?;
+    join(&mut browser, &mut device, &account)?;
+    writeln!(
+        out,
+        "5. ada signs in with the passkey, makes the group {STAFF}, which {CLIENT} lets in, and joins it."
+    )?;
 
     let resumed = browser.post(RESUME_PATH, &format!(r#"{{"ticket":"{ticket}"}}"#))?;
     let resumed: Resumed = serde_json::from_slice(&resumed)?;

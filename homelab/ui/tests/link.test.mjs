@@ -491,7 +491,7 @@ test('a link is an id, a dot and a secret, and the whole fragment', () => {
 
 for (const [name, first, { VIEWS }] of [['setup', 'names', setup], ['link', 'ready', link], ['recover', 'ready', recover]]) {
     test(`the ${name} page has a text for each state but those that only open a part, and a part for each view`, async () => {
-        const text = ['pages/' + name, 'parts/enrolment'].map((file) => readFileSync(join(import.meta.dirname, '..', `${file}.html`), 'utf8')).join('');
+        const text = ['pages/' + name, 'parts/enrolment', 'parts/key', 'parts/codes'].map((file) => readFileSync(join(import.meta.dirname, '..', `${file}.html`), 'utf8')).join('');
         const { fixtures } = await import(`../fixtures/${name}.ts`);
         const found = (pattern) => [...text.matchAll(pattern)].map((m) => m[1]).sort();
         const silent = [first, 'founded', 'key', ...(name === 'recover' ? ['mailed'] : [])];

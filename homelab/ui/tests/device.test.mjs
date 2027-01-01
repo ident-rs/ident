@@ -24,6 +24,7 @@ const done = () => new Response(null, { status: 204 });
 const silent = () => Promise.reject(new TypeError('no network'));
 const problem = (slug, status, headers) => () => new Response(JSON.stringify({ type: `https://ident.rs/problem/${slug}`, title: 'A title', status }), { status, headers });
 const STALE = problem('step-up', 403);
+const ONLY = () => new Response(JSON.stringify({ type: 'https://ident.rs/problem/step-up', title: 'A title', status: 403, reason: 'passkey', detail: 'Words.' }), { status: 403 });
 const settled = () => new Promise((then) => setTimeout(then, 20));
 
 const page = async (t, answers = {}) => {
@@ -132,6 +133,36 @@ test('an old login is confirmed in place, and then the same request goes again, 
     await prove();
     await said;
     assert.deepEqual([since().sent.filter((one) => one === YES).length, seen.shown.at(-1)], [2, 'failed']);
+});
+
+test('an application that takes a passkey only asks for it, also after a password, and the same request goes again', async (t) => {
+    const PAIR = 'POST /api/v1/step-up/pair';
+    const both = json({ ...OWN, pair: true });
+    for (const [refusals, want] of [[[ONLY], ['passkey']], [[STALE, ONLY], ['prove', 'passkey']]]) {
+        const { type, prove, seen, since } = await page(t, { [ACCOUNT]: both, [PAIR]: json({}), [VERIFY]: [...refusals, json(ASKED)] });
+        void type('BCDFGHJK');
+        for (const state of want) {
+            await settled();
+            assert.deepEqual([seen.shown.at(-1), seen.last.proving, seen.last.passkey], [state, true, state === 'passkey']);
+            await prove(state === 'prove' ? { password: 'twelve chars', code: '123456' } : undefined);
+        }
+        await settled();
+        assert.deepEqual([since().sent.filter((one) => one === TYPED).length, seen.shown.at(-1)], [refusals.length + 1, 'question']);
+    }
+    const { type, prove, seen } = await page(t, { [VERIFY]: ONLY });
+    void type('BCDFGHJK');
+    await settled();
+    await prove();
+    await settled();
+    assert.equal(seen.shown.at(-1), 'failed', 'a passkey that is asked for again is a fault');
+});
+
+test('whoever has no passkey is told so, and is asked for nothing', async (t) => {
+    const { type, answer, since, seen } = await page(t, { [ACCOUNT]: json({ ...OWN, passkeys: [], pair: true }), [APPROVE]: ONLY });
+    await type('BCDFGHJK');
+    void answer(true);
+    await settled();
+    assert.deepEqual([since().sent, seen.shown.at(-1), seen.last.proving], [[TYPED, YES], 'no-passkey', false]);
 });
 
 test('a confirmation that is given up sends nothing, and the question stays', async (t) => {

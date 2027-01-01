@@ -55,6 +55,8 @@ const ASSERTION_ROW: u8 = 10;
 const DEVICE_ROW: u8 = 11;
 const USER_CODE_ROW: u8 = 13;
 const REACHED_ROW: u8 = 14;
+/// A release that does not know it lets nobody in.
+const CLIENT_AMR_ROW: u8 = 15;
 
 const BEARER: u8 = 0;
 
@@ -191,6 +193,7 @@ pub struct ClientRecord {
     pub(crate) backchannel: Option<BackchannelLogout>,
     pub(crate) role_claim: Option<RoleClaim>,
     pub(crate) incarnation: Option<Incarnation>,
+    pub(crate) amr: Option<Amr>,
 }
 
 impl ClientRecord {
@@ -209,6 +212,7 @@ impl ClientRecord {
             backchannel: None,
             role_claim: None,
             incarnation: None,
+            amr: None,
         }
     }
 
@@ -260,6 +264,12 @@ impl ClientRecord {
             Auth::Public | Auth::Machine(_) => Pkce::Required,
             Auth::Confidential { pkce, .. } => pkce,
         }
+    }
+
+    /// What this login lacks to open the client.
+    pub(crate) fn unmet(&self, session: Option<&Session>) -> Option<Amr> {
+        self.amr
+            .filter(|amr| !session.is_some_and(|session| session.amr.contains(amr)))
     }
 
     pub(crate) fn admits(&self, groups: &[Group]) -> bool {
@@ -432,7 +442,7 @@ impl Record {
                 w.u64(t.expires);
             }
             Self::Client(c) => {
-                w.byte(CLIENT_ROW);
+                w.byte(c.amr.map_or(CLIENT_ROW, |_| CLIENT_AMR_ROW));
                 let (pkce, consent) = (c.pkce(), c.consent());
                 match &c.auth {
                     Auth::Public | Auth::Machine(_) => w.byte(NO_SECRET),
@@ -482,6 +492,9 @@ impl Record {
                 w.option(c.incarnation.as_ref(), |w, i| {
                     w.0.extend_from_slice(i.as_bytes());
                 });
+                if let Some(amr) = &c.amr {
+                    w.text(amr.as_str());
+                }
             }
             Self::Code(c) => {
                 w.byte(CODE_ROW);
@@ -617,6 +630,16 @@ impl Record {
                 expires: r.u64()?,
             }),
             CLIENT_ROW => Self::Client(r.client()?),
+            CLIENT_AMR_ROW => {
+                let client = r.client()?;
+                if matches!(client.auth, Auth::Machine(_)) {
+                    return Err(Error::new(ErrorKind::Malformed));
+                }
+                Self::Client(ClientRecord {
+                    amr: Some(Amr::parse(r.text()?)?),
+                    ..client
+                })
+            }
             CODE_ROW => Self::Code(CodeRecord {
                 client: r.digest()?,
                 redirect_uri: RedirectUri::parse(r.text()?)?,

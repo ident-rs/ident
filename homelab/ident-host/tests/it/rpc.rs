@@ -12,7 +12,8 @@ use ident_base::{
     StoreKey,
 };
 use ident_host::{
-    Halt, Object, OutboxError, ProviderKey, QueuedFollowup, RpcError, authorize, rows, run_followup,
+    Fault, Halt, Object, OutboxError, ProviderKey, QueuedFollowup, RpcError, authorize, rows,
+    run_followup,
 };
 use ident_testkit::seeded;
 
@@ -249,13 +250,28 @@ fn a_walk_reads_each_object_under_its_own_keys() -> Check {
 fn a_page_that_does_not_come_is_asked_for_again_and_then_an_error() -> Check {
     let foreign = vec![1, 8, 1, 0, 0];
     let cases = [
-        ("Frame", Script::Fail(RpcError::Frame), 1, false),
-        ("Transport", Script::Fail(RpcError::Transport), 3, false),
-        ("another page", Script::Reply(foreign), 3, false),
-        ("one lost reply", Script::Lose, 2, true),
-        ("one store error", Script::Once(RpcError::Store), 2, true),
+        (
+            "Frame",
+            Script::Fail(RpcError::Frame),
+            1,
+            Some(Fault::Frame),
+        ),
+        (
+            "Transport",
+            Script::Fail(RpcError::Transport),
+            3,
+            Some(Fault::Reply),
+        ),
+        (
+            "another page",
+            Script::Reply(foreign),
+            3,
+            Some(Fault::Reply),
+        ),
+        ("one lost reply", Script::Lose, 2, None),
+        ("one store error", Script::Once(RpcError::Store), 2, None),
     ];
-    for (why, script, sends, answered) in cases {
+    for (why, script, sends, fault) in cases {
         let mem = Mem::new();
         mem.script(0, script);
         let got = block_on(rows::<_, ProviderKey>(
@@ -264,11 +280,7 @@ fn a_page_that_does_not_come_is_asked_for_again_and_then_an_error() -> Check {
             None,
             mem.clock(),
         ))?;
-        let want = if answered {
-            Ok(Page::new())
-        } else {
-            Err(Halt::Undecided)
-        };
+        let want = fault.map_or_else(|| Ok(Page::new()), |fault| Err(Halt::Failed(fault)));
         assert_eq!(got, want, "{why}");
         let frames = mem.frames();
         assert_eq!(frames.len(), sends, "{why}");

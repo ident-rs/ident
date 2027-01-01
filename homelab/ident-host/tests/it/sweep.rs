@@ -5,7 +5,7 @@ use common::passkey::run;
 use common::ring::{full, seeded_ring};
 use common::{Check, Script, T0, at, block_on, deployed, ok};
 use ident_accounts::{LAST_DAY_SETTLE_SECS, MailTemplate};
-use ident_host::{Halt, Object, RpcError, Sweep, run_sweep};
+use ident_host::{Fault, Halt, Object, RpcError, Sweep, run_sweep};
 use ident_testkit::seeded;
 
 const END: u64 = T0 + 1_000_000;
@@ -29,6 +29,7 @@ fn a_sweep_reads_one_object_until_an_end_comes() -> Check {
     let set = core.set_end(
         member.site.first.token(),
         &member.account,
+        None,
         Some(at(END)),
         mem.clock(),
     );
@@ -40,7 +41,8 @@ fn a_sweep_reads_one_object_until_an_end_comes() -> Check {
     };
 
     assert_eq!(sweep(NEAR - 1)?, Ok(Sweep::default()));
-    assert_eq!(mem.calls(), [(Object::Directory, "load")]);
+    let calls = [(Object::Directory, "load"), (Object::Provider, "load")];
+    assert_eq!(mem.calls(), calls);
     assert_eq!(sweep(NEAR)?, Ok(one(1, 0, 0)));
     let to = (
         MailTemplate::LastDay,
@@ -58,10 +60,10 @@ fn a_sweep_reads_one_object_until_an_end_comes() -> Check {
     assert_eq!(sweep(COME)?, Ok(one(0, 0, 1)));
     mem.stuck.borrow_mut().clear();
     assert_eq!(sweep(COME + 3_599)?, Ok(Sweep::default()));
-    mem.script(11, Script::Fail(RpcError::Frame));
+    mem.script(13, Script::Fail(RpcError::Frame));
     assert_eq!(
         sweep(COME + 3_600)?,
-        Err(Halt::Undecided),
+        Err(Halt::Failed(Fault::Frame)),
         "{:?}",
         mem.calls()
     );

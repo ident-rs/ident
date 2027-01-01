@@ -4,16 +4,16 @@ use ident_base::{Digest, Effect, Entropy, Rows, Slot, UnixTime};
 
 use super::{Cause, Enrolment, Founder, recovering};
 use crate::account::{Actor, EmailProof, acting_guard, held_or_absent, lived, passkeys_of, seat};
-use crate::admin::kept;
+use crate::admin::{kept, loose_of, named, roster_of};
 use crate::audit::{self, AuditEvent};
 use crate::config::Core;
 use crate::error::Refusal;
-use crate::names::{AccountId, Groups, Role, Standing};
-use crate::session::{Freshness, Read, done, entries_of, finished, identity_of, read};
+use crate::names::{AccountId, Groups, Role, Standing, Username};
+use crate::session::{Freshness, Read, done, entries_of, finished, identity_of, placed, read};
 use crate::step::{Load, Next, Step};
 use crate::store::{
-    DeviceLinkRow, Domain, EnrolmentRow, Identity, Key, LinkRow, Record, Row, Stand, email_key,
-    username_key,
+    DeviceLinkRow, Domain, EnrolmentRow, Hold, Identity, Key, LinkRow, LooseRow, Record, Row,
+    Stand, email_digest, email_key, username_digest, username_key,
 };
 use crate::token::{BrowserToken, EnrolToken, LinkToken, SessionToken, SetupToken};
 use crate::{
@@ -37,20 +37,13 @@ impl Core {
         if !configured {
             return Step::Done(finished(Err(Refusal::Gone)));
         }
-        let browser = browser.binding().digest();
-        let keys = vec![
-            Key::Founded,
-            username_key(&founder.username),
-            email_key(&founder.email),
-            Key::Roster(0),
-        ];
-        Step::Load(Load::new(
-            Domain::Directory,
-            keys,
+        let founding = Founding {
+            account: token.account(),
+            founder,
+            browser: browser.binding().digest(),
             now,
-            || finished(Err(Refusal::Busy)),
-            move |rows, mut e| founding(rows, &founder, &browser, now, &mut e),
-        ))
+        };
+        Step::Load(claiming(Arc::new(founding), None))
     }
 
     /// Opens an enrolment with a link, which stays unspent until the enrolment completes.
@@ -115,7 +108,7 @@ pub(super) const fn link_of(row: &Row) -> Option<&LinkRow> {
     }
 }
 
-const fn admin_link_of(row: &Row) -> Option<&Digest> {
+pub(crate) const fn admin_link_of(row: &Row) -> Option<&Digest> {
     match row {
         Row::AdminLink(digest) => Some(digest),
         _ => None,
@@ -192,6 +185,21 @@ pub(super) fn lapsed(
         Read::Held((_, newest)) if newest != digest => Some(Refusal::Gone),
         Read::Held(_) | Read::Absent => None,
     }
+}
+
+/// The end of the invitation that `newest` names, while it still opens.
+pub(crate) fn invitation_end(
+    rows: &Rows<Key, Record>,
+    account: &AccountId,
+    newest: &Digest,
+    identity: &Identity,
+    now: UnixTime,
+) -> Option<UnixTime> {
+    let Read::Held((_, link)) = read(rows, &Key::Link(account.clone(), *newest), link_of) else {
+        return None;
+    };
+    let open = lapsed(rows, account, newest, link, identity, now).is_none();
+    end_of(link).filter(|_| open)
 }
 
 fn unhanded(rows: &Rows<Key, Record>, account: &AccountId, digest: &Digest) -> Option<Refusal> {
@@ -401,90 +409,213 @@ pub(super) fn opened(
     })
 }
 
-fn founding(
-    rows: &Rows<Key, Record>,
-    founder: &Founder,
-    browser: &Digest,
-    now: UnixTime,
-    mut e: &mut dyn Entropy,
-) -> Next<Opened> {
-    let (username, email) = (username_key(&founder.username), email_key(&founder.email));
-    if matches!(rows.get(&Key::Founded), Some(Slot::Row(_))) {
-        return done(Err(Refusal::Gone));
-    }
-    if matches!(rows.get(&username), Some(Slot::Row(_)))
-        || matches!(rows.get(&email), Some(Slot::Row(_)))
-    {
-        return done(Err(Refusal::Taken));
-    }
-    let loaded = [&Key::Founded, &username, &email, &Key::Roster(0)];
-    if loaded
-        .iter()
-        .any(|key| !matches!(rows.get(key), Some(Slot::Absent)))
-    {
-        return done(Err(Refusal::Busy));
-    }
-    let account = AccountId::generate(&mut e);
-    let effect = Effect::builder(&mut e)
-        .create(
-            Key::Founded,
-            Record::from_row(Row::Founded(account.clone())),
-            None,
-        )
-        .create(
-            username,
-            Record::from_row(Row::Username(Some(account.clone()))),
-            None,
-        )
-        .create(email, Record::from_row(Row::Email(account.clone())), None)
-        .create(
-            Key::Roster(0),
-            Record::from_row(Row::Roster(vec![(
-                account.clone(),
-                founder.username.clone(),
-            )])),
-            None,
-        )
-        .build();
-    let Ok(effect) = effect else {
-        return done(Err(Refusal::Busy));
-    };
-    let (founder, browser) = (founder.clone(), *browser);
-    Next::commit(Domain::Directory, effect, move || {
-        accounting(account, founder, browser, now)
-    })
-}
-
-fn accounting(
+struct Founding {
     account: AccountId,
     founder: Founder,
     browser: Digest,
     now: UnixTime,
-) -> Step<Opened> {
-    let (identity, head) = (
-        Key::Identity(account.clone()),
-        Key::AuditHead(account.clone()),
-    );
-    let keys = vec![identity.clone(), head];
-    Step::Load(Load::new(
-        Domain::Account(account.clone()),
+}
+
+/// A founder who never finished and whose account is ended already.
+struct Ended {
+    account: AccountId,
+    claims: Vec<Key>,
+}
+
+const fn founded_of(row: &Row) -> Option<&AccountId> {
+    match row {
+        Row::Founded(account) => Some(account),
+        _ => None,
+    }
+}
+
+fn claiming(founding: Arc<Founding>, ended: Option<Ended>) -> Load<Opened> {
+    let founder = &founding.founder;
+    let claims = [username_key(&founder.username), email_key(&founder.email)];
+    let roster = Key::Roster(0);
+    let mut left = ended.as_ref().map_or_else(Vec::new, |e| e.claims.clone());
+    left.retain(|key| !claims.contains(key));
+    let mut keys = vec![Key::Founded, roster.clone()];
+    keys.extend(claims.iter().chain(&left).cloned());
+    let now = founding.now;
+    let decide = move |rows: &Rows<Key, Record>, mut e: &mut dyn Entropy| {
+        let (Some(founded), Some(listed)) = (
+            held_or_absent(read(rows, &Key::Founded, founded_of)),
+            held_or_absent(read(rows, &roster, roster_of)),
+        ) else {
+            return done(Err(Refusal::Busy));
+        };
+        let account = &founding.account;
+        let before = match (founded, listed.map(|(_, entries)| entries.as_slice())) {
+            (None, None) => None,
+            (None, Some(_)) => return done(Err(Refusal::Busy)),
+            (Some((_, owner)), Some([(only, name)])) if only == owner && owner != account => {
+                Some((owner, name))
+            }
+            (Some(_), _) => return done(Err(Refusal::Gone)),
+        };
+        let theirs = |row: &ident_base::Row<Record>| {
+            before.is_some_and(|(owner, _)| named(row.record().row()) == Some(owner))
+        };
+        for key in &claims {
+            match rows.get(key) {
+                Some(Slot::Absent) => {}
+                Some(Slot::Row(row)) if theirs(row) => {}
+                Some(Slot::Row(_)) => return done(Err(Refusal::Taken)),
+                _ => return done(Err(Refusal::Busy)),
+            }
+        }
+        if let Some((owner, name)) = before
+            && ended.as_ref().is_none_or(|ended| ended.account != *owner)
+        {
+            let next = (owner.clone(), name.clone());
+            return Next::Load(unused(Arc::clone(&founding), next));
+        }
+        let builder = placed(
+            Effect::builder(&mut e),
+            Key::Founded,
+            founded,
+            Row::Founded(account.clone()),
+        );
+        let entry = (account.clone(), founding.founder.username.clone());
+        let builder = placed(builder, roster.clone(), listed, Row::Roster(vec![entry]));
+        let [username, email] = claims.clone();
+        let builder = [
+            (username, Row::Username(Some(account.clone()))),
+            (email, Row::Email(account.clone())),
+        ]
+        .into_iter()
+        .fold(builder, |builder, (key, row)| {
+            let held = match rows.get(&key) {
+                Some(Slot::Row(held)) => Some((held, held.record())),
+                _ => None,
+            };
+            placed(builder, key, held, row)
+        });
+        let builder = left
+            .iter()
+            .fold(builder, |builder, key| match rows.get(key) {
+                Some(Slot::Row(row)) if theirs(row) => builder.delete(key.clone(), row),
+                _ => kept(builder, rows, key),
+            });
+        let Ok(effect) = builder.build() else {
+            return done(Err(Refusal::Busy));
+        };
+        let founding = Arc::clone(&founding);
+        Next::commit(Domain::Directory, effect, move || accounting(founding))
+    };
+    let busy = || finished(Err(Refusal::Busy));
+    Load::new(Domain::Directory, keys, now, busy, decide)
+}
+
+/// A link whose own founder was taken over does not take over in turn.
+fn unused(founding: Arc<Founding>, before: (AccountId, Username)) -> Load<Opened> {
+    let account = founding.account.clone();
+    let keys = vec![Key::Identity(account.clone()), Key::Loose(account.clone())];
+    let (mine, now) = (keys.clone(), founding.now);
+    Load::new(
+        Domain::Account(account),
         keys,
         now,
         || finished(Err(Refusal::Busy)),
+        move |rows, _| {
+            if mine
+                .iter()
+                .any(|key| matches!(rows.get(key), Some(Slot::Row(_))))
+            {
+                return done(Err(Refusal::Gone));
+            }
+            if !absent(rows, &mine) {
+                return done(Err(Refusal::Busy));
+            }
+            Next::Load(ending(Arc::clone(&founding), before.clone()))
+        },
+    )
+}
+
+/// Ends the account in its own domain first, where its passkey would finish it. The row it leaves
+/// keeps a founding that stopped half way from going on.
+fn ending(founding: Arc<Founding>, (account, name): (AccountId, Username)) -> Load<Opened> {
+    let (owner, loose) = (Key::Identity(account.clone()), Key::Loose(account.clone()));
+    let (keys, now) = (vec![owner.clone(), loose.clone()], founding.now);
+    let domain = Domain::Account(account.clone());
+    let busy = || finished(Err(Refusal::Busy));
+    Load::new(domain.clone(), keys, now, busy, move |rows, mut e| {
+        let (Some(identity), Some(held)) = (
+            held_or_absent(read(rows, &owner, identity_of)),
+            held_or_absent(read(rows, &loose, loose_of)),
+        ) else {
+            return done(Err(Refusal::Busy));
+        };
+        let claiming = {
+            let (founding, account, name) = (Arc::clone(&founding), account.clone(), name.clone());
+            move |emails: &[Digest]| {
+                let mut claims = vec![username_key(&name)];
+                claims.extend(emails.iter().copied().map(Key::Email));
+                claiming(founding, Some(Ended { account, claims }))
+            }
+        };
+        let (builder, emails) = match (identity, held) {
+            (None, Some((_, held))) if held.hold == Hold::Invited => {
+                return Next::Load(claiming(&held.emails));
+            }
+            (Some((row, identity)), None) if never_finished(identity) => (
+                Effect::builder(&mut e).delete(owner.clone(), row),
+                vec![email_digest(&identity.email)],
+            ),
+            (None, None) => (
+                Effect::builder(&mut e).expect_absent(owner.clone()),
+                Vec::new(),
+            ),
+            _ => return done(Err(Refusal::Gone)),
+        };
+        let row = Record::from_row(Row::Loose(LooseRow {
+            hold: Hold::Invited,
+            username: username_digest(&name),
+            emails: emails.clone(),
+        }));
+        let Ok(effect) = builder.create(loose.clone(), row, None).build() else {
+            return done(Err(Refusal::Busy));
+        };
+        Next::commit(domain.clone(), effect, move || {
+            Step::Load(claiming(&emails))
+        })
+    })
+}
+
+/// Every way to finish an enrolment raises the epoch.
+fn never_finished(identity: &Identity) -> bool {
+    identity.standing.kept() == Standing::Pending && identity.epoch == 0
+}
+
+fn absent(rows: &Rows<Key, Record>, keys: &[Key]) -> bool {
+    keys.iter()
+        .all(|key| matches!(rows.get(key), Some(Slot::Absent)))
+}
+
+fn accounting(founding: Arc<Founding>) -> Step<Opened> {
+    let account = founding.account.clone();
+    let unborn = [Key::Identity(account.clone()), Key::Loose(account.clone())];
+    let mut keys = unborn.to_vec();
+    keys.push(Key::AuditHead(account.clone()));
+    Step::Load(Load::new(
+        Domain::Account(account.clone()),
+        keys,
+        founding.now,
+        || finished(Err(Refusal::Busy)),
         move |rows, mut e| {
-            if !matches!(rows.get(&identity), Some(Slot::Absent)) {
+            if !absent(rows, &unborn) {
                 return done(Err(Refusal::Busy));
             }
             let token = EnrolToken::mint(account.clone(), &mut e);
-            let Some(effect) = founded(rows, &account, &founder, &browser, &token, now, &mut e)
-            else {
+            let Some(effect) = founded(rows, &founding, &token, &mut e) else {
                 return done(Err(Refusal::Busy));
             };
             let opened = Enrolment {
                 token,
                 cause: Cause::Setup,
                 recovers: false,
-                username: founder.username.clone(),
+                username: founding.founder.username.clone(),
                 until: None,
             };
             Next::commit(Domain::Account(account.clone()), effect, move || {
@@ -496,13 +627,16 @@ fn accounting(
 
 fn founded(
     rows: &Rows<Key, Record>,
-    account: &AccountId,
-    founder: &Founder,
-    browser: &Digest,
+    founding: &Founding,
     token: &EnrolToken,
-    now: UnixTime,
     mut e: &mut dyn Entropy,
 ) -> Option<Effect<Key, Record>> {
+    let Founding {
+        account,
+        founder,
+        browser,
+        now,
+    } = founding;
     let identity = Identity {
         username: founder.username.clone(),
         email: founder.email.clone(),
@@ -532,13 +666,14 @@ fn founded(
             token.key(),
             Record::from_row(Row::Enrolment(enrolment)),
             Some(now.saturating_add(ENROL_SECS)),
-        );
+        )
+        .expect_absent(Key::Loose(account.clone()));
     let by = audit::By {
         actor: Some(account.clone()),
         ..audit::By::default()
     };
     let events = [AuditEvent::Founded, AuditEvent::EmailVouched];
-    audit::append_all(builder, rows, account, &by, now, events)?
+    audit::append_all(builder, rows, account, &by, *now, events)?
         .build()
         .ok()
 }

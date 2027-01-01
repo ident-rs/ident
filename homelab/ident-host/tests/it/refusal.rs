@@ -1,7 +1,7 @@
 use crate::common;
 
 use common::enrol::{FINISH, START, challenged, finish_of, opened};
-use common::passkey::{Authenticator, logged_in};
+use common::passkey::{Authenticator, staff_in};
 use common::ring::{full, with_ring};
 use common::setup::{body_of, post, served, setup_of};
 use common::{
@@ -25,7 +25,7 @@ fn resumed(seed: u64) -> Result<Shape, String> {
     let rig = with_ring(&full()?)?;
     let browser = BrowserToken::generate(&mut seeded(7));
     let mut device = Authenticator::new();
-    let session = logged_in(&rig.mem, &rig.core, &rig.setup, &browser, &mut device, T0)?;
+    let session = staff_in(&rig, &browser, &mut device, T0)?;
     let asked = authorize_request(&[], &[browser_cookie(7)])?;
     let sent = served(&rig.mem, &rig.core, asked)?;
     let at = sent.headers().get(LOCATION).ok_or("no Location")?;
@@ -46,7 +46,7 @@ fn rejected_renders_one_message_whatever_led_to_it() -> Check {
     let rig = Rig::new()?;
     let browser = BrowserToken::generate(&mut seeded(7));
     let mut device = Authenticator::new();
-    let session = logged_in(&rig.mem, &rig.core, &rig.setup, &browser, &mut device, T0)?;
+    let session = staff_in(&rig, &browser, &mut device, T0)?;
     let account = session.context().account().clone();
     let mut stranger = Authenticator::named(b"another-credential");
     let clock = rig.mem.now.get();

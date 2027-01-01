@@ -1,6 +1,6 @@
 use http::{Request, Response, StatusCode};
 use ident_accounts::{AccountId, Core};
-use ident_base::{Digest, Effect, MAX_EFFECT_SIZE, SecretBytes, Slot};
+use ident_base::{Digest, Effect, MAX_LOAD_KEYS, SecretBytes, Slot};
 use ident_oidc_provider::{ClientId, Closed, Key, Name, NeedConsent, Record, ResourceId, Ticket};
 
 use crate::applications::{ApplicationError, Asks, asks};
@@ -115,10 +115,11 @@ pub(crate) async fn consents<S: Shell>(
         .map(|one| (name(&account, &one.client, one.resource.as_ref()), one))
         .collect();
     let mut kept = Vec::new();
-    for part in asked.chunks(MAX_EFFECT_SIZE) {
+    for part in asked.chunks(MAX_LOAD_KEYS) {
         let keys: Vec<Key> = part.iter().map(|(id, _)| Key::Consent(*id)).collect();
-        let Ok(rows) = rpc::provider_load(shell, &keys, now).await else {
-            return unavailable();
+        let rows = match rpc::provider_load(shell, &keys, now).await {
+            Ok(rows) => rows,
+            Err(failed) => return rpc::lost_to(&failed),
         };
         for (id, one) in part {
             match rows.get(&Key::Consent(*id)) {
@@ -184,8 +185,9 @@ pub(crate) async fn revoke<S: Shell>(
     };
     let key = Key::Consent(id);
     for _ in 0..ATTEMPTS {
-        let Ok(rows) = rpc::provider_load(shell, &[key], now).await else {
-            return unavailable();
+        let rows = match rpc::provider_load(shell, &[key], now).await {
+            Ok(rows) => rows,
+            Err(failed) => return rpc::lost_to(&failed),
         };
         let (stored, row) = match rows.get(&key) {
             Some(Slot::Absent) => (Stored::Nothing, None),
@@ -208,7 +210,7 @@ pub(crate) async fn revoke<S: Shell>(
         match rpc::provider_apply(shell, &effect, now).await {
             Ok(Ok(_)) => return bare(StatusCode::NO_CONTENT, true),
             Ok(Err(_)) => {}
-            Err(_) => return unavailable(),
+            Err(failed) => return rpc::lost_to(&failed),
         }
     }
     refused(ProblemType::Busy)

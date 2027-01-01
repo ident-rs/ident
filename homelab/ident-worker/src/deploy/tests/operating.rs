@@ -1,18 +1,18 @@
-//! Cloudflare's API answers here as its documentation had it on 2026-12-28.
-
 use std::collections::BTreeSet;
 
 use ident_base::{Secret, UnixTime, b64url_decode, b64url_encode};
-use ident_host::{KeyInfo, LatestBackup, Left, Order, Received, Reply, Rewrapped, operator_key};
+use ident_host::{
+    DEPLOY_KEY, KeyInfo, LatestBackup, Left, Order, Received, Reply, Rewrapped, operator_key,
+};
 use serde::Deserialize;
 use serde_json::from_str;
 
-use super::{
-    Answer, FOLDER, Fake, HASHER, KEK, KEYS, MAIN, PEPPER, Stop, answer, founded, hashed, listed,
-};
+use super::requests::{TOKEN, good};
+use super::{Answer, FOLDER, Fake, HASHER, KEK, KEYS, MAIN, PEPPER, Stop, founded, hashed, listed};
 use crate::deploy::keys_file::mark;
 use crate::deploy::operate::{Operation, operate};
 use crate::entropy::source;
+use crate::operator::{ANSWER_QUEUE, QUESTION_KEY};
 
 type Check = Result<(), String>;
 
@@ -36,20 +36,15 @@ pub(super) struct Running {
     shut: u32,
     slow: u64,
     rival: bool,
+    /// Without them it is a version that does not know the question.
+    admins: Option<Vec<&'static str>>,
     backup: Option<LatestBackup>,
     deaf: bool,
-    lost: (usize, &'static str),
-}
-
-fn given(config: &str, name: &str) -> Vec<String> {
-    let start = format!("{name} = \"");
-    let values = config.lines().filter_map(|line| line.strip_prefix(&start));
-    values
-        .map(|line| {
-            let line = line.strip_suffix('"').unwrap_or(line);
-            line.replace("\\\"", "\"").replace("\\\\", "\\")
-        })
-        .collect()
+    /// What the deployment says of an administrator.
+    pub(super) administered: Option<Reply>,
+    /// How many questions of a deploy the version before the new one drops.
+    pub(super) drops: usize,
+    pub(super) questions: usize,
 }
 
 #[derive(Default, Deserialize)]
@@ -65,41 +60,32 @@ struct Ack {
     lease_id: String,
 }
 
-fn good(result: &str) -> Answer {
-    let said = format!(r#"{{"success":true,"errors":null,"messages":null,"result":{result}}}"#);
-    answer(true, &said)
-}
-
 impl Fake {
-    pub(super) fn api(&mut self, config: &str) -> Answer {
-        let mut said = self.called(config);
-        said.out.push_str("\n200");
-        let (left, instead) = &mut self.running.lost;
-        if *left > 0 && !config.contains("per_page") {
-            *left -= 1;
-            return answer(true, instead);
+    pub(super) fn queue(&self, name: &str) -> String {
+        let pulls = self.running.pulls && name == ANSWER_QUEUE;
+        let mut consumers = Vec::new();
+        if pulls {
+            consumers.push(r#"{"type":"http_pull","consumer_id":"pull"}"#.to_owned());
         }
-        said
+        if let Some((worker, _)) = self.readers.get(name).and_then(|one| one.split_once(' ')) {
+            let key = self.names_reader.unwrap_or("script_name");
+            let kind = if worker == "http_pull" {
+                worker
+            } else {
+                "worker"
+            };
+            consumers.push(format!(
+                r#"{{"type":"{kind}","consumer_id":"of-{name}","{key}":"{worker}"}}"#
+            ));
+        }
+        let consumers = listed(consumers.into_iter());
+        format!(r#"{{"queue_id":"id-{name}","queue_name":"{name}","consumers":{consumers}}}"#)
     }
 
-    fn called(&mut self, config: &str) -> Answer {
-        let headers = given(config, "header");
-        assert!(headers.contains(&"Authorization: Bearer cloudflare-token".to_owned()));
-        let url = given(config, "url").pop().unwrap_or_default();
-        let base = "https://api.cloudflare.com/client/v4/accounts/a1/queues";
-        let body = given(config, "data-raw").pop();
-        let body: Body = body
-            .and_then(|text| from_str(&text).ok())
-            .unwrap_or_default();
-        match url.strip_prefix(base).unwrap_or_default() {
-            "?per_page=100" => {
-                let pulls = r#"{"type":"http_pull"}"#;
-                let consumers = if self.running.pulls { pulls } else { "" };
-                good(&listed(self.queues.iter().map(|name| {
-                    format!(r#"{{"queue_id":"id-{name}","queue_name":"{name}","consumers":[{consumers}]}}"#)
-                })))
-            }
-            "/id-operator-commands/messages" => {
+    pub(super) fn posted(&mut self, path: &str, body: &str) -> Option<Answer> {
+        let body: Body = from_str(body).ok()?;
+        match path.strip_prefix("accounts/a1/queues/")? {
+            "id-operator-commands/messages" => {
                 assert_eq!(body.content_type, "text");
                 let sealed = b64url_decode(&body.body).unwrap_or_default();
                 let deaf = self.running.deaf;
@@ -107,30 +93,28 @@ impl Fake {
                     let message = (b64url_encode(&reply), self.now * 1_000);
                     self.running.waiting.push(message);
                 }
-                good("{}")
+                Some(good("{}"))
             }
-            "/id-operator-answers/messages/pull" if self.running.pulls => {
+            "id-operator-answers/messages/pull" if self.running.pulls => {
                 let all = self.running.waiting.iter().enumerate();
                 let messages = listed(all.map(|(at, (body, time))| {
                     format!(r#"{{"body":"{body}","id":"m","timestamp_ms":{time},"attempts":1,"lease_id":"{at}"}}"#)
                 }));
-                good(&format!(r#"{{"messages":{messages}}}"#))
+                Some(good(&format!(r#"{{"messages":{messages}}}"#)))
             }
-            "/id-operator-answers/messages/ack" => {
+            "id-operator-answers/messages/ack" => {
                 let acks = body.acks.iter();
                 let done: BTreeSet<usize> =
                     acks.filter_map(|one| one.lease_id.parse().ok()).collect();
                 for at in done.iter().rev() {
                     self.running.waiting.remove(*at);
                 }
-                good("{}")
+                Some(good(&format!(
+                    r#"{{"ackCount":{},"retryCount":0}}"#,
+                    done.len()
+                )))
             }
-            other => answer(
-                true,
-                &format!(
-                    r#"{{"success":false,"errors":[{{"code":7003,"message":"{other}"}}],"result":null}}"#
-                ),
-            ),
+            _ => None,
         }
     }
 
@@ -148,7 +132,24 @@ impl Fake {
             .collect()
     }
 
+    fn question(&mut self, sealed: &[u8]) -> Option<Vec<u8>> {
+        self.running.questions += 1;
+        if self.running.questions <= self.running.drops {
+            return None;
+        }
+        let key = self.secret(MAIN, QUESTION_KEY)?;
+        let key = Secret::from_b64url(key).ok()?;
+        let received = Received::open(sealed, &key)?;
+        assert_eq!(received.order(), Some(&Order::Administrator));
+        let reply = self.running.administered.as_ref()?;
+        let now = UnixTime::new(self.now);
+        received.answered(reply, DEPLOY_KEY, &key, now, &mut source())
+    }
+
     fn serve(&mut self, sealed: &[u8]) -> Option<Vec<u8>> {
+        if sealed.starts_with(&DEPLOY_KEY.to_be_bytes()) {
+            return self.question(sealed);
+        }
         let keks = self.held(MAIN, "IDENT_KEK_");
         let kek = *keks.last()?;
         let secret = self.secret(MAIN, &format!("IDENT_KEK_{kek}"))?;
@@ -160,7 +161,7 @@ impl Fake {
         let reply = match order {
             Order::Keys => Reply::Keys(self.running.keys.clone()),
             Order::Link { username } => match username.as_str() {
-                "ada" => Reply::Link(LINK.to_owned().into()),
+                "ada" | "ada-lovelace" => Reply::Link(LINK.to_owned().into()),
                 "bob" => Reply::Forbidden,
                 _ => Reply::Missing,
             },
@@ -176,10 +177,18 @@ impl Fake {
             Order::Backup => match self.running.backup.clone() {
                 Some(latest) => {
                     self.now += self.running.slow;
-                    self.objects.insert(latest.name.clone(), "rows".to_owned());
+                    self.objects.insert(latest.name.clone(), "rows".into());
                     Reply::Backup(latest)
                 }
                 None => Reply::NoBackup("Storage".to_owned()),
+            },
+            Order::Administrator => return None,
+            Order::Administrators => match &self.running.admins {
+                Some(names) => {
+                    let names = names.iter().map(|name| (*name).to_owned());
+                    Reply::Administrators(names.collect())
+                }
+                None => Reply::Unknown,
             },
         };
         let now = UnixTime::new(self.now);
@@ -267,18 +276,20 @@ fn a_link_is_shown_once_to_the_operator_alone() -> Check {
     let mut machine = used()?;
     let other = b64url_encode(&[7; 40]);
     machine.running.waiting = vec![(other.clone(), NOW * 1_000), (other.clone(), 0)];
-    ask(&mut machine, "link", &["ada"])?;
+    ask(&mut machine, "link", &["ada-lovelace"])?;
     let whole = format!("https://id.example.org{LINK}");
     assert_eq!(machine.said.matches(&whole).count(), 1, "{}", machine.said);
     assert!(machine.said.contains("2026-12-29"), "{}", machine.said);
     assert_eq!(
         machine.changes,
-        ["queues consumer http add operator-answers"]
+        ["POST queues/id-operator-answers/consumers"]
     );
     assert_eq!(machine.running.waiting, [(other, NOW * 1_000)]);
     let files = machine.files.values().cloned().collect::<String>();
     let kept = format!("{}{files}", machine.arguments);
-    for hidden in ["ada", "/link#", "cloudflare-token", machine.paper.as_str()] {
+    // a shorter name comes up in the sealed text by chance
+    let paper = machine.paper.as_str();
+    for hidden in ["ada-lovelace", "/link#", "cloudflare-token", paper] {
         assert!(!kept.contains(hidden), "{hidden}: {kept}");
     }
     assert!(!machine.said.contains("cloudflare-token"));
@@ -288,14 +299,42 @@ fn a_link_is_shown_once_to_the_operator_alone() -> Check {
 }
 
 #[test]
+fn an_administrator_is_chosen_from_the_list_or_named() -> Check {
+    for (admins, typed, chosen) in [
+        (Some(vec!["carol", "ada"]), "2", "ada"),
+        (Some(vec!["carol", "ada"]), "carol", "carol"),
+        (Some(vec!["carol", "ada"]), "dave", "dave"),
+        (Some(vec!["carol", "ada"]), "3", "3"),
+        (Some(vec!["carol", "ada"]), "0", "0"),
+        (Some(vec!["ada", "1"]), "1", "1"),
+        (None, "ada", "ada"),
+        (None, "1", "1"),
+    ] {
+        let mut machine = used()?;
+        machine.running.admins = admins.clone();
+        let done = ask(&mut machine, "link", &[typed]);
+        let refused = done.err().unwrap_or_default();
+        let missing = refused.contains("knows nothing of that name");
+        assert_eq!(missing, chosen != "ada", "{typed}: {refused}");
+        let username = chosen.to_owned();
+        let want = Order::Link { username };
+        assert_eq!(machine.running.orders.last(), Some(&want), "{typed}");
+        for (at, name) in (1..).zip(admins.into_iter().flatten()) {
+            assert!(machine.said.contains(&format!("\n  {at}  {name}\n")));
+        }
+    }
+    Ok(())
+}
+
+#[test]
 fn a_backup_is_made_now_and_the_one_that_was_made_is_copied() -> Check {
     let mut machine = used()?;
     machine
         .objects
-        .insert("latest.json".to_owned(), "{}".to_owned());
+        .insert("latest.json".to_owned(), "{}".into());
     machine.running.backup = Some(LatestBackup {
         address: "https://id.example.org".to_owned(),
-        recipient: "age1pq0".to_owned(),
+        recipient: machine.recipient(),
         name: "nightly/2026-12-28-232003.age".to_owned(),
         time: NOW + 3,
         bytes: 4,
@@ -308,6 +347,8 @@ fn a_backup_is_made_now_and_the_one_that_was_made_is_copied() -> Check {
     let copy = format!("{FOLDER}/backup-2026-12-28-232003.age");
     assert_eq!(machine.files.get(&copy).map(String::as_str), Some("rows"));
     assert!(machine.said.contains(&format!("Done: {copy}")));
+    let set = format!("{FOLDER}/settings-as-deployed.json");
+    assert!(machine.files.contains_key(&set), "{}", machine.said);
     assert_eq!(machine.running.orders, [Order::Keys, Order::Backup]);
 
     machine.running.backup = None;
@@ -316,6 +357,52 @@ fn a_backup_is_made_now_and_the_one_that_was_made_is_copied() -> Check {
     let why = no(&mut machine, "backup", &[]);
     assert!(why.contains("latest.json"), "{why}");
     assert_eq!(machine.running.orders.len(), 4);
+    Ok(())
+}
+
+#[test]
+fn every_command_works_without_made_by_and_a_list_of_administrators() -> Check {
+    let mut machine = used()?;
+    let main = machine.workers.get_mut(MAIN).ok_or("no Worker")?;
+    main.variables.remove("MADE_BY");
+    assert_eq!(machine.running.admins, None);
+    let name = "nightly/2026-12-28-232003.age";
+    let note = LatestBackup {
+        address: "https://id.example.org".to_owned(),
+        recipient: machine.recipient(),
+        name: name.to_owned(),
+        time: NOW + 3,
+        bytes: 4,
+        sha256: hashed("rows"),
+        kek: 1,
+        mac: String::new(),
+    };
+    let text = serde_json::to_string(&note).map_err(|e| e.to_string())?;
+    machine
+        .objects
+        .insert("latest.json".to_owned(), text.into());
+    machine.running.backup = Some(note);
+    for (line, answers, word) in [
+        ("backup --now", &[][..], "settings-as-deployed.json"),
+        ("backup --list", &[], "2026-12-28-232003"),
+        (
+            "backup --night 2026-12-28-232003",
+            &[],
+            "settings-as-deployed.json",
+        ),
+        ("link", &["ada"], LINK),
+        (
+            "replace-key --leaked",
+            &["1", "y"],
+            "The signing keys are now",
+        ),
+        ("rotate kek", &["y", "y"], "2026-12-30"),
+        ("status", &[], "rotate kek"),
+        ("rotate pepper", &["y", "y", "y"], "rotate pepper"),
+    ] {
+        ask(&mut machine, line, answers).map_err(|why| format!("{line}: {why}"))?;
+        assert!(machine.said.contains(word), "{line}: {}", machine.said);
+    }
     Ok(())
 }
 
@@ -392,7 +479,7 @@ fn a_call_that_fails_on_the_way_does_not_hide_what_the_deployment_did() -> Check
     const BROKEN: &str = "{\"success\":false,\"errors\":[{\"code\":10001,\"message\":\"try later\"}],\"result\":null}\n500";
     for lost in ["\n000", BROKEN] {
         let mut machine = used()?;
-        machine.running.lost = (4, lost);
+        machine.broken = (4, "/messages", lost);
         ask(&mut machine, "link", &["ada"])?;
         assert!(machine.said.contains(LINK), "{}", machine.said);
     }
@@ -402,7 +489,7 @@ fn a_call_that_fails_on_the_way_does_not_hide_what_the_deployment_did() -> Check
         ("{}\n403", "was not asked"),
     ] {
         let mut machine = used()?;
-        machine.running.lost = (usize::MAX, lost);
+        machine.broken = (usize::MAX, "/messages", lost);
         let why = no(&mut machine, "link", &["ada"]);
         assert!(why.contains(word), "{word}: {why}");
     }
@@ -436,15 +523,17 @@ fn a_key_encryption_key_is_replaced_and_the_old_one_goes_after_the_wait() -> Che
     let mut machine = used()?;
     let why = no(&mut machine, "rotate kek", &["y", "n"]);
     assert!(why.contains("as it was"), "{why}");
-    let text = machine.unsealed(KEYS_2).map(|(_, text)| text.clone());
-    let text = text.unwrap_or_default();
+    let text = machine.unsealed(KEYS_2).unwrap_or_default();
     for name in [KEK, KEK_2, PEPPER] {
         assert!(text.contains(&format!("\n{name} ")), "{name}");
     }
     assert_eq!(names(&machine, MAIN), [KEK]);
 
     ask(&mut machine, "rotate kek", &["y"])?;
-    assert_eq!(machine.changes, ["secret put IDENT_KEK_2 --name ident"]);
+    assert_eq!(
+        machine.changes,
+        ["PUT workers/scripts/ident/secrets IDENT_KEK_2"]
+    );
     assert!(!machine.files.contains_key(&format!("{FOLDER}/keys-3.age")));
     assert_eq!(machine.running.sealed, [vec![2, 2], vec![2]]);
     assert!(machine.said.contains("2026-12-30"), "{}", machine.said);
@@ -468,10 +557,24 @@ fn a_key_encryption_key_is_replaced_and_the_old_one_goes_after_the_wait() -> Che
     let walks = machine.running.orders.iter();
     let walks = walks.filter(|order| matches!(order, Order::Rewrap { page: 0 }));
     assert_eq!(walks.count(), 2);
-    assert_eq!(machine.changes, ["secret delete IDENT_KEK_1 --name ident"]);
+    assert_eq!(
+        machine.changes,
+        ["DELETE workers/scripts/ident/secrets/IDENT_KEK_1"]
+    );
     assert_eq!(names(&machine, MAIN), [KEK_2]);
     assert!(machine.files.contains_key(KEYS));
     ask(&mut machine, "link", &["ada"])
+}
+
+#[test]
+fn a_new_keys_file_that_does_not_open_again_is_not_kept() -> Check {
+    let mut machine = used()?;
+    machine.spoils = true;
+    let files = machine.files.clone();
+    let why = no(&mut machine, "rotate kek", &["y", "y"]);
+    assert!(why.contains("does not open again"), "{why}");
+    assert_eq!(machine.files, files);
+    Ok(())
 }
 
 #[test]
@@ -482,7 +585,10 @@ fn a_key_of_another_computer_that_arrives_just_after_is_seen_before_anything_is_
     let why = no(&mut machine, "rotate kek", &["y", "y"]);
     assert!(why.contains("finish the rotation there"), "{why}");
     assert_eq!(machine.running.sealed, [vec![1, 1], vec![1]]);
-    assert_eq!(machine.changes, ["secret put IDENT_KEK_2 --name ident"]);
+    assert_eq!(
+        machine.changes,
+        ["PUT workers/scripts/ident/secrets IDENT_KEK_2"]
+    );
     assert_eq!(names(&machine, MAIN), [KEK, KEK_2]);
     let why = no(&mut machine, "rotate kek", &["y", "y"]);
     assert!(why.contains("another computer"), "{why}");
@@ -513,9 +619,9 @@ fn a_pepper_is_replaced_and_the_old_one_stays_while_a_password_needs_it() -> Che
     ask(&mut machine, "rotate pepper", &["y", "y", "y"])?;
     assert_eq!(names(&machine, HASHER), [PEPPER, PEPPER_2]);
     assert_eq!(asked(&machine).as_deref(), Some("1,2"));
-    let put = "secret bulk --name ident-hasher";
+    let put = "PATCH workers/scripts/ident-hasher/secrets-bulk";
     let puts = machine.changes.iter().position(|call| call == put);
-    let main = |call: &String| call.starts_with("deploy") && call.contains("deploy.json");
+    let main = |call: &String| call == "PUT workers/scripts/ident";
     let main = machine.changes.iter().position(main);
     assert!(puts.is_some() && puts < main, "{:?}", machine.changes);
     assert!(machine.said.contains("dave"), "{}", machine.said);
@@ -532,9 +638,24 @@ fn a_pepper_is_replaced_and_the_old_one_stays_while_a_password_needs_it() -> Che
     assert!(machine.changes.is_empty(), "{:?}", machine.changes);
     ask(&mut machine, "rotate pepper", &["y", "y"])?;
     assert_eq!(asked(&machine).as_deref(), Some("2"));
-    let deleted = "secret bulk --name ident-hasher";
+    let deleted = "PATCH workers/scripts/ident-hasher/secrets-bulk";
     assert_eq!(machine.changes.last().map(String::as_str), Some(deleted));
     assert_eq!(names(&machine, HASHER), [PEPPER_2]);
+    Ok(())
+}
+
+#[test]
+fn the_deploy_in_a_rotation_goes_on_with_the_token_that_was_typed() -> Check {
+    let mut machine = used()?;
+    machine.token = None;
+    ask(&mut machine, "rotate pepper", &[TOKEN, "y", "y", "y"])?;
+    let deployed = machine
+        .changes
+        .iter()
+        .any(|call| call == "PUT workers/scripts/ident");
+    assert!(deployed, "{:?}", machine.changes);
+    assert_eq!(machine.said.matches("API token").count(), 1);
+    assert!(!machine.said.contains(TOKEN), "{}", machine.said);
     Ok(())
 }
 
@@ -622,7 +743,10 @@ fn a_restored_deployment_in_the_middle_of_an_old_rotation_ends_that_first() -> C
     ask(&mut machine, "rotate kek", &["y"])?;
     assert_eq!(names(&machine, MAIN), [KEK_2]);
     ask(&mut machine, "rotate kek", &["y"])?;
-    assert_eq!(machine.changes, ["secret put IDENT_KEK_3 --name ident"]);
+    assert_eq!(
+        machine.changes,
+        ["PUT workers/scripts/ident/secrets IDENT_KEK_3"]
+    );
     Ok(())
 }
 
@@ -632,7 +756,7 @@ fn a_rotation_that_stopped_anywhere_is_finished_by_the_same_command() -> Check {
         ("rotate kek", MAIN, KEK_2),
         ("rotate pepper", HASHER, PEPPER_2),
     ] {
-        for stop in (0..5).flat_map(|at| [Stop::Before(at), Stop::After(at)]) {
+        for stop in (0..15).flat_map(|at| [Stop::Before(at), Stop::After(at)]) {
             let mut machine = used()?;
             machine.running.pulls = true;
             machine.running.passwords = vec![2];
@@ -642,6 +766,9 @@ fn a_rotation_that_stopped_anywhere_is_finished_by_the_same_command() -> Check {
                 }
                 machine.stop = stop;
                 let done = ask(&mut machine, line, &["y", "y", "y"]);
+                if let (true, Err(why)) = (names(&machine, worker) == [new], &done) {
+                    assert!(why.contains("gone already"), "{line} {stop:?}: {why}");
+                }
                 if stop.is_none() {
                     done?;
                 }

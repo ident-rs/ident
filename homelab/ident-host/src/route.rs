@@ -7,7 +7,7 @@ use ident_oidc_provider::LogoutRequest;
 use crate::table::{self, Allowed, Found, Verb};
 use crate::{
     Answer, Counter, Event, KeyCustody, LastBackup, Later, LimitName, Mailer, Outbox, ProblemType,
-    RateGate, SecretSource, authorize, problem,
+    RateGate, RequestId, SecretSource, authorize, problem,
 };
 
 pub const API_PREFIX: &str = "/api/v1";
@@ -37,6 +37,7 @@ pub enum Route {
     PasskeyStart,
     LoginPasskey,
     LoginPair,
+    LoginApplication,
     StepUpPasskey,
     StepUpPair,
     Logout,
@@ -63,15 +64,20 @@ pub enum Route {
     Disable,
     Enable,
     Open,
-    OpenAll,
     SetGroups,
+    Groups,
+    GroupMake,
+    GroupRename,
+    GroupRemove,
     ChangeName,
     ChangeEmail,
     Vouch,
     SetEnd,
+    SetRole,
     AdminLink,
     UserSessions,
     UserSessionsEnd,
+    UserSessionEnd,
     Audit,
     Services,
     Service,
@@ -92,7 +98,14 @@ pub enum Route {
     ServiceRemove,
     LogoReplace,
     PictureAdd,
+    ServiceHide,
     Untold,
+    ReminderDismiss,
+    Messages,
+    History,
+    Export,
+    MessageSend,
+    MessageRemove,
     DeviceVerify,
     DeviceApprove,
 }
@@ -110,8 +123,10 @@ pub enum Page {
     Device,
     Account,
     Admin,
+    Groups,
     Services,
     Applications,
+    History,
     Health,
     Backup,
 }
@@ -174,6 +189,7 @@ impl Route {
             Self::PasskeyStart => ("POST", "/login/passkey/start"),
             Self::LoginPasskey => ("POST", "/login/passkey"),
             Self::LoginPair => ("POST", "/login/pair"),
+            Self::LoginApplication => ("POST", "/login/application"),
             Self::StepUpPasskey => ("POST", "/step-up/passkey"),
             Self::StepUpPair => ("POST", "/step-up/pair"),
             Self::Logout => ("POST", "/logout"),
@@ -200,15 +216,16 @@ impl Route {
             Self::Disable => ("POST", "/admin/users/{id}/disable"),
             Self::Enable => ("POST", "/admin/users/{id}/enable"),
             Self::Open => ("POST", "/admin/users/{id}/open"),
-            Self::OpenAll => ("POST", "/admin/users/open"),
             Self::SetGroups => ("PUT", "/admin/users/{id}/groups"),
             Self::ChangeName => ("PUT", "/admin/users/{id}/name"),
             Self::ChangeEmail => ("PUT", "/admin/users/{id}/email"),
             Self::Vouch => ("POST", "/admin/users/{id}/vouch"),
             Self::SetEnd => ("PUT", "/admin/users/{id}/end"),
+            Self::SetRole => ("PUT", "/admin/users/{id}/role"),
             Self::AdminLink => ("POST", "/admin/users/{id}/link"),
             Self::UserSessions => ("GET", "/admin/users/{id}/sessions"),
             Self::UserSessionsEnd => ("DELETE", "/admin/users/{id}/sessions"),
+            Self::UserSessionEnd => ("DELETE", "/admin/users/{id}/sessions/{session}"),
             Self::Audit => ("GET", "/admin/users/{id}/audit"),
             Self::Services => ("GET", "/services"),
             Self::Service => ("GET", "/services/{id}"),
@@ -221,6 +238,10 @@ impl Route {
             Self::ApplicationReplace => ("PUT", "/admin/applications/{id}"),
             Self::ApplicationRemove => ("DELETE", "/admin/applications/{id}"),
             Self::ApplicationSecret => ("POST", "/admin/applications/{id}/secret"),
+            Self::Groups => ("GET", "/admin/groups"),
+            Self::GroupMake => ("POST", "/admin/groups"),
+            Self::GroupRename => ("PUT", "/admin/groups/{id}"),
+            Self::GroupRemove => ("DELETE", "/admin/groups/{id}"),
             Self::AdminServices => ("GET", "/admin/services"),
             Self::AdminService => ("GET", "/admin/services/{id}"),
             Self::ServiceAdd => ("POST", "/admin/services"),
@@ -229,7 +250,14 @@ impl Route {
             Self::ServiceRemove => ("DELETE", "/admin/services/{id}"),
             Self::LogoReplace => ("PUT", "/admin/services/{id}/logo"),
             Self::PictureAdd => ("PUT", "/admin/services/{id}/picture"),
+            Self::ServiceHide => ("POST", "/admin/services/{id}/nobody"),
             Self::Untold => ("GET", "/admin/untold"),
+            Self::ReminderDismiss => ("DELETE", "/reminders/{id}"),
+            Self::Messages => ("GET", "/admin/messages"),
+            Self::History => ("GET", "/admin/history"),
+            Self::Export => ("POST", "/admin/export"),
+            Self::MessageSend => ("POST", "/admin/messages"),
+            Self::MessageRemove => ("DELETE", "/admin/messages/{id}"),
             Self::DeviceVerify => ("POST", "/device/verify"),
             Self::DeviceApprove => ("POST", "/device/approve"),
         }
@@ -261,6 +289,7 @@ impl Route {
             Self::DeviceVerify => LimitName::Device,
             Self::ServiceLogo | Self::ServicePicture => LimitName::Logo,
             Self::EnrolOpen
+            | Self::LoginApplication
             | Self::DeviceApprove
             | Self::Logout
             | Self::Account
@@ -280,15 +309,20 @@ impl Route {
             | Self::Disable
             | Self::Enable
             | Self::Open
-            | Self::OpenAll
             | Self::SetGroups
+            | Self::Groups
+            | Self::GroupMake
+            | Self::GroupRename
+            | Self::GroupRemove
             | Self::ChangeName
             | Self::ChangeEmail
             | Self::Vouch
             | Self::SetEnd
+            | Self::SetRole
             | Self::AdminLink
             | Self::UserSessions
             | Self::UserSessionsEnd
+            | Self::UserSessionEnd
             | Self::Audit
             | Self::Services
             | Self::Service
@@ -307,7 +341,14 @@ impl Route {
             | Self::ServiceRemove
             | Self::LogoReplace
             | Self::PictureAdd
+            | Self::ServiceHide
             | Self::Untold
+            | Self::ReminderDismiss
+            | Self::Messages
+            | Self::History
+            | Self::Export
+            | Self::MessageSend
+            | Self::MessageRemove
             | Self::Consents
             | Self::ConsentRevoke
             | Self::Consent
@@ -329,8 +370,10 @@ impl Page {
             Self::Device => "/device",
             Self::Account => "/account",
             Self::Admin => "/admin",
+            Self::Groups => "/groups",
             Self::Services => "/services",
             Self::Applications => "/applications",
+            Self::History => "/history",
             Self::Health => "/health",
             Self::Backup => "/health/backup",
         }
@@ -410,6 +453,10 @@ pub trait Shell {
     fn client(&self) -> core::net::IpAddr;
     fn count(&self, _: Counter) {}
     fn event(&self, _: Event) {}
+    /// What the answer and the line of this request are named by.
+    fn request(&self) -> Option<RequestId> {
+        None
+    }
     fn last_backup(&self) -> impl Future<Output = LastBackup> {
         core::future::ready(LastBackup::Off)
     }

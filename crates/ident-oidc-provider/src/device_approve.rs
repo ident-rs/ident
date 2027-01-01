@@ -215,6 +215,9 @@ fn decide(
         Err(Refusal::Scopes) => return deny(ErrorCode::ServerError),
     };
     if let Deed::Ask(who) | Deed::Approve(who, _) = deed {
+        if let Some(amr) = client.unmet(who.3.as_ref()) {
+            return Next::Done(Outcome::NeedAmr(amr));
+        }
         let (rctx, rdeed) = (ctx.clone(), deed.clone());
         let again = move |groups| load(rctx, rdeed, found, Some(groups));
         match entry(client, who, groups, again) {

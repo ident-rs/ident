@@ -38,7 +38,7 @@ pub(super) fn start(deed: Arc<Deed>, end: u64, next: Arc<Change>) -> Load<Unit> 
             let target = deed.target.clone();
             let then = move || {
                 let (deed, next) = (Arc::clone(&deed), Arc::clone(&next));
-                Step::Load(changing(deed, AuditEvent::EndChanged, next, None))
+                Step::Load(changing(deed, Some(AuditEvent::EndChanged), next, None))
             };
             Next::Load(listing(
                 target,

@@ -14,5 +14,5 @@ export const fixtures = {
     busy: { ...asked, alike: 'yes' },
     limited: { ...asked, seconds: '60' },
     unreachable: asked,
-    failed: { ...asked, name: '' },
+    failed: { ...asked, name: '', reference: 'abcdefghijkl' },
 } satisfies Record<State, Fields>;

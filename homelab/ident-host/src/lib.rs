@@ -6,6 +6,7 @@ mod agent;
 pub mod api;
 mod applications;
 mod asked;
+mod audit;
 mod authorize;
 mod backup;
 mod boot;
@@ -24,10 +25,12 @@ mod event;
 mod fetched;
 mod fill;
 mod followup;
+mod groups;
 mod hand;
 mod hasher;
 mod headers;
 mod health;
+mod history;
 mod jar;
 mod kek;
 mod layer;
@@ -38,6 +41,7 @@ mod login;
 mod logo;
 mod logouts;
 mod manage;
+mod messages;
 mod metadata;
 mod numeral;
 mod operator;
@@ -80,7 +84,10 @@ mod untold;
 mod visit;
 mod wait;
 
-pub use age::{AgeError, AgeIdentity, AgeRecipient, AgeSealer, BACKUP_INFO, BackupMac, backup_key};
+pub use age::{
+    AgeError, AgeIdentity, AgeRecipient, AgeSealer, BACKUP_INFO, BackupMac, age_armor, age_unarmor,
+    backup_key,
+};
 pub use applications::{
     Application, ApplicationEntry, ApplicationError, Applications, MAX_APPLICATIONS,
 };
@@ -96,10 +103,10 @@ pub use bundle::{Bundle, BundleError};
 pub use client::{ClientsError, EntryError, EntryRefusal, MAX_LIST_BYTES, MAX_LISTED, misread};
 pub use cookie::{CookieName, SameSite, SetCookie};
 pub use custody::{CustodyError, Generated, KeyCustody, SoftCustody, WrappedKey, wrap_aad};
-pub use event::{Event, Reached};
+pub use event::{Cause, Event, Fault, Reached, RequestId};
 pub use followup::{
     FOLLOWUP_MAX_AGE_SECS, Mailer, Notices, Outbox, OutboxError, QUEUE_AAD_LABEL, QueuedFollowup,
-    QueuedMail, queue_followups, run_followup,
+    QueuedMail, followup_wait, queue_followups, run_followup,
 };
 pub use headers::unanswered;
 pub use lifetimes::default_lifetimes;
@@ -110,8 +117,9 @@ pub use logouts::{
 };
 pub use metadata::public_metadata;
 pub use operator::{
-    COMMAND_SECS, Command, CommandError, KeyInfo, Left, LinkText, MAX_NAMED, OPERATOR_INFO, Order,
-    Received, Reply, Rewrapped, SETTLED_SECS, Tally, operator_key, run_command,
+    COMMAND_SECS, Command, CommandError, DEPLOY_KEY, KeyInfo, Left, LinkText, MAX_NAMED,
+    OPERATOR_INFO, Order, Received, Reply, Rewrapped, SETTLED_SECS, Tally, operator_key,
+    run_command,
 };
 pub use origin::{Address, OriginVerdict, OwnOrigin};
 pub use own::Disagreement;

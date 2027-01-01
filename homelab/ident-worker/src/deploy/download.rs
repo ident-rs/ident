@@ -1,120 +1,289 @@
 use ident_base::UnixTime;
 use ident_host::{BACKUP_PREFIX, LATEST_BACKUP, LatestBackup, backup_stamp};
 
+use super::cloudflare::Account;
+use super::cloudflare::objects::Unread;
 use super::keys_file::Place;
 use super::operate::when;
-use super::{Account, BUCKET, account, failed, wrangler};
+use super::{BUCKET, MAIN};
+use crate::config::Variable;
 use crate::machine::Machine;
 
-pub(crate) fn download(
-    machine: &mut impl Machine,
-    target: &str,
-    asked: Option<&str>,
-) -> Result<(), String> {
-    let bare = &format!("{target}/ident-bare.json");
-    machine
-        .write(bare, "{}")
-        .map_err(|e| format!("{bare}: {e}."))?;
-    let account = account(machine, bare, asked)?;
-    let note = format!("{BUCKET}/{LATEST_BACKUP}");
-    let args = ["r2", "object", "get", &note, "--remote", "--pipe"];
-    let answer = wrangler(machine, Some(&account), bare, &args, "")?;
-    if !answer.ok {
-        return Err(failed(
-            &format!(
-                "The bucket {BUCKET} names no backup. The first is made in the night after `ident deploy` has said that it makes them, or by `ident backup --now`."
-            ),
-            &answer,
-        ));
+const FIRST: &str = "The first is made in the night after `ident cloudflare deploy` has said that it makes them, or by `ident cloudflare backup --now`.";
+
+fn note(machine: &mut impl Machine, account: &Account) -> Result<Option<Vec<u8>>, String> {
+    match account.object(machine, LATEST_BACKUP) {
+        Ok(note) => Ok(Some(note)),
+        Err(Unread::Missing) => Ok(None),
+        Err(why) => Err(format!(
+            "Which backup is the last could not be read.\n\n{}",
+            String::from(why)
+        )),
     }
-    let latest: LatestBackup = serde_json::from_str(&answer.out)
-        .map_err(|_| format!("The note {LATEST_BACKUP} in the bucket {BUCKET} is not one that this version of the command reads."))?;
-    copy(machine, &account, bare, &latest)
 }
 
+/// The backup that the bucket names as the last.
+pub(super) fn newest(
+    machine: &mut impl Machine,
+    account: &Account,
+) -> Result<LatestBackup, String> {
+    let note = note(machine, account)?
+        .ok_or_else(|| format!("The bucket {BUCKET} names no backup. {FIRST}"))?;
+    serde_json::from_slice(&note)
+        .map_err(|_| format!("The note {LATEST_BACKUP} in the bucket {BUCKET} is not one that this version of the command reads."))
+}
+
+/// A backup in the bucket. The note there has the digest of the last one alone.
+struct One<'a> {
+    name: &'a str,
+    stamp: &'a str,
+    made: String,
+    bytes: u64,
+    sha256: Option<&'a str>,
+}
+
+impl One<'_> {
+    fn is(&self, (bytes, sha256): &(u64, String)) -> bool {
+        self.bytes == *bytes && self.sha256.is_none_or(|own| own == sha256)
+    }
+
+    fn copy(
+        &self,
+        machine: &mut impl Machine,
+        account: &Account,
+        host: &str,
+        place: &Place,
+    ) -> Result<(), String> {
+        let (made, to) = (&self.made, kept_at(place, self.stamp));
+        if machine
+            .there(&to)
+            .map_err(|e| format!("{to} cannot be read: {e}."))?
+        {
+            let whole = match self.sha256 {
+                Some(_) => "already and whole",
+                None => "already, as long as in the bucket",
+            };
+            return match machine.digest(&to) {
+                Ok(held) if self.is(&held) => {
+                    machine.say(&format!("The backup of {made} is there {whole}: {to}"));
+                    Ok(())
+                }
+                _ => Err(format!(
+                    "{to} is there and is not the backup of that name in the bucket. It was left as it is. Move it away and run this again."
+                )),
+            };
+        }
+
+        machine.say(&format!(
+            "Copying the backup of {made}, {} bytes ...",
+            self.bytes
+        ));
+        let part = format!("{to}.part-{}", std::process::id());
+        let copied = machine
+            .reserve(&part)
+            .map_err(|e| format!("{part} cannot be written: {e}."))
+            .and_then(|()| {
+                let copied = account.copy_object(machine, self.name, &part);
+                copied.map_err(|why| match why {
+                    Unread::Missing => format!(
+                        "The bucket {BUCKET} names the backup {} and does not have it. `ident cloudflare backup --now` makes another.",
+                        self.name
+                    ),
+                    why => format!("The backup was not copied.\n\n{}", String::from(why)),
+                })
+            })
+            .and_then(|()| {
+                let held = machine
+                    .digest(&part)
+                    .map_err(|e| format!("{part} cannot be read: {e}."))?;
+                if !self.is(&held) {
+                    return Err(
+                        "What arrived is not the whole backup, and was deleted. Run this again."
+                            .to_owned(),
+                    );
+                }
+                machine
+                    .publish(&part, &to)
+                    .map_err(|e| format!("{to} cannot be made: {e}."))
+            });
+        machine.discard(&part);
+        copied?;
+        let proof = match self.sha256 {
+            Some(_) => "as long and with the digest that the bucket names",
+            None => "as long as the bucket says, which has no digest of it",
+        };
+        machine.say(&format!(
+            "
+Done: {to}
+It is the backup of {made} for {host}, {proof}. Whether it is yours only your secret line and the keys file can tell, when it is restored.
+Keep a copy of the folder {} away from this computer.",
+            place.folder
+        ));
+        Ok(())
+    }
+}
+
+fn placed(machine: &mut impl Machine, host: &str) -> Result<Place, String> {
+    let place = Place::of(machine, host)?;
+    if place.held() {
+        return Ok(place);
+    }
+    Err(format!(
+        "This computer has no keys file for {host}, and a backup is of no use without it. Copy its folder to {} and run this again.",
+        place.folder
+    ))
+}
+
+/// Gives the domain that it is of.
 pub(super) fn copy(
     machine: &mut impl Machine,
     account: &Account,
-    bare: &str,
     latest: &LatestBackup,
-) -> Result<(), String> {
-    let (host, stamp) = checked(latest)
-        .ok_or_else(|| format!("The note {LATEST_BACKUP} in the bucket {BUCKET} is damaged."))?;
-    let made = when(latest.time);
-
-    let place = Place::of(machine, &host)?;
-    if !place.held() {
-        return Err(format!(
-            "This computer has no keys file for {host}, and a backup is of no use without it. Copy its folder to {} and run this again.",
-            place.folder
-        ));
-    }
+) -> Result<String, String> {
+    let (host, stamp) = checked(latest)?;
+    let place = placed(machine, &host)?;
     if !place.is_of(machine, Some(&latest.recipient)) {
         return Err(format!(
             "The backup is sealed for another secret line than that of the folder {}. Look for the folder and the paper of the run that made this deployment.",
             place.folder
         ));
     }
-    let whole = (latest.bytes, latest.sha256.clone());
-    let to = format!("{}/backup-{stamp}.age", place.folder);
-    if machine
-        .there(&to)
-        .map_err(|e| format!("{to} cannot be read: {e}."))?
-    {
-        return match machine.digest(&to) {
-            Ok(held) if held == whole => {
-                machine.say(&format!(
-                    "The last backup, of {made}, is there already and whole: {to}"
-                ));
-                Ok(())
-            }
-            _ => Err(format!(
-                "{to} is there and is not the backup of that name in the bucket. It was left as it is. Move it away and run this again."
-            )),
-        };
-    }
+    let one = One {
+        name: &latest.name,
+        stamp: &stamp,
+        made: when(latest.time),
+        bytes: latest.bytes,
+        sha256: Some(&latest.sha256),
+    };
+    one.copy(machine, account, &host, &place)?;
+    Ok(host)
+}
 
-    machine.say(&format!(
-        "Copying the backup of {made}, {} bytes ...",
-        latest.bytes
-    ));
-    let part = format!("{to}.part-{}", std::process::id());
-    let from = format!("{BUCKET}/{}", latest.name);
-    let args = ["r2", "object", "get", &from, "--remote", "--file", &part];
-    let copied = machine
-        .reserve(&part)
-        .map_err(|e| format!("{part} cannot be written: {e}."))
-        .and_then(|()| wrangler(machine, Some(account), bare, &args, ""))
-        .and_then(|answer| {
-            if !answer.ok {
-                return Err(failed("The backup was not copied.", &answer));
+/// The stamp in the name of a backup: a day, and the time too when it was asked for.
+fn stamp_of(name: &str) -> Option<&str> {
+    let stamp = name.strip_prefix(BACKUP_PREFIX)?.strip_suffix(".age")?;
+    let like = |form: &str| {
+        let mut pairs = stamp.bytes().zip(form.bytes());
+        let alike = |(a, b): (u8, u8)| {
+            if b == b'0' {
+                a.is_ascii_digit()
+            } else {
+                a == b
             }
-            let held = machine
-                .digest(&part)
-                .map_err(|e| format!("{part} cannot be read: {e}."))?;
-            if held != whole {
-                return Err(
-                    "What arrived is not the whole backup, and was deleted. Run this again."
-                        .to_owned(),
-                );
+        };
+        stamp.len() == form.len() && pairs.all(alike)
+    };
+    (like("0000-00-00") || like("0000-00-00-000000")).then_some(stamp)
+}
+
+/// The stamp and the length of each backup in the bucket, the newest first.
+fn nights(machine: &mut impl Machine, account: &Account) -> Result<Vec<(String, u64)>, String> {
+    let held = account.objects(machine, BACKUP_PREFIX).map_err(|why| {
+        let why = String::from(why);
+        format!("Which backups there are could not be read.\n\n{why}")
+    })?;
+    let stamps = held.iter();
+    let stamps = stamps.filter_map(|one| Some((stamp_of(&one.key)?.to_owned(), one.size)));
+    let mut all: Vec<_> = stamps.collect();
+    all.sort_unstable_by(|a, b| b.cmp(a));
+    if all.is_empty() {
+        return Err(format!("The bucket {BUCKET} has no backup. {FIRST}"));
+    }
+    Ok(all)
+}
+
+/// The domain that the backups are of, and the last of them where the bucket names it.
+fn of_whom(
+    machine: &mut impl Machine,
+    account: &Account,
+) -> Result<(String, Option<LatestBackup>), String> {
+    if let Some(note) = note(machine, account)?
+        && let Ok(latest) = serde_json::from_slice(&note)
+        && let Ok((host, _)) = checked(&latest)
+    {
+        return Ok((host, Some(latest)));
+    }
+    let host = account.deployed(machine).and_then(|all| {
+        let issuer = all.get(Variable::Issuer.name());
+        let host = issuer.and_then(|issuer| issuer.strip_prefix("https://"));
+        host.map(str::to_owned)
+            .ok_or_else(|| format!("The Worker {MAIN} has no address."))
+    });
+    let host = host.map_err(|why| {
+        format!("Neither the bucket nor a Worker {MAIN} says which address these backups are of. Download the one you want in the dashboard under R2, {BUCKET}, {BACKUP_PREFIX}, and give its path to `ident cloudflare restore --from`.\n\n{why}")
+    })?;
+    Ok((host, None))
+}
+
+fn lines(all: &[(String, u64)], here: impl Fn(&str) -> bool) -> String {
+    let lines = all.iter().map(|(stamp, bytes)| {
+        let here = if here(stamp) { "  in your folder" } else { "" };
+        format!("\n  {stamp:<17}  {bytes:>10} bytes{here}")
+    });
+    lines.collect()
+}
+
+pub(super) fn list(machine: &mut impl Machine, account: &Account) -> Result<(), String> {
+    let all = nights(machine, account)?;
+    let place = of_whom(machine, account).and_then(|(host, _)| Place::of(machine, &host));
+    let mut held = Vec::new();
+    if let Ok(place) = place {
+        for (stamp, bytes) in &all {
+            let digest = machine.digest(&kept_at(&place, stamp));
+            if digest.is_ok_and(|(length, _)| length == *bytes) {
+                held.push(stamp.clone());
             }
-            machine
-                .publish(&part, &to)
-                .map_err(|e| format!("{to} cannot be made: {e}."))
-        });
-    machine.discard(&part);
-    copied?;
+        }
+    }
+    let lines = lines(&all, |stamp| held.iter().any(|one| one == stamp));
+    let newest = all.first().map_or("", |(stamp, _)| stamp);
     machine.say(&format!(
-        "
-Done: {to}
-It is the backup of {made} for {host}, and as long and with the digest that the bucket names. Whether it is yours only your secret line and the keys file can tell, when it is restored.
-Keep a copy of the folder {} away from this computer.",
-        place.folder
+        "The backups in the bucket {BUCKET}, the newest first. One with a time was asked for, and the time is UTC.{lines}\nTo copy one into your folder, such as the newest: ident cloudflare backup --night {newest}"
     ));
     Ok(())
 }
 
-fn checked(latest: &LatestBackup) -> Option<(String, String)> {
+/// Gives the domain that it is of.
+pub(super) fn night(
+    machine: &mut impl Machine,
+    account: &Account,
+    asked: &str,
+) -> Result<String, String> {
+    let all = nights(machine, account)?;
+    let Some((stamp, bytes)) = all.iter().find(|(stamp, _)| stamp == asked) else {
+        return Err(format!(
+            "The bucket {BUCKET} has no backup {asked:?}. It has these:{}\nGive one after --night as it stands here.",
+            lines(&all, |_| false)
+        ));
+    };
+    let name = format!("{BACKUP_PREFIX}{stamp}.age");
+    let (host, latest) = of_whom(machine, account)?;
+    if let Some(latest) = latest.filter(|latest| latest.name == name) {
+        return copy(machine, account, &latest);
+    }
+    let place = placed(machine, &host)?;
+    let one = One {
+        name: &name,
+        stamp,
+        made: stamp.clone(),
+        bytes: *bytes,
+        sha256: None,
+    };
+    one.copy(machine, account, &host, &place)?;
+    Ok(host)
+}
+
+pub(super) fn kept_at(place: &Place, stamp: &str) -> String {
+    format!("{}/backup-{stamp}.age", place.folder)
+}
+
+/// The domain that it is of, and the stamp in its name.
+pub(super) fn checked(latest: &LatestBackup) -> Result<(String, String), String> {
+    parts(latest)
+        .ok_or_else(|| format!("The note {LATEST_BACKUP} in the bucket {BUCKET} is damaged."))
+}
+
+fn parts(latest: &LatestBackup) -> Option<(String, String)> {
     let host = latest.address.strip_prefix("https://")?;
     let plain = |c: char| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-' || c == '.';
     let named = !host.starts_with('.') && !host.is_empty() && host.chars().all(plain);

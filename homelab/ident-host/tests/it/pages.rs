@@ -2,7 +2,8 @@ use crate::common;
 
 use common::answer::lines;
 use common::pages::{
-    ASSETS, Built, CSS, FONT, HTML, JS, LOGIN, PAGES, SCRIPT, STYLE, bytes, files, manifest, read,
+    ASSETS, Built, CSS, FONT, HTML, ICON, JS, LOGIN, PAGES, SCRIPT, STYLE, bytes, files, manifest,
+    read,
 };
 use common::ring::{full, with_ring};
 use common::setup::{OWN, sent, served};
@@ -23,7 +24,7 @@ fn a_bundle_is_read_whole_or_refused() -> Check {
     let whole = common::pages::bundle()?;
     assert_eq!(
         format!("{whole:?}"),
-        r#"{"/link", "/login", "/setup", "/ui/0123456789abcdef/base.css", "/ui/0123456789abcdef/geist.woff2", "/ui/0123456789abcdef/login.js"}"#
+        r#"{"/link", "/login", "/setup", "/ui/0123456789abcdef/base.css", "/ui/0123456789abcdef/geist.woff2", "/ui/0123456789abcdef/icon.svg", "/ui/0123456789abcdef/login.js"}"#
     );
     assert_eq!(format!("{:?}", common::pages::none()?), "{}");
     for built in files() {
@@ -88,6 +89,7 @@ fn a_bundle_is_read_whole_or_refused() -> Check {
         (SCRIPT, CSS),
         (STYLE, "text/css"),
         (FONT, "application/octet-stream"),
+        (ICON, "image/png"),
     ] {
         let got = alone(Built { media, ..built });
         assert_eq!(got, Err(BundleError::Type), "{} as {media}", built.path);
@@ -229,12 +231,12 @@ fn a_page_of_another_version_is_loaded_again_by_its_script() -> Check {
 fn a_request_that_must_not_redirect_gets_a_page_in_the_look_of_the_others() -> Check {
     let rig = with_ring(&full()?)?;
     let service = common::ok(ServiceName::parse(r#"A <b> & "C""#))?;
-    let pages = common::pages::bundle()?.named(&service, true, true);
+    let pages = common::pages::two_styles()?.named(&service, true, true);
     let deployment = Deployment::new(address(OWN)?, provider()?.lifetimes(), pages);
     let page = |title: &str, words: &str| {
         format!(
-            r#"<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><meta name="color-scheme" content="light dark"><title>{title}</title><link rel="stylesheet" href="{}"></head><body><main><h1>{title}</h1>{words}<p><a href="/">Go to your services</a></p></main></body></html>"#,
-            STYLE.path
+            r#"<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><meta name="color-scheme" content="light dark"><title>{title}</title><link rel="icon" href="{}"><link rel="stylesheet" href="{}"></head><body><main><h1>{title}</h1>{words}<p><a href="/">Go to your services</a></p></main></body></html>"#,
+            ICON.path, STYLE.path
         )
     };
     let refused = "Sign-in cannot go on";

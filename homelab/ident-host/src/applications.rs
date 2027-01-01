@@ -1,6 +1,8 @@
 use std::collections::BTreeSet;
 use std::fmt;
 
+use http::Response;
+use ident_accounts::Regroup;
 use ident_base::{Builder, Codec, Digest, Effect, MAX_RECORD_BYTES, Row, Rows, Slot};
 use ident_oidc_provider::{
     Client, ClientId, ClientSecret, Incarnation, Key, KeyPurpose, Provider, ResourceId, TokenAlg,
@@ -10,11 +12,16 @@ use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
 use crate::api::Applied;
 use crate::client::{
-    ALGS, CLIENT_ID, Clients, Enters, Entry, Members, Picked, SECRET, at, client_row, hold,
-    id_digest, layout,
+    ALGS, CLIENT_ID, Clients, Entry, Members, Picked, SECRET, at, client_row, hold, id_digest,
+    layout,
 };
+use crate::groups::Use;
+use crate::problem::{explained, refused};
 use crate::serve::provider;
-use crate::{Asked, Deployment, EntryError, EntryRefusal, Object, ProviderKey, Ring, Shell, rpc};
+use crate::{
+    Asked, Deployment, EntryError, EntryRefusal, Object, ProblemType, ProviderKey, Ring, Shell,
+    api, audit, manage, rpc,
+};
 
 pub const MAX_APPLICATIONS: usize = 64;
 
@@ -41,6 +48,8 @@ pub enum ApplicationError {
     Full,
     TooLarge,
     Keyless,
+    /// No key signs in any algorithm yet.
+    Preparing,
     Missing,
     Changed,
     /// A round trip failed, and a change may have been made.
@@ -49,7 +58,7 @@ pub enum ApplicationError {
 }
 
 #[derive(Clone, PartialEq, Eq)]
-pub struct ApplicationEntry(Members<Entry<Picked>>);
+pub struct ApplicationEntry(Members<Entry>);
 
 impl ApplicationEntry {
     pub fn client_id(&self) -> &str {
@@ -64,6 +73,17 @@ impl ApplicationEntry {
         self.entry().groups.enters()
     }
 
+    pub(crate) const fn is_open(&self) -> bool {
+        self.entry().groups.is_open()
+    }
+
+    pub(crate) fn shut(mut self) -> Self {
+        if self.is_open() {
+            self.0.0.groups = Picked::default();
+        }
+        self
+    }
+
     pub(crate) fn insecure(&self) -> Option<&'static str> {
         self.entry().insecure()
     }
@@ -72,7 +92,7 @@ impl ApplicationEntry {
         self.entry().device_grant
     }
 
-    const fn entry(&self) -> &Entry<Picked> {
+    const fn entry(&self) -> &Entry {
         &self.0.0
     }
 }
@@ -103,13 +123,6 @@ pub struct Application {
     /// Nothing when its row does not read.
     pub entry: Option<ApplicationEntry>,
     pub fault: Option<ApplicationError>,
-}
-
-pub(crate) fn name_of(one: &Application) -> String {
-    match &one.entry {
-        Some(entry) => entry.client_id().to_owned(),
-        None => one.id.to_b64url(),
-    }
 }
 
 pub(crate) struct Index {
@@ -324,6 +337,13 @@ pub(crate) async fn asks<S: Shell>(shell: &S, clients: &Clients) -> Answer<Vec<A
     Ok(all)
 }
 
+/// One that does not read is left out.
+pub(crate) async fn uses<S: Shell>(shell: &S) -> Answer<Vec<Use>> {
+    let all = every(shell).await?.1.into_iter();
+    let read = all.filter_map(|(_, kept)| kept.ok());
+    Ok(read.map(|kept| kept.entry.entry().used()).collect())
+}
+
 pub(crate) async fn pairs<S: Shell>(shell: &S) -> Asked {
     let Ok((_, every)) = every(shell).await else {
         return Asked::UNKNOWN;
@@ -448,6 +468,13 @@ fn without(builder: Write, rows: &Held, keys: &[ProviderKey]) -> Write {
         })
 }
 
+fn guarded(builder: Write, rows: &Held) -> Write {
+    match rows.get(&ProviderKey::Listed) {
+        Some(Slot::Row(seen)) => builder.expect(ProviderKey::Listed, seen),
+        _ => builder.expect_absent(ProviderKey::Listed),
+    }
+}
+
 struct Begun {
     index: Index,
     rows: Held,
@@ -475,7 +502,13 @@ impl<'a, S: Shell> Applications<'a, S> {
     /// Stores the declared list first.
     pub async fn open(shell: &'a S, deployment: &'a Deployment) -> Answer<Self> {
         let read = provider(shell, deployment).await;
-        let (ring, provider) = read.ok_or(ApplicationError::Unavailable)?;
+        let Some((ring, provider)) = read else {
+            let ring = Ring::read(shell, shell.now()).await;
+            return Err(match ring {
+                Ok(None) => ApplicationError::Preparing,
+                _ => ApplicationError::Unavailable,
+            });
+        };
         hold(shell, &ring, &provider, &deployment.clients)
             .await
             .ok_or(ApplicationError::Unavailable)?;
@@ -506,9 +539,18 @@ impl<'a, S: Shell> Applications<'a, S> {
         signed.map(TokenAlg::name).collect()
     }
 
-    pub async fn all(&self) -> Answer<(Option<u64>, Vec<Application>)> {
+    /// From when the first key signs, as long as none does.
+    pub(crate) fn signs_from(&self) -> Option<u64> {
+        let keys = self.ring.entries().iter();
+        let ids = keys.filter(|key| key.purpose() == KeyPurpose::IdToken);
+        let first = ids.map(|key| key.public().signs_from().secs()).min();
+        first.filter(|from| *from > self.shell.now().secs())
+    }
+
+    /// The last is the number of the next entry in the history, as of the same reading.
+    pub async fn all(&self) -> Answer<(Option<u64>, Vec<Application>, Option<u64>)> {
         let (version, every) = every(self.shell).await?;
-        let mut keys = vec![ProviderKey::Applications];
+        let mut keys = vec![ProviderKey::Applications, ProviderKey::LogHead];
         let ids = every.iter().map(|(id, _)| Key::Client(*id));
         keys.extend(ids.map(ProviderKey::Provider));
         let rows = load(self.shell, &keys).await?;
@@ -527,7 +569,7 @@ impl<'a, S: Shell> Applications<'a, S> {
             };
             Application { id, entry, fault }
         });
-        Ok((version, shown.collect()))
+        Ok((version, shown.collect(), audit::since(&rows)))
     }
 
     pub async fn add(
@@ -571,6 +613,11 @@ impl<'a, S: Shell> Applications<'a, S> {
         let id = entry.id();
         let begun = self.begun(Some(version), &id).await?;
         let had = begun.kept(&id)?;
+        let only = |entry: &ApplicationEntry| entry.entry().passkey_only();
+        // a page of 0.1.1 leaves the member out, and would take the setting away unseen
+        if only(&entry).is_none() && had.as_ref().and_then(|had| only(&had.entry)) == Some(true) {
+            return Err(ApplicationError::Changed);
+        }
         let confidential = entry.entry().is_confidential();
         let same = had
             .as_ref()
@@ -657,9 +704,14 @@ impl<'a, S: Shell> Applications<'a, S> {
     }
 
     fn signs(&self, alg: TokenAlg) -> Answer<()> {
-        self.has_key(alg)
-            .then_some(())
-            .ok_or(ApplicationError::Keyless)
+        if self.has_key(alg) {
+            return Ok(());
+        }
+        Err(if self.algorithms().is_empty() {
+            ApplicationError::Preparing
+        } else {
+            ApplicationError::Keyless
+        })
     }
 
     async fn begun(&self, version: Option<u64>, id: &Digest) -> Answer<Begun> {
@@ -671,16 +723,61 @@ impl<'a, S: Shell> Applications<'a, S> {
         keys.extend(rows_of(id));
         let rows = load(self.shell, &keys).await?;
         let index = Index::of(&rows).ok_or(ApplicationError::Server)?;
-        let (now, mut e) = (self.shell.now(), self.shell.entropy());
-        let ours = self
-            .clients
-            .named(&self.ring, &self.provider, now, &mut e)
-            .zip(rows.get(&ProviderKey::Listed))
-            .is_some_and(|(named, stored)| named.is_in(&stored));
-        if !ours || index.version() != version {
+        if !self.ours(&rows) || index.version() != version {
             return Err(ApplicationError::Changed);
         }
         Ok(Begun { index, rows })
+    }
+
+    fn ours(&self, rows: &Held) -> bool {
+        let (now, mut e) = (self.shell.now(), self.shell.entropy());
+        self.clients
+            .named(&self.ring, &self.provider, now, &mut e)
+            .zip(rows.get(&ProviderKey::Listed))
+            .is_some_and(|(named, stored)| named.is_in(&stored))
+    }
+
+    /// The list is always written, so that an application saved at the same time is refused.
+    pub(crate) async fn regrouped(
+        &self,
+        builder: Write,
+        regroup: &Regroup,
+    ) -> Result<(Write, bool), Response<Vec<u8>>> {
+        let unread = |id: &Digest| {
+            let why = api::GroupWhy::unread(id.to_b64url());
+            explained(ProblemType::Group, &why)
+        };
+        let first = [ProviderKey::Listed, ProviderKey::Applications];
+        let rows = load(self.shell, &first).await.map_err(manage::unread)?;
+        let server = || refused(ProblemType::Server);
+        let index = Index::of(&rows).ok_or_else(server)?;
+        if !self.ours(&rows) {
+            return Err(refused(ProblemType::Changed));
+        }
+        let mut builder = guarded(builder, &rows);
+        if index.ids.is_empty() {
+            return Ok((index.unchanged(builder), false));
+        }
+        let keys: Vec<ProviderKey> = index.ids.iter().flat_map(rows_of).collect();
+        let rows = load(self.shell, &keys).await.map_err(manage::unread)?;
+        let mut named = false;
+        for id in &index.ids {
+            let mut kept = kept(&rows, id).map_err(|_| unread(id))?;
+            if !kept.entry.0.0.regroup(regroup)? {
+                continue;
+            }
+            let record = kept.record(self.clients).ok_or_else(|| unread(id))?;
+            let row = kept.row().ok_or_else(server)?;
+            for (key, record) in rows_of(id).into_iter().zip([row, record]) {
+                builder = match rows.get(&key) {
+                    Some(Slot::Row(seen)) => builder.update(key, seen, record, None),
+                    Some(Slot::Absent) => builder.create(key, record, None),
+                    _ => return Err(unread(id)),
+                };
+            }
+            named = true;
+        }
+        Ok((index.written(&index.ids, &index.layout, builder), named))
     }
 
     async fn write(
@@ -697,10 +794,7 @@ impl<'a, S: Shell> Applications<'a, S> {
             begun
                 .index
                 .rewritten(ids, &layout(self.clients), Effect::builder(&mut e));
-        builder = match begun.rows.get(&ProviderKey::Listed) {
-            Some(Slot::Row(seen)) => builder.expect(ProviderKey::Listed, seen),
-            _ => builder.expect_absent(ProviderKey::Listed),
-        };
+        builder = guarded(builder, &begun.rows);
         let mut puts = vec![(ProviderKey::Application(kept.entry.id()), row)];
         for (key, record, _) in registered.puts() {
             puts.push((ProviderKey::Provider(*key), Codec::encode(record)));

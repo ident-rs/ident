@@ -24,12 +24,14 @@ mod token;
 mod untold;
 
 pub use account::{AccountView, Claims, EmailProof, PairState, PasskeyInfo, SubjectView};
-pub use admin::{Delivery, Invited, Invitee, Opening, Roster, RosterPage};
+pub use admin::{
+    Administrator, Delivery, Invited, Invitee, Membership, Regroup, Regrouped, Roster, RosterPage,
+};
 pub use audit::{AdminAction, ApplicationAction, AuditCursor, AuditEntry, AuditEvent, AuditPage};
 pub use bounds::{SessionBounds, SessionBoundsBuilder};
 pub use config::{Config, Core, KeyVersion, PepperVersion, Secrets, ServiceName};
 pub use due::{Due, Looked};
-pub use enrol::{Before, Cause, Enrolled, Enrolment, Founder, Older, PasskeyOffer};
+pub use enrol::{Before, Cause, Enrolled, Enrolling, Enrolment, Founder, Older, PasskeyOffer};
 pub use error::{Error, ErrorKind, Refusal};
 pub use limits::{Coarse, Gate, Window};
 pub use names::{

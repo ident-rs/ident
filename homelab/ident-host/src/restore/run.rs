@@ -5,7 +5,7 @@ use super::file::{Cut, Line};
 use super::plan::{Batch, RestoreId, RestoreNote, RestoreStage, batches};
 use crate::{
     BackupStore, Deployment, Object, ProviderKey, RowRpc, SecretsError, Shell, SignIn,
-    StorageError, rows, rpc, sealed, tell_applications,
+    StorageError, audit, rows, rpc, sealed, tell_applications,
 };
 
 pub const RESTORE_LEASE_SECS: u64 = 300;
@@ -269,6 +269,12 @@ impl<S: Shell<Rpc: RowRpc>, B: BackupStore> Run<'_, S, B> {
                         let (told, tries) = self.told(&account, after).await;
                         state.untold = state.untold.saturating_add(u32::from(!told));
                         tries * TELLING
+                    }
+                    Batch::Made(made) => {
+                        let id = self.id.to_string();
+                        let stored = audit::restored(self.shell, &id, made).await;
+                        stored.map_err(|_| lost())?;
+                        4
                     }
                 };
                 state.batch = state.batch.saturating_add(1);

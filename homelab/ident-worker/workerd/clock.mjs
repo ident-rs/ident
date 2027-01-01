@@ -59,7 +59,7 @@ export default {
       const batch = await request.json();
       const { queue } = batch;
       const { outcome, retryBatch, explicitAcks, retryMessages } = await deliver(env.SHIP, batch);
-      return Response.json({ outcome, whole: retryBatch.retry, acked: [...explicitAcks], again: retryMessages.map(({ msgId }) => msgId), ...(queue === "logout-notices" ? { waits: retryMessages.map(({ delaySeconds }) => delaySeconds ?? null) } : {}) });
+      return Response.json({ outcome, whole: retryBatch.retry, acked: [...explicitAcks], again: retryMessages.map(({ msgId }) => msgId), ...(queue === "operator-commands" ? {} : { waits: retryMessages.map(({ delaySeconds }) => delaySeconds ?? null) }) });
     }
     const { outcome } = await env.SHIP.scheduled({ cron: query.get("cron"), scheduledTime: new Date(Number(query.get("time"))) });
     return new Response(outcome);

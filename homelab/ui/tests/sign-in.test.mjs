@@ -175,6 +175,6 @@ test('the page has a text for each state but ready', () => {
     const read = (file) => readFileSync(join(import.meta.dirname, '..', file), 'utf8');
     const states = [.../export type State =([^;]*);/.exec(read('script/sign-in.ts'))[1].matchAll(/'([a-z-]+)'/g)].map((m) => m[1]);
     const texts = [...read('pages/login.html').matchAll(/<template id="say-([a-z-]+)">/g)].map((m) => m[1]);
-    assert.equal(states.length, 20);
+    assert.equal(states.length, 21);
     assert.deepEqual(['ready', ...texts].sort(), states.sort());
 });

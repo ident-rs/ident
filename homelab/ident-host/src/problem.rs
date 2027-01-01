@@ -5,7 +5,7 @@ use serde::Serialize;
 
 use crate::api::Why;
 use crate::authorize::unavailable;
-use crate::layer;
+use crate::{Cause, layer};
 
 pub const PROBLEM_JSON: &str = "application/problem+json";
 
@@ -34,6 +34,7 @@ pub enum ProblemType {
     Malformed,
     TooLarge,
     Application,
+    Group,
     MediaType,
     Method,
     Server,
@@ -82,6 +83,7 @@ impl ProblemType {
             Self::Malformed => ("malformed", 400, "The request could not be read"),
             Self::TooLarge => ("too-large", 413, "The request is too large"),
             Self::Application => ("application", 422, "The application was refused"),
+            Self::Group => ("group", 422, "The group was refused"),
             Self::MediaType => ("media-type", 415, "The request is not JSON"),
             Self::Method => ("method", 405, "The method is not allowed"),
             Self::Server => ("server", 500, "Server error"),
@@ -91,7 +93,7 @@ impl ProblemType {
     pub const fn of(refusal: Refusal) -> Self {
         match refusal {
             Refusal::Anonymous => Self::Anonymous,
-            Refusal::StepUp => Self::StepUp,
+            Refusal::StepUp | Refusal::NoPasskey => Self::StepUp,
             Refusal::Forbidden => Self::Forbidden,
             Refusal::Rejected => Self::Rejected,
             Refusal::Gone => Self::Gone,
@@ -134,14 +136,15 @@ impl Problem {
     }
 }
 
-pub(crate) fn explained(kind: ProblemType, why: &Why) -> Response<Vec<u8>> {
+#[track_caller]
+pub(crate) fn explained<W: Serialize>(kind: ProblemType, why: &W) -> Response<Vec<u8>> {
     #[derive(Serialize)]
-    struct Explained<'a> {
+    struct Explained<'a, W> {
         r#type: String,
         title: &'static str,
         status: u16,
         #[serde(flatten)]
-        why: &'a Why,
+        why: &'a W,
     }
     let explained = Explained {
         r#type: format!("{PROBLEM_TYPE_PREFIX}{}", kind.slug()),
@@ -156,6 +159,7 @@ pub(crate) fn explained(kind: ProblemType, why: &Why) -> Response<Vec<u8>> {
     response
 }
 
+#[track_caller]
 pub(crate) fn refused(kind: ProblemType) -> Response<Vec<u8>> {
     let Ok(status) = StatusCode::from_u16(kind.status()) else {
         return unavailable();
@@ -169,7 +173,31 @@ pub(crate) fn refused(kind: ProblemType) -> Response<Vec<u8>> {
         headers.insert(RETRY_AFTER, HeaderValue::from(seconds));
     }
     response.extensions_mut().insert(kind);
+    if matches!(kind, ProblemType::Server | ProblemType::Unavailable) {
+        response.extensions_mut().insert(Cause::here());
+    }
     response
+}
+
+pub(crate) fn refusing(refusal: Refusal) -> Response<Vec<u8>> {
+    match refusal {
+        Refusal::NoPasskey => passkey_wanted("Confirm with a passkey to change a role."),
+        refusal => refused(ProblemType::of(refusal)),
+    }
+}
+
+pub(crate) fn application_wants_passkey() -> Response<Vec<u8>> {
+    passkey_wanted("This application takes a passkey only.")
+}
+
+/// A passkey is asked for where another login was given.
+fn passkey_wanted(detail: &'static str) -> Response<Vec<u8>> {
+    let why = Why {
+        member: None,
+        reason: "passkey",
+        detail,
+    };
+    explained(ProblemType::StepUp, &why)
 }
 
 pub(crate) fn limited(window: u32) -> Response<Vec<u8>> {

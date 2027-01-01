@@ -6,7 +6,7 @@ use ident_host::Object;
 use ident_testkit::seeded;
 
 use super::answer::lines;
-use super::passkey::{Assertion, Authenticator, logged_in, run};
+use super::passkey::{Assertion, Authenticator, run, staff_in};
 use super::setup::JSON;
 use super::{Mem, Rig, T0, ok, same_objects};
 
@@ -31,7 +31,7 @@ pub(crate) fn fixture() -> Result<Fixture, String> {
     let rig = Rig::new()?;
     let browser = BrowserToken::generate(&mut seeded(7));
     let mut device = Authenticator::new();
-    let session = logged_in(&rig.mem, &rig.core, &rig.setup, &browser, &mut device, T0)?;
+    let session = staff_in(&rig, &browser, &mut device, T0)?;
     rig.mem.forget();
     Ok(Fixture {
         rig,

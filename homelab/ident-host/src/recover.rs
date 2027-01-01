@@ -2,6 +2,7 @@ use http::{Response, StatusCode};
 use ident_accounts::{Accepted, AccountId, Core, Email, Step};
 use ident_base::UnixTime;
 
+use crate::groups::{Most, follow};
 use crate::logouts::hand_on;
 use crate::pair::body;
 use crate::posted::Posted;
@@ -18,6 +19,7 @@ enum Work {
     Recover(Step<Accepted>, UnixTime),
     HandOn(AccountId),
     FirstKeys,
+    Regroup,
 }
 
 impl Later {
@@ -29,12 +31,20 @@ impl Later {
         Self(Work::FirstKeys)
     }
 
+    pub(crate) const fn regroup() -> Self {
+        Self(Work::Regroup)
+    }
+
     pub async fn run<S: Shell>(self, shell: &S, deployment: &Deployment) {
         let (step, now) = match self.0 {
             Work::Recover(step, now) => (step, now),
             Work::HandOn(account) => {
                 let (now, e) = (shell.now(), &mut shell.entropy());
                 let _: Result<(), Halt> = hand_on(shell, deployment, &account, now, e).await;
+                return;
+            }
+            Work::Regroup => {
+                let _: Result<bool, Halt> = follow(shell, Most::ALONE).await;
                 return;
             }
             Work::FirstKeys => {
@@ -46,7 +56,7 @@ impl Later {
         match ended {
             Ok(_) => {}
             Err(Halt::Unsent) => shell.count(Counter::FollowupUnqueued),
-            Err(Halt::Undecided) => shell.count(Counter::FollowupUndecided),
+            Err(Halt::Undecided | Halt::Failed(_)) => shell.count(Counter::FollowupUndecided),
         }
     }
 }

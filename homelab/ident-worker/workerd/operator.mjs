@@ -10,7 +10,8 @@ const { unsealed } = await import(join(files, "homelab/ident-host/tests/backup.m
 const { row, end } = rows();
 const secs = () => Math.floor(Date.now() / 1000);
 const keks = { 1: secrets.IDENT_KEK_1, 2: fresh() };
-const key = (kek) => Buffer.from(hkdfSync("sha256", Buffer.from(kek, "base64url"), Buffer.alloc(0), "operator/v1/seal", 32));
+const question = fresh();
+const key = (kek) => kek === question ? Buffer.from(kek, "base64url") : Buffer.from(hkdfSync("sha256", Buffer.from(kek, "base64url"), Buffer.alloc(0), "operator/v1/seal", 32));
 
 /** X-Wing's recipient has the ML-KEM-768 key before the X25519 one. */
 const identity = (seed) => {
@@ -90,6 +91,14 @@ const put = { ...taken(), acked: [], again: ["one"] };
 row("a_command_of_nobody_is_dropped_and_one_that_cannot_run_yet_is_kept", refused.every((one) => same(one, taken())) && same([newer, waiting], [put, put]) && (await answers()).length === 0, JSON.stringify([refused, newer, waiting]));
 const old = await ask("keys", { at: secs() - 700 });
 row("a_command_that_comes_late_is_told_the_time", Math.abs(old.untimely - secs()) < 30, JSON.stringify(old));
+
+const administrator = () => ask("administrator", { version: 0, kek: question });
+const unasked = [await give(command("administrator", { version: 0, kek: question }).text), (await answers()).length];
+await planted({ always: { QUESTION_KEY: question } });
+const is = await administrator();
+const other = await ask({ link: { username: "ada" } }, { version: 0, kek: question });
+await planted({ always: {} });
+row("the_key_of_a_deploy_asks_for_an_administrator_and_nothing_else", same([unasked, is, other], [[taken(), 0], { administrator: true }, "forbidden"]), JSON.stringify([unasked, is, other]));
 
 const [{ recipient }] = JSON.parse(readFileSync(join(files, "vectors/cctv-age/hybrid.json"), "utf8")).cases;
 const without = await ask("backup");

@@ -1,12 +1,14 @@
 #!/usr/bin/env node
-// usage: build.mjs <out>, which is replaced. The bytes depend on pages/, parts/, style/, font/, script/ and layout.html, and on nothing else.
+// usage: build.mjs <out> <node_modules>; <out> is replaced. The bytes depend on the files beside this folder and on the packages, and on nothing else.
+// The pages of the administrators in screens/ have scripts of their own, under a digest of their own: the other pages are the same bytes without them.
 // Comments go only where they have their lines to themselves, and a template literal of several lines would lose its blanks.
 import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { stripTypeScriptTypes } from 'node:module';
 import { dirname, join, resolve } from 'node:path';
+import { Fault, screens } from './screens.mjs';
 
-const TYPES = { html: 'text/html; charset=utf-8', css: 'text/css; charset=utf-8', js: 'text/javascript; charset=utf-8', woff2: 'font/woff2' };
+const TYPES = { html: 'text/html; charset=utf-8', css: 'text/css; charset=utf-8', js: 'text/javascript; charset=utf-8', woff2: 'font/woff2', svg: 'image/svg+xml' };
 const sha256 = (bytes) => createHash('sha256').update(bytes).digest('hex');
 
 const names = (src, dir, extension) =>
@@ -16,12 +18,12 @@ const names = (src, dir, extension) =>
         return name[1];
     });
 
-export class Fault extends Error {}
+const digestOf = (assets) => sha256(JSON.stringify(assets.map(([name, body]) => [name, sha256(body)]))).slice(0, 16);
 
-/** Reads each `import` and `export`, in a comment too: nothing else can load a module, and neither word can be written with an escape. */
+/** Reads each `import` and `export`, in a comment too: nothing else can load a module, and neither word can be written with an escape. One route of the host has the word in its name. */
 export const linked = (file, code, extension, each) =>
-    code.replace(/^export const |^(?:import|export) \{[\w, ]*\} from '\.\/([a-z][a-z0-9-]*)\.([jt]s)';$|\b(?:import|export)\b.*/gm, (said, name, kind) => {
-        if (said === 'export const ') return said;
+    code.replace(/^export const |^(?:import|export) \{[\w, ]*\} from '\.\/([a-z][a-z0-9-]*)\.([jt]s)';$|'\/api\/v1\/admin\/export'|\b(?:import|export)\b.*/gm, (said, name, kind) => {
+        if (said === 'export const ' || said.startsWith("'/")) return said;
         if (kind !== extension) throw new Fault(`${file}: has \`${said}\`, not \`import { ... } from './<name>.${extension}';\` or \`export const\``);
         each(name);
         return `${said.slice(0, -4)}js';`;
@@ -41,6 +43,12 @@ const reach = (scripts, name, seen = new Set()) => {
     return seen;
 };
 
+/** What a screen loads besides its own script: what it shares with the others, and scripts of script/ with what those need. */
+const loaded = (scripts, files, at, their) => {
+    const ours = files.filter((file) => file.startsWith(at)).map((path) => path.slice(at.length + 1, -3));
+    return [...files.filter((file) => !file.startsWith(at)).map((file) => `${their}/${file}`), ...[...new Set(ours.flatMap((name) => [name, ...reach(scripts, name)]))].map((name) => `${at}/${name}.js`)];
+};
+
 const fill = (layout, slots) => {
     const used = new Set();
     const text = layout.replace(/\{\{(.*?)\}\}/g, (slot, name) => {
@@ -52,7 +60,8 @@ const fill = (layout, slots) => {
     return text;
 };
 
-export function build(src, out) {
+/** Without `packages` it leaves out the pages that need them. Gives the names of the packages that are in the scripts. */
+export async function build(src, out, packages) {
     const read = (...path) => readFileSync(join(src, ...path), 'utf8');
     if (existsSync(out) && readdirSync(out).length > 0 && !existsSync(join(out, 'manifest.json'))) throw new Error(`${out}: holds something else than a build of the pages`);
 
@@ -62,20 +71,30 @@ export function build(src, out) {
         ...[...scripts].map(([name, { code }]) => [`${name}.js`, code]),
         ...names(src, 'style', 'css').map((name) => [`${name}.css`, read('style', `${name}.css`)]),
         ...names(src, 'font', 'woff2').map((name) => [`${name}.woff2`, readFileSync(join(src, 'font', `${name}.woff2`))]),
+        ...names(src, 'icon', 'svg').map((name) => [`${name}.svg`, read('icon', `${name}.svg`)]),
     ];
-    const at = `/ui/${sha256(JSON.stringify(assets.map(([name, body]) => [name, sha256(body)]))).slice(0, 16)}`;
-
+    const at = `/ui/${digestOf(assets)}`;
     const files = assets.map(([name, body]) => ({ path: `${at}/${name}`, file: `${at.slice(1)}/${name}`, body }));
+
+    const drawn = packages === undefined ? null : await screens(src, packages, at, (name) => (scripts.has(name) ? [name, ...reach(scripts, name)].map((one) => [one, scripts.get(one).code]) : []));
+    const beside = drawn === null ? [] : [...drawn.scripts, ['screens.css', drawn.style]];
+    const their = `/ui/${digestOf(beside)}`;
+    files.push(...beside.map(([name, body]) => ({ path: `${their}/${name}`, file: `${their.slice(1)}/${name}`, body })));
+    const isScreen = (name) => existsSync(join(src, 'screens', `${name}.tsx`));
     const layout = read('layout.html');
     for (const name of names(src, 'pages', 'html')) {
+        if (isScreen(name) && drawn === null) continue;
         const page = /^<title>([^<]+)<\/title>\n(\{\{bar\}\}\n)?(.*\S)\s*$/s.exec(read('pages', `${name}.html`));
         if (!page) throw new Error(`homelab/ui/pages/${name}.html: does not start with a line \`<title>...</title>\` and go on with its content`);
         const bar = page[2] ? read('parts', 'bar.html').trimEnd() : '';
         const content = page[3].replace(/^\{\{([a-z-]+)\}\}$/gm, (_, part) => read('parts', `${part}.html`).trimEnd());
         if ((page[1] + bar + content).includes('{{')) throw new Error(`homelab/ui/pages/${name}.html: a slot is a line of its own, and a part has none`);
-        if (!scripts.has(name)) throw new Error(`homelab/ui/pages/${name}.html: has no homelab/ui/script/${name}.ts`);
-        const tags = [...reach(scripts, name)].sort().map((need) => `<link rel="modulepreload" href="${at}/${need}.js">`);
-        tags.push(`<script type="module" src="${at}/${name}.js"></script>`);
+        if (scripts.has(name) === isScreen(name)) throw new Error(`homelab/ui/pages/${name}.html: needs one of homelab/ui/script/${name}.ts and homelab/ui/screens/${name}.tsx`);
+        const own = isScreen(name) ? their : at;
+        const wants = isScreen(name) ? loaded(scripts, drawn.loads.get(name), at, their) : [...reach(scripts, name)].map((need) => `${at}/${need}.js`);
+        const tags = wants.sort().map((path) => `<link rel="modulepreload" href="${path}">`);
+        if (isScreen(name)) tags.unshift(`<link rel="stylesheet" href="${their}/screens.css">`);
+        tags.push(`<script type="module" src="${own}/${name}.js"></script>`);
         files.push({ path: name === 'home' ? '/' : `/${name}`, file: `pages/${name}.html`, body: fill(layout, { title: page[1], assets: at, scripts: tags.join('\n'), bar, content }) });
     }
 
@@ -86,15 +105,16 @@ export function build(src, out) {
     }
     const manifest = files.map(({ path, file, body }) => ({ path, file, type: TYPES[file.split('.').pop()], sha256: sha256(body) }));
     writeFileSync(join(out, 'manifest.json'), `${JSON.stringify(manifest, null, 2)}\n`);
+    return drawn?.packages ?? [];
 }
 
 if (import.meta.main) {
-    if (process.argv.length !== 3) {
-        console.log('usage: build.mjs <out>');
+    if (process.argv.length !== 4) {
+        console.log('usage: build.mjs <out> <node_modules>');
         process.exit(2);
     }
     try {
-        build(resolve(import.meta.dirname, '..'), resolve(process.argv[2]));
+        await build(resolve(import.meta.dirname, '..'), resolve(process.argv[2]), resolve(process.argv[3]));
     } catch (e) {
         console.log(`ui-build: ${e.message}`);
         process.exit(1);

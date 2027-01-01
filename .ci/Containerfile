@@ -5,6 +5,5 @@ ENV MISE_TRUSTED_CONFIG_PATHS=/ MISE_YES=1
 WORKDIR /opt/setup
 RUN dnf install -y gcc git rustup && dnf clean all && rustup-init -y --default-toolchain none
 COPY setup.sh mise.toml mise.lock rust-toolchain.toml ./
-COPY .mise .mise
 RUN ./setup.sh && mise reshim && rm -rf /root/.cache
 RUN git config --system --add safe.directory '*'

@@ -1,4 +1,4 @@
-"""The node of mise.lock: the one that runs Wrangler builds the pages and runs the tests too."""
+"""The node of mise.lock: it builds the pages and runs the tests."""
 
 load("@toml.bzl", "toml")
 

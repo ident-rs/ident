@@ -15,7 +15,7 @@ use crate::keys::SigningKeys;
 use crate::logout::{EndSession, NeedLogout};
 use crate::logout_token::{LogoutNotice, LogoutRequest};
 use crate::names::{ClientId, Opaque, Scopes, Ticket};
-use crate::profile::Name;
+use crate::profile::{Amr, Name};
 use crate::record::{Key, Reauth, Record};
 use crate::resource::ResourceId;
 use crate::subject::{SubjectState, SubjectWait};
@@ -37,12 +37,24 @@ pub enum Outcome {
     NeedLogin(NeedLogin),
     NeedConsent(NeedConsent),
     Closed(Closed),
+    Asking(Asking),
+    /// The login has not this `amr`, which the client wants. What was asked still waits for one that has.
+    NeedAmr(Amr),
     NeedLogout(NeedLogout),
     EndSession(EndSession),
     Device(DeviceEnd),
     LogoutNotices(Vec<LogoutNotice>),
     LogoutRequest(LogoutRequest),
     Forgotten,
+}
+
+/// What the registration says of the client that asks, or nothing when none waits.
+#[non_exhaustive]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Asking {
+    pub name: Option<Name>,
+    /// Only a login with this value opens it.
+    pub amr: Option<Amr>,
 }
 
 pub struct NeedLogin {
@@ -466,6 +478,8 @@ impl fmt::Debug for Outcome {
             Self::NeedLogin(login) => f.debug_tuple("NeedLogin").field(login).finish(),
             Self::NeedConsent(consent) => f.debug_tuple("NeedConsent").field(consent).finish(),
             Self::Closed(closed) => f.debug_tuple("Closed").field(closed).finish(),
+            Self::Asking(asking) => f.debug_tuple("Asking").field(asking).finish(),
+            Self::NeedAmr(amr) => f.debug_tuple("NeedAmr").field(amr).finish(),
             Self::NeedLogout(logout) => f.debug_tuple("NeedLogout").field(logout).finish(),
             Self::EndSession(end) => f.debug_tuple("EndSession").field(end).finish(),
             Self::Device(end) => f.debug_tuple("Device").field(end).finish(),

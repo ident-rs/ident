@@ -7,7 +7,7 @@ import { CALLBACK, CLIENT, HAND, LATTICE, ORIGIN, SHIP, b64u, cookies, deploy, d
 
 const [out] = process.argv.slice(2);
 const { row, end } = rows();
-await deploy(out, "ship");
+const site = await deploy(out, "ship");
 
 const BASE = { "strict-transport-security": "max-age=63072000", "x-content-type-options": "nosniff", "referrer-policy": "no-referrer" };
 const POLICY = "default-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'; require-trusted-types-for 'script'; trusted-types 'none'";
@@ -52,6 +52,19 @@ for (const origin of ["http://id.example.org", "https://gate.example.dev", "http
 }
 for (const address of ["none", "ada"]) elsewhere.push(bare(await send("/login", { headers: { "x-gate-address": address } }), 503));
 row("a_request_elsewhere_or_from_nobody_is_not_served", same(elsewhere, Array(5).fill(true)), JSON.stringify(elsewhere));
+
+const answers = [
+  await login(),
+  await login(),
+  await send("/api/v1/account"),
+  await send("/jwks.json"),
+  await changed({ IDENT_ISSUER: null }),
+  await send("/login", { headers: { "x-gate-origin": "https://gate.example.dev" } }),
+];
+const ids = answers.map((answer) => answer.headers.get("ident-request"));
+const lines = site.log().split("\n");
+const traced = answers.map(({ status }, i) => /^[a-z]{12}$/.test(ids[i]) && lines.some((line) => line.startsWith(`{"request":"${ids[i]}",`) && line.includes(`"status":${status},`)));
+row("every_answer_has_an_id_that_its_log_line_holds", traced.every(Boolean) && new Set(ids).size === ids.length, JSON.stringify([ids, traced, answers.map(({ status }) => status)]));
 
 const configs = ["wrangler.json", "hasher/wrangler.json"].map((file) => JSON.parse(readFileSync(join(out, file), "utf8")));
 row(

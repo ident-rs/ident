@@ -6,14 +6,15 @@ use http::{Response, StatusCode};
 use ident_accounts::Core;
 use ident_base::UnixTime;
 use ident_host::{
-    Address, Asked, Bundle, Deployment, Event, RestoreId, SecretsError, body_bound, core_config,
-    serve, unanswered,
+    Address, Asked, Bundle, Deployment, Event, RequestId, RestoreId, SecretsError, body_bound,
+    core_config, serve, unanswered,
 };
 use js_sys::{Promise, Reflect, Uint8Array};
 use wasm_bindgen::{JsCast, JsValue};
 use web_sys::{Request, Url};
 
 use crate::config::{Met, PREFIX, Settings, Variable, address, meet, restore, settings, variable};
+use crate::entropy::source;
 use crate::js::{self, ExecutionContext, Sender, console_error, console_log, num};
 use crate::outbound::RangeUrl;
 use crate::shell::{MAIL, WorkerShell, binding};
@@ -36,13 +37,28 @@ thread_local! {
 }
 
 /// `pages` has a `manifest`, a text, and `files`, each a text or a `Uint8Array`.
+/// `told.request` is set before this returns, for an answer that only JavaScript can give.
 #[cfg_attr(not(feature = "hasher"), wasm_bindgen::prelude::wasm_bindgen(js_name = serve))]
-pub fn serve_request(req: Request, env: JsValue, ctx: ExecutionContext, pages: JsValue) -> Promise {
-    js::promise(async move {
-        let answer = answered(&req, &env, ctx, &pages).await;
+pub fn serve_request(
+    req: Request,
+    env: JsValue,
+    ctx: ExecutionContext,
+    pages: JsValue,
+    told: JsValue,
+) -> Promise {
+    let id = RequestId::draw(&mut source());
+    let set = Reflect::set(&told, &"request".into(), &id.to_string().into());
+    if !matches!(set, Ok(true)) {
+        console_error("the id of a request was not handed out");
+    }
+    js::rejecting(async move {
+        let mut answer = answered(&req, &env, ctx, &pages, id).await;
+        id.onto(&mut answer);
         carry::outbound(&answer).or_else(|error| {
-            console_error(&format!("an answer was not sent: {error}"));
-            carry::outbound(&unanswered())
+            console_error(&format!("the answer to {id} was not sent: {error}"));
+            let mut sorry = unanswered();
+            id.onto(&mut sorry);
+            carry::outbound(&sorry)
         })
     })
 }
@@ -52,40 +68,42 @@ async fn answered(
     env: &JsValue,
     ctx: ExecutionContext,
     pages: &JsValue,
+    id: RequestId,
 ) -> Response<Vec<u8>> {
     let made = match made(env, pages).await {
         Ok(made) => made,
         Err(refused) => {
             console_error(&format!("no request is served: {refused}"));
-            return bare(StatusCode::SERVICE_UNAVAILABLE);
+            return bare(StatusCode::SERVICE_UNAVAILABLE, id);
         }
     };
     let Ok(url) = Url::new(&req.url()) else {
-        return bare(StatusCode::BAD_REQUEST);
+        return bare(StatusCode::BAD_REQUEST, id);
     };
     let address = req.headers().get("cf-connecting-ip").ok().flatten();
     let client = match meet(&made.at, &url.origin(), address.as_deref()) {
         Met::Served(client) => client,
-        Met::Misdirected => return bare(StatusCode::MISDIRECTED_REQUEST),
-        Met::Unaddressed => return bare(StatusCode::SERVICE_UNAVAILABLE),
+        Met::Misdirected => return bare(StatusCode::MISDIRECTED_REQUEST, id),
+        Met::Unaddressed => return bare(StatusCode::SERVICE_UNAVAILABLE, id),
     };
     let Ok(request) = carry::inbound(req, &url, body_bound(&req.method(), &url.pathname())).await
     else {
-        return bare(StatusCode::BAD_REQUEST);
+        return bare(StatusCode::BAD_REQUEST, id);
     };
     let shell = WorkerShell::new(env, ctx, Rc::clone(&made.custody), client, now())
-        .with_ranges(made.ranges.clone());
+        .with_ranges(made.ranges.clone())
+        .with_request(id);
     if let Err(refused) = restoring::ready(&shell, env).await {
         console_error(&format!("no request is served: {refused}"));
-        return bare(StatusCode::SERVICE_UNAVAILABLE);
+        return bare(StatusCode::SERVICE_UNAVAILABLE, id);
     }
     serve(&shell, &made.core, &made.deployment, request).await
 }
 
-fn bare(status: StatusCode) -> Response<Vec<u8>> {
+fn bare(status: StatusCode, id: RequestId) -> Response<Vec<u8>> {
     let mut response = unanswered();
     *response.status_mut() = status;
-    console_log(&Event::unserved(status.as_u16()).line());
+    console_log(&Event::unserved(status.as_u16()).asked(id).line());
     response
 }
 

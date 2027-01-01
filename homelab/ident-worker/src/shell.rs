@@ -4,7 +4,8 @@ use std::rc::Rc;
 use ident_accounts::{Email, ServiceName};
 use ident_base::UnixTime;
 use ident_host::{
-    Counter, Event, LastBackup, Later, Mailer, Outbox, OutboxError, QueuedMail, SecretsError, Shell,
+    Counter, Event, LastBackup, Later, Mailer, Outbox, OutboxError, QueuedMail, RequestId,
+    SecretsError, Shell,
 };
 use js_sys::{Array, Reflect, Uint8Array};
 use wasm_bindgen::{JsCast, JsValue};
@@ -170,6 +171,7 @@ pub(crate) struct WorkerShell {
     context: ExecutionContext,
     client: IpAddr,
     now: UnixTime,
+    request: Option<RequestId>,
 }
 
 impl WorkerShell {
@@ -196,6 +198,7 @@ impl WorkerShell {
             context,
             client,
             now,
+            request: None,
         }
     }
 
@@ -211,6 +214,13 @@ impl WorkerShell {
 
     pub(crate) fn with_mailer(self, mailer: WorkerMailer) -> Self {
         Self { mailer, ..self }
+    }
+
+    pub(crate) fn with_request(self, request: RequestId) -> Self {
+        Self {
+            request: Some(request),
+            ..self
+        }
     }
 
     pub(crate) fn with_ranges(self, ranges: Option<RangeUrl>) -> Self {
@@ -285,7 +295,12 @@ impl Shell for WorkerShell {
         console_error(&line(counter));
     }
 
+    fn request(&self) -> Option<RequestId> {
+        self.request
+    }
+
     fn event(&self, event: Event) {
+        let event = self.request.map_or(event, |id| event.asked(id));
         console_log(&event.line());
     }
 

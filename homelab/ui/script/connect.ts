@@ -1,375 +1,386 @@
-import { unclear } from './api.ts';
+import { accessOf } from './access.ts';
+import { administering, doubtful, undone } from './administering.ts';
+import type { Administering, Ports, Reason } from './administering.ts';
 import type { Answer, Refusal } from './api.ts';
-import { confirming, reasonOf } from './confirm.ts';
-import type { Confirmation } from './confirm.ts';
-import { baseOf, begun, draftOf, EMPTY, entryOf, faults, fieldOf, followed, hashOf, KEPT, LIST, listOf, madeOf, mended, nameOf, partOf, readyOf, same, secretIn, untoldOf } from './entry.ts';
-import type { Draft, Fields, Made, Place, Ready, Row, Shown, State } from './entry.ts';
-import { meOf, pageOf } from './people.ts';
-import type { Me } from './people.ts';
+import { added, draftIn, FIELDS, gone, holdsSecret, isTyped, mends, NONE, removed, renewed, rowOf, ruleOf, saved, titleOf, waits, WORDS } from './applied.ts';
+import type { Shown } from './applied.ts';
+import { reasonOf } from './confirm.ts';
+import { begunWith, drafting, metBy } from './drafting.ts';
+import type { Drafting } from './drafting.ts';
+import { baseOf, begun, draftOf, entryOf, faults, fieldOf, followed, hashOf, LIST, listOf, madeOf, nameOf, NEW, partOf, placeOf, readyOf, same, secretIn, untoldOf } from './entry.ts';
+import type { Draft, Made, Place, Ready, Row } from './entry.ts';
+import { definedOf, groupsAndPeople } from './group.ts';
+import { naming } from './log.ts';
+import { unfound } from './many.ts';
+import { MANY, regrouping } from './regroup.ts';
+import type { Regrouping } from './regroup.ts';
+import { keeping } from './sheet.ts';
+import { TOLD } from './told.ts';
 
-export type Ports = {
-    request: (method: string, path: string, body: unknown, account: string) => Promise<Answer>;
-    asserted: (options: unknown) => Promise<unknown>;
-    show: (state: State, shown: Shown) => void;
-    draw: (shown: Shown) => void;
-    go: (to: string) => void;
-    at: (hash: string) => void;
-};
-
-export type Presses = Pick<Confirmation, 'prove' | 'no'> & {
+export type Presses = Pick<Administering<Shown>, 'prove' | 'no'> & Pick<Drafting<Draft>, 'naming' | 'undo' | 'keep' | 'discard'> & Pick<Regrouping, 'choose' | 'change' | 'start' | 'stop'> & {
     load: () => Promise<void>;
-    open: (to: Place) => void;
-    leave: () => void;
-    keep: () => void;
+    open: (address: string) => void;
     pick: (ready: string) => void;
-    type: (draft: Draft) => void;
-    take: () => void;
+    type: (more: Partial<Draft>) => void;
+    add: () => void;
     save: () => Promise<void>;
-    renew: () => Promise<void>;
-    remove: () => Promise<void>;
-    kept: () => void;
+    ask: (what: 'renew' | 'remove') => void;
+    close: () => void;
+    act: () => Promise<void>;
     forget: () => void;
     known: () => Promise<void>;
-    again: () => Promise<void>;
-    said: (state: 'copied' | 'uncopied') => void;
+    copy: (what: string, text: string) => Promise<void>;
+    sheet: () => Promise<void>;
+    gather: () => void;
 };
-
-type Reason = Refusal['reason'];
-type End = [State, Fields?];
 
 const APPLICATIONS = '/api/v1/admin/applications';
 
 /**
- * A change that was overtaken goes on by itself, once, if the application in sight is as it was. A new secret never does:
+ * A change that was overtaken goes on by itself, once, if the application is as it was. A new secret never does:
  * what came between may have been another new secret, which the list does not tell.
  */
-export const connecting = ({ request, asserted, show, draw, go, at }: Ports): Presses => {
-    let me: Me | null = null;
-    let listed = false;
-    let rows: readonly Row[] = [];
-    let version: number | null = null;
-    let [issuer, algorithms, devices]: [string, readonly string[], boolean] = ['', [], false];
-    let place = LIST;
-    let base = EMPTY;
-    let draft = EMPTY;
-    let theirs: Draft | null = null;
-    let known: Shown['known'] = 'reading';
-    let made: Made | null = null;
-    let sure: Shown['sure'] = null;
-    let leaving: Place | null = null;
-    let working = false;
-    let marked: readonly string[] = [];
-    let people: Shown['people'] = null;
-    let counted = false;
-    let untold: Shown['untold'] = null;
-
-    const rowOf = (id = place.id): Row | undefined => (place.at === 'application' ? rows.find((row) => row.id === id) : undefined);
-    const typed = (): boolean => place.at !== 'list' && !same(draft, base);
-    const unsaved = (): boolean => typed() || (made !== null && made.secret !== '');
-    const shown = (fields: Fields = {}): Shown => ({ me, listed, rows, issuer, algorithms, devices, place, draft, typed: typed(), theirs: typed() ? theirs : null, known, made, sure, leaving: leaving !== null, proving: waits(), people, counted, untold, fields });
-    const tell = (to: State, fields?: Fields): void => {
-        marked = fields?.['at']?.split(' ').filter(Boolean) ?? [];
-        show(to, shown(fields));
-    };
-
-    const readyFor = (id: string | null): Ready | null => (typeof known === 'string' || !id ? null : (known.find(({ application }) => application.client_id === id) ?? null));
-    const move = (to: Place): void => {
-        place = to;
-        const own = rowOf()?.application;
-        base = own ? draftOf(own) : EMPTY;
-        [draft, theirs, made, sure, leaving] = [base, null, null, null, null];
-    };
-    const goTo = (to: Place): void => {
-        move(to);
-        at(hashOf(to));
-    };
-    const out = (to: 'signed-out' | 'forbidden'): End => {
-        me = to === 'forbidden' && me !== null ? { ...me, admin: false } : null;
-        [listed, rows, version, people, counted, untold] = [false, [], null, null, false, null];
-        move(place);
-        return [to];
-    };
-    // what is typed outlives the session, and so does a secret that nobody may have entered yet
-    const ended = (): End => (unsaved() ? ['over'] : out('signed-out'));
-
-    const { ask, prove, no, waits } = confirming({
-        request,
-        asserted,
-        me: () => me,
-        tell,
-        on: () => tell(working ? (listed ? 'working' : 'loading') : 'ready'),
-        over: () => tell(...ended()),
+export const connecting = (ports: Ports<Shown>): Presses => {
+    const { request, at } = ports;
+    const { now, tell, say, warn, busy, ending, ask, prove, no, load, copied } = administering(ports, NONE, {
+        stays: ({ place }) => ({ place }),
+        // what is typed outlives the session, and so do a secret that nobody may have entered yet and what became of many
+        holds: (shown) => (isTyped(shown) || holdsSecret(shown) || shown.many !== null ? { said: { text: TOLD.over, is: 'wrong', again: false }, working: false } : null),
     });
+    const edited = drafting<Draft>({ now, tell, fields: () => FIELDS, partOf });
+    const keep = keeping(ports, { ask, ending, say, warn, tell });
+    const named = naming({ ask, now, tell });
+    let leaving = LIST;
+    let damaged = false;
 
-    const list = async (): Promise<Reason | 'unreadable' | null> => {
+    const readyFor = (id: string | null): Ready | null => {
+        const { known } = now();
+        return typeof known === 'string' || !id ? null : (known.find(({ application }) => application.client_id === id) ?? null);
+    };
+    const moved = (place: Place): Partial<Shown> => {
+        return { place, ...begunWith(draftIn(rowOf({ ...now(), place }))), made: null, asks: null, working: false };
+    };
+    const goTo = (place: Place): Partial<Shown> => {
+        at(hashOf(place));
+        return moved(place);
+    };
+
+    /** What the page does not show is never typed. */
+    const met = (own: Draft): Partial<Shown> => {
+        const { from, draft } = now();
+        return metBy(same, { from: { ...from, rest: own.rest }, draft: { ...draft, rest: own.rest } }, own);
+    };
+    const list = async (): Promise<Reason | null> => {
         const answer = await ask('GET', APPLICATIONS);
-        if ('refusal' in answer) return answer.refusal.why?.reason === 'unreadable' ? 'unreadable' : answer.refusal.reason;
+        damaged = 'refusal' in answer && answer.refusal.why?.reason === 'unreadable';
+        if ('refusal' in answer) return answer.refusal.reason;
         const read = listOf(answer.body);
         if (read === null) return 'failed';
-        ({ version, rows, issuer, algorithms, devices } = read);
-        const own = rowOf()?.application;
-        if (!own) return null;
-        const now = draftOf(own);
-        if (!typed()) draft = now;
-        else if (same(now, draft)) theirs = null;
-        else if (!same(now, base)) theirs = now;
-        base = now;
+        const { since, ...listed } = read;
+        const own = rowOf({ ...now(), rows: read.rows })?.application;
+        tell({ ...listed, ...(own && met(draftOf(own))) });
+        await named({ kind: 'application', thing: now().place.id }, since);
         return null;
     };
-    const gone = (): End => {
-        const mine = typed() ? draft : null;
-        const name = base.name || base.client_id;
-        goTo(mine === null ? LIST : { at: 'new', id: '' });
-        if (mine === null) return ['gone', { name }];
-        draft = { ...mine, ready: '' };
-        return ['orphaned'];
+    const world = async (): Promise<Reason | null> => {
+        const all = await groupsAndPeople(ask);
+        if (typeof all === 'string') return all;
+        const { groups, people, partly } = all;
+        tell({ groups, people, partly });
+        return null;
     };
-    const unread = (reason: Reason | 'unreadable', own: State): End => {
-        if (reason === 'anonymous') return ended();
-        if (reason === 'forbidden') return out('forbidden');
-        return [reason === 'unreadable' ? reason : own];
+    const everything = async (): Promise<Reason | null> => (await list()) ?? world();
+
+    const unread = (text: string): void => warn(damaged ? WORDS.damaged : text, true, { working: false });
+    const lost = (): void => {
+        const { from, draft } = now();
+        if (same(draft, from)) return warn(gone(from.name || from.client_id), false, goTo(LIST));
+        warn(WORDS.orphaned, false, { ...goTo(NEW), draft: { ...draft, ready: '' } });
     };
-    const done = async (...end: End): Promise<End> => {
-        const reason = await list();
-        return reason === null ? end : unread(reason, 'stale');
-    };
-    const stands = (): string => JSON.stringify([entryOf(base), rowOf()?.declared]);
-    const carry = async (request: () => [method: string, path: string, body?: unknown]): Promise<{ answer: Answer; read?: Awaited<ReturnType<typeof list>> }> => {
+    const stands = (): string => JSON.stringify(rowOf(now()));
+    type Carried = { answer: Answer; read?: Reason | null };
+    const carry = async (send: () => [method: string, path: string, body?: unknown]): Promise<Carried> => {
         const was = stands();
-        const answer = await ask(...request());
+        const answer = await ask(...send());
         if (reasonOf(answer) !== 'changed') return { answer };
         const read = await list();
-        return read === null && stands() === was ? { answer: await ask(...request()) } : { answer, read };
+        return read === null && stands() === was ? { answer: await ask(...send()) } : { answer, read };
     };
-    const versioned = (more: object = {}): object => ({ ...(version !== null && { version }), ...more });
-    const refusal = async ({ reason, seconds, why }: Refusal, own: State, read?: Awaited<ReturnType<typeof list>>): Promise<End> => {
-        if (reason === 'application' && why !== undefined) return ['refused', { at: fieldOf(why.member), detail: why.detail }];
-        const kept = KEPT[reason];
-        if (kept !== undefined) return [kept, { seconds }];
-        if (reason === 'unavailable' && why === undefined) return ['busy'];
-        if (reason === 'anonymous' || reason === 'forbidden') return unread(reason, 'failed');
-        const again = read === undefined ? await list() : read;
-        if (again !== null) return unread(again, reason === 'changed' ? 'changed-unread' : 'unreachable');
-        if (place.at === 'application' && rowOf() === undefined) return gone();
-        if (reason === 'changed') return ['changed'];
-        return [own];
-    };
-    // whether the host may have done what it did not say it did
-    const doubtful = ({ reason, seconds, why }: Refusal): boolean => unclear({ reason, seconds }) || why?.reason === 'unsure';
+    const versioned = (more: object = {}): object => ({ ...(now().version !== null && { version: now().version }), ...more });
 
-    const alone = async (work: () => Promise<End>): Promise<void> => {
-        if (working) return;
-        working = true;
-        const end = await work().catch((): End => ['failed']);
-        working = false;
-        tell(...end);
+    /** What is said of a refusal that is clear. */
+    const refused = (refusal: Refusal): string | undefined =>
+        ({ full: WORDS.full, 'too-large': WORDS.large, malformed: WORDS.malformed }[refusal.reason as string]) ?? undone(refusal);
+    /** Whether all is said of the refusal. Else the list is read again, and it is for the caller to say what it shows. */
+    const told = async (refusal: Refusal, read?: Reason | null): Promise<boolean> => {
+        const { reason, why } = refusal;
+        if (ending(reason)) return true;
+        if (reason === 'application' && why !== undefined) {
+            const again = why.reason === 'keyless' ? await list() : null;
+            if (ending(again)) return true;
+            const field = fieldOf(why.member);
+            warn(`Nothing is changed. ${(why.reason === 'keyless' && waits(now())) || why.detail}`, false, { working: false, wrong: field === '' ? {} : { [field]: why.detail } });
+            return true;
+        }
+        if (reason === 'taken') {
+            warn(WORDS.taken, false, { working: false, wrong: { 'client-id': WORDS.taken } });
+            return true;
+        }
+        const text = refused(refusal);
+        if (text !== undefined) {
+            warn(text, false, { working: false });
+            return true;
+        }
+        const again = read === undefined ? await list() : read;
+        if (ending(again)) return true;
+        const { place, theirs, met } = now();
+        if (again !== null) unread(reason === 'changed' ? MANY.changed : TOLD.undecided);
+        else if (place.at === 'application' && rowOf(now()) === undefined) lost();
+        else if (theirs !== null) tell({ working: false, said: null, met: met + 1 });
+        else if (reason === 'changed') warn(TOLD.changed, false, { working: false });
+        else return false;
+        return true;
     };
-    const quiet = (state: State): void => (working || waits() ? draw(shown()) : tell(state));
+    /** What was done is said once the page shows it. */
+    const done = async (how: 'say' | 'warn', text: string, more: Partial<Shown> = {}): Promise<void> => {
+        const fresh = entryOf(now().draft).groups?.some((name) => !definedOf(now()).some((one) => one.name === name));
+        const reason = (await list()) ?? (fresh ? await world() : null);
+        if (ending(reason)) return;
+        if (reason !== null) return unread(TOLD.stale);
+        if (how === 'say') say(text, { working: false, ...more });
+        else warn(text, false, { working: false, ...more });
+    };
+    /** One act at a time. */
+    const alone = async (work: () => Promise<void>): Promise<void> => {
+        if (now().working || now().is !== 'ready') return;
+        await work().catch(() => warn(TOLD.failed, true, { working: false }));
+    };
+    /** Once the page is there, it is read in its place: what is typed stays, and so does a secret. */
+    const again = async (): Promise<void> => {
+        busy({ said: { text: TOLD.loading, is: 'working', again: false } });
+        const reason = await everything();
+        if (ending(reason)) return;
+        if (reason !== null) return unread(TOLD.unread);
+        if (now().place.at === 'application' && rowOf(now()) === undefined && now().made === null) return lost();
+        tell({ working: false, said: null });
+    };
 
     const settings = async (): Promise<void> => {
-        if (typeof known !== 'string') return;
-        known = 'reading';
+        if (typeof now().known !== 'string') return;
+        tell({ known: 'reading' });
         const answer = await ask('GET', '/api/v1/admin/ready-applications');
-        known = ('body' in answer ? readyOf(answer.body) : null) ?? 'unread';
-        if (listed) draw(shown());
+        tell({ known: ('body' in answer ? readyOf(answer.body) : null) ?? 'unread' });
     };
     const beside = async (): Promise<void> => {
-        const of = me;
-        const [everybody, told] = await Promise.all(['users', 'untold'].map((part) => request('GET', `/api/v1/admin/${part}`, undefined, of?.id ?? '')));
-        if (!listed || me !== of) return;
-        const page = everybody !== undefined && 'body' in everybody ? pageOf(everybody.body) : null;
-        if (page !== null) {
-            people = page.users.flatMap(({ person }) => (person === null ? [] : [{ id: person.id, name: person.name, groups: person.groups, in: person.standing === 'active' && !person.held }]));
-            counted = page.next === null && page.users.every(({ read }) => read === 'done');
-        }
-        untold = told !== undefined && 'body' in told ? untoldOf(told.body) : null;
-        draw(shown());
+        const { me } = now();
+        const answer = await request('GET', '/api/v1/admin/untold', undefined, me?.id ?? '');
+        if (now().me === me && me !== null) tell({ untold: ('body' in answer ? untoldOf(answer.body) : null) ?? [] });
     };
-    const secretOf = (secret: string, name: string, client_id: string, from: Partial<Made> = {}): Made => ({ name, client_id, secret, ready: null, address: '', again: false, closed: false, ...from });
 
-    const add = async (sent: Draft): Promise<End> => {
+    const secretOf = (client_id: string, secret: string, more: Partial<Made> = {}): Made => ({ client_id, secret, ready: null, address: '', again: false, ...more });
+    const addNew = async (sent: Draft): Promise<void> => {
         const entry = entryOf(sent);
         const name = nameOf(entry);
+        const plain = { ...sent, address: '' };
         const { answer, read } = await carry(() => ['POST', APPLICATIONS, versioned({ application: entry })]);
-        const landed = (): Row | undefined => rows.find(({ application }) => application?.client_id === entry.client_id);
         if ('refusal' in answer) {
-            const doubt = doubtful(answer.refusal);
-            const end = await refusal(answer.refusal, 'unsure-new', read);
-            const row = landed();
-            if (!doubt || end[0] !== 'unsure-new' || row?.application == null || !same(draftOf(row.application), { ...sent, address: '' })) return end;
-            goTo({ at: 'application', id: row.id });
-            return [sent.secret ? 'unseen' : 'added', { name }];
+            if (await told(answer.refusal, read)) return;
+            const row = now().rows.find(({ application }) => application?.client_id === entry.client_id);
+            if (!doubtful(answer.refusal)) return warn(TOLD.failed, false, { working: false });
+            if (!row?.application || !same(draftOf(row.application), plain)) return warn(WORDS.unsureNew, false, { working: false });
+            const there = goTo({ at: 'application', id: row.id });
+            return sent.secret ? warn(WORDS.unseen, false, there) : say(added(name), there);
         }
         const [id, secret] = [madeOf(answer.body), secretIn(answer.body)];
-        if (id === null) return (await list()) === null ? ['unsure-new'] : ['unreachable'];
-        place = { at: 'application', id };
-        [base, draft, theirs, sure, leaving] = [{ ...sent, address: '' }, { ...sent, address: '' }, null, null, null];
+        if (id === null) return (await list()) === null ? warn(WORDS.unsureNew, false, { working: false }) : unread(TOLD.undecided);
+        const place: Place = { at: 'application', id };
         // before the list is read again, so that nothing that happens then loses it
-        made = secretOf(secret, name, entry.client_id, { ready: readyFor(sent.ready), address: baseOf(sent.address), closed: entry.groups?.length === 0 });
+        tell({ place, from: plain, draft: plain, adding: '', wrong: {}, theirs: null, over: null, made: secretOf(entry.client_id, secret, { ready: readyFor(sent.ready), address: baseOf(sent.address) }) });
         at(hashOf(place));
-        return done(sent.secret && secret === '' ? 'unseen' : 'added', { name });
+        return sent.secret && secret === '' ? done('warn', WORDS.unseen, { made: null }) : done('say', added(name));
     };
-    const replace = async (sent: Draft): Promise<End> => {
-        const before = draft;
-        const [entry, id] = [entryOf(sent), place.id];
+    const replace = async (sent: Draft): Promise<void> => {
+        const entry = entryOf(sent);
         const name = nameOf(entry);
-        const first = sent.secret && !base.secret;
-        const { answer, read } = await carry(() => ['PUT', `${APPLICATIONS}/${id}`, versioned({ application: entry })]);
+        const first = sent.secret && !now().from.secret;
+        const { answer, read } = await carry(() => ['PUT', `${APPLICATIONS}/${now().place.id}`, versioned({ application: entry })]);
         if ('refusal' in answer) {
-            const doubt = doubtful(answer.refusal);
-            const end = await refusal(answer.refusal, 'unsure', read);
-            return doubt && end[0] === 'unsure' && same(base, sent) && !mended(rowOf(), algorithms) ? [first ? 'unseen' : 'saved', { name }] : end;
+            if (await told(answer.refusal, read)) return;
+            if (!doubtful(answer.refusal)) return warn(TOLD.failed, false, { working: false });
+            if (!same(now().from, sent) || mends(now())) return warn(TOLD.unsure, false, { working: false });
+            return first ? warn(WORDS.unseen, false, { working: false }) : say(saved(name), { working: false });
         }
         const secret = secretIn(answer.body);
-        [base, draft, theirs] = [sent, draft === before ? sent : draft, null];
-        if (secret !== '') made = secretOf(secret, name, entry.client_id);
-        return done(first && secret === '' ? 'unseen' : 'saved', { name });
+        tell({ from: sent, draft: sent, theirs: null, over: null, ...(secret !== '' && { made: secretOf(entry.client_id, secret) }) });
+        return first && secret === '' ? done('warn', WORDS.unseen) : done('say', saved(name));
+    };
+    const renew = async (row: Row & { application: NonNullable<Row['application']> }): Promise<void> => {
+        const answer = await ask('POST', `${APPLICATIONS}/${row.id}/secret`, { version: now().version });
+        if ('refusal' in answer) {
+            const changed = reasonOf(answer) === 'changed';
+            const read = changed ? await list() : undefined;
+            if (changed && read === null && rowOf(now()) !== undefined) return warn(WORDS.unmade, false, { working: false });
+            if (!(await told(answer.refusal, read))) warn(doubtful(answer.refusal) ? WORDS.unseen : TOLD.failed, false, { working: false });
+            return;
+        }
+        const secret = secretIn(answer.body);
+        if (secret === '') return done('warn', WORDS.unseen);
+        tell({ made: secretOf(row.application.client_id, secret, { again: true }) });
+        return done('say', renewed(nameOf(row.application)));
+    };
+    const remove = async (row: Row): Promise<void> => {
+        const name = titleOf(row);
+        const { answer, read } = await carry(() => ['DELETE', `${APPLICATIONS}/${row.id}?version=${now().version}`]);
+        if ('refusal' in answer) {
+            const { refusal } = answer;
+            if (doubtful(refusal) || refusal.reason === 'missing') {
+                const again = await list();
+                if (again === null && rowOf(now()) === undefined) return say(removed(name), goTo(LIST));
+                if (!(await told(refusal, again))) warn(TOLD.unsure, false, { working: false });
+            } else if (!(await told(refusal, read))) warn(TOLD.failed, false, { working: false });
+            else if (now().theirs !== null && now().said === null) warn(TOLD.changed);
+            return;
+        }
+        tell({ rows: now().rows.filter(({ id }) => id !== row.id), ...goTo(LIST), working: true });
+        return done('say', removed(name));
     };
 
-    return {
-        load: () =>
-            alone(async () => {
-                tell('loading');
-                const own = await ask('GET', '/api/v1/account');
-                if (reasonOf(own) === 'anonymous') {
-                    go('/login');
-                    return out('signed-out');
-                }
-                me = 'body' in own ? meOf(own.body) : null;
-                if (me === null) return ['unread'];
-                if (!me.admin) return out('forbidden');
-                tell('loading');
+    let stale = false;
+    const many = regrouping({
+        now,
+        tell,
+        ending,
+        find: async (id, again) => {
+            if (stale) {
                 const reason = await list();
-                if (reason !== null) return unread(reason, reason === 'step-up' ? 'unproven' : 'unread');
-                listed = true;
-                if (place.at === 'application' && rowOf() === undefined) return gone();
-                return ['ready'];
-            }).then(async () => {
-                if (listed) await Promise.all([beside(), place.at === 'new' ? settings() : undefined]);
-            }),
-        open: (to) => {
-            if (to.at === place.at && to.id === place.id) return;
-            if (listed && working) return at(hashOf(place));
-            if (unsaved()) {
-                leaving = to;
-                at(hashOf(place));
-                return tell('leave');
+                if (reason !== null) return unfound(reason, again, ending);
+                stale = false;
             }
-            move(to);
-            if (!listed) return;
-            if (to.at === 'application' && rowOf() === undefined) return tell(...gone());
-            quiet('ready');
-            if (to.at === 'new') void settings();
+            const row = now().rows.find((one) => one.id === id);
+            if (row === undefined) return { is: 'left', says: WORDS.gone };
+            if (row.declared) return { is: 'left', says: WORDS.fromFile };
+            const { application } = row;
+            if (application === null) return { is: 'left', says: 'It cannot be read.' };
+            const send = (groups: string[]): Promise<Answer> => {
+                stale = true;
+                return ask('PUT', `${APPLICATIONS}/${id}`, versioned({ application: { ...entryOf(draftOf(application)), groups } }));
+            };
+            return { groups: application.groups ?? [], send, bare: WORDS.nobodyNow };
         },
-        leave: () => {
-            if (leaving === null || working) return;
-            goTo(leaving);
-            tell('ready');
-            if (place.at === 'new') void settings();
-        },
-        keep: () => {
-            if (working) return;
-            [sure, leaving] = [null, null];
-            tell('ready');
-        },
-        pick: (id) => {
-            if (place.at !== 'new' || working) return;
-            const ready = readyFor(id);
-            base = begun(ready, rows, algorithms);
-            draft = followed(base, { ...base, groups: draft.groups, address: ready === null ? '' : draft.address }, ready, rows);
-            tell('ready');
-        },
-        type: (now) => {
-            const next = place.at === 'new' ? followed(draft, now, readyFor(draft.ready), rows) : now;
-            const left = marked.filter((field) => JSON.stringify(partOf(next, field)) === JSON.stringify(partOf(draft, field)));
-            const less = left.length < marked.length;
-            draft = next;
-            if (less) tell('ready', { at: left.join(' ') });
-            else draw(shown());
-        },
-        take: () => {
-            if (working || theirs === null) return;
-            [draft, theirs] = [theirs, null];
-            tell('ready');
-        },
-        save: () =>
-            alone(async () => {
-                const isNew = place.at === 'new';
-                if (place.at === 'list' || draft.ready === null || (!isNew && rowOf()?.declared !== false)) return ['failed'];
-                if (!isNew && !typed() && !mended(rowOf(), algorithms)) return ['unchanged'];
-                const wrong = faults(draft, readyFor(draft.ready)?.values);
-                if (wrong.length > 0) return ['check', { at: wrong.join(' ') }];
-                [sure, leaving] = [null, null];
-                tell('working');
-                return isNew ? add(draft) : replace(draft);
-            }),
-        renew: () =>
-            alone(async () => {
-                const row = rowOf();
-                if (!row?.application || row.declared) return ['failed'];
-                if (sure !== 'renew') {
-                    [sure, leaving] = ['renew', null];
-                    return ['sure'];
-                }
-                const { application, id } = row;
-                const name = nameOf(application);
-                sure = null;
-                tell('working');
-                const answer = await ask('POST', `${APPLICATIONS}/${id}/secret`, { version });
-                if ('refusal' in answer) {
-                    if (reasonOf(answer) !== 'changed') return refusal(answer.refusal, 'unseen');
-                    const [end] = await refusal(answer.refusal, 'unmade');
-                    return [end === 'changed' ? 'unmade' : end, { name }];
-                }
-                const secret = secretIn(answer.body);
-                if (secret === '') return done('unseen', { name });
-                made = secretOf(secret, name, application.client_id, { again: true });
-                return done('renewed', { name });
-            }),
-        remove: () =>
-            alone(async () => {
-                const row = rowOf();
-                if (row === undefined || row.declared) return ['failed'];
-                if (sure !== 'remove') {
-                    [sure, leaving] = ['remove', null];
-                    return ['sure'];
-                }
-                const { id } = place;
-                const name = row.application === null ? '' : nameOf(row.application);
-                sure = null;
-                tell('working');
-                const { answer, read } = await carry(() => ['DELETE', `${APPLICATIONS}/${id}?version=${version}`]);
-                if ('refusal' in answer) {
-                    const doubt = doubtful(answer.refusal) || reasonOf(answer) === 'missing';
-                    const end = await refusal(answer.refusal, 'unsure', read);
-                    return doubt && (end[0] === 'gone' || end[0] === 'orphaned') ? (goTo(LIST), ['removed', { name }]) : end;
-                }
-                rows = rows.filter((one) => one.id !== id);
-                goTo(LIST);
-                return done('removed', { name });
-            }),
-        kept: () => {
-            if (working) return;
-            [made, leaving] = [null, null];
-            tell('ready');
-        },
-        forget: () => {
-            made = null;
-            if (listed) draw(shown());
-        },
-        known: settings,
-        again: () =>
-            alone(async () => {
-                tell(listed ? 'working' : 'loading');
-                const reason = await list();
-                if (reason !== null) return unread(reason, reason === 'step-up' ? 'unproven' : 'unread');
-                if (place.at === 'application' && rowOf() === undefined) return gone();
-                return [theirs === null ? 'ready' : 'changed'];
-            }),
-        said: (state) => {
-            if (!working) tell(state);
-        },
+    });
+
+    return {
         prove,
         no,
+        load: async () => {
+            if (now().is === 'ready') return alone(again);
+            if (!(await load(everything))) {
+                if (damaged && now().is === 'unread') warn(WORDS.damaged);
+                return;
+            }
+            const { place } = now();
+            if (place.at === 'application' && rowOf(now()) === undefined) lost();
+            await Promise.all([beside(), now().place.at === 'new' ? settings() : undefined]);
+        },
+        open: (address) => {
+            const to = placeOf(address);
+            const { place, is, working } = now();
+            if (to === null || (to.at === place.at && to.id === place.id)) return;
+            if (is !== 'ready') return tell({ place: to });
+            if (working) return at(hashOf(place), true);
+            if (isTyped(now()) || holdsSecret(now())) {
+                leaving = to;
+                at(hashOf(place), true);
+                return tell({ asks: 'leave' });
+            }
+            tell({ ...moved(to), said: null });
+            if (to.at === 'application' && rowOf(now()) === undefined) return lost();
+            if (to.at === 'new') void settings();
+        },
+        pick: (id) => {
+            const { place, working, rows, algorithms, draft } = now();
+            if (place.at !== 'new' || working) return;
+            const ready = readyFor(id);
+            const from = begun(ready, rows, algorithms);
+            tell({ from, draft: followed(from, { ...from, groups: draft.groups, address: ready === null ? '' : draft.address }, ready, rows), wrong: {} });
+        },
+        type: (more) => {
+            const { place, draft, rows, working } = now();
+            if (working) return;
+            const next = { ...draft, ...more };
+            edited.type(place.at === 'new' ? followed(draft, next, readyFor(draft.ready), rows) : next);
+        },
+        naming: edited.naming,
+        add: () => void edited.add(),
+        undo: edited.undo,
+        keep: edited.keep,
+        discard: edited.discard,
+        save: () =>
+            alone(async () => {
+                const isNew = now().place.at === 'new';
+                if (now().draft.ready === null || (!isNew && rowOf(now())?.declared !== false)) return;
+                if (now().theirs !== null) return tell({ met: now().met + 1 });
+                const typed = edited.add();
+                const { draft } = now();
+                if (typed && !isNew && !isTyped(now()) && !mends(now())) return say(WORDS.unchanged);
+                const wrong = [...faults(draft, readyFor(draft.ready)?.values), ...(typed ? [] : ['new-group'])];
+                if (wrong.length > 0) return warn(TOLD.check, false, { wrong: Object.fromEntries(wrong.map((field) => [field, ruleOf(field)])) });
+                busy({ asks: null, wrong: {} });
+                return isNew ? addNew(draft) : replace(draft);
+            }),
+        ask: (asks) => {
+            const row = rowOf(now());
+            if (!now().working && row !== undefined && !row.declared && (asks === 'remove' || row.application !== null)) tell({ asks, said: null });
+        },
+        close: () => {
+            if (now().working) return;
+            if (now().many === null) tell({ asks: null });
+            else many.close();
+        },
+        act: () =>
+            alone(async () => {
+                const { asks } = now();
+                const row = rowOf(now());
+                if (asks === 'leave') {
+                    tell({ ...goTo(leaving), said: null });
+                    if (leaving.at === 'application' && rowOf(now()) === undefined) return lost();
+                    if (leaving.at === 'new') void settings();
+                    return;
+                }
+                if (asks === null || row === undefined || row.declared) return;
+                busy({ asks: null });
+                const { application } = row;
+                if (asks === 'remove') return remove(row);
+                return application === null ? undefined : renew({ ...row, application });
+            }),
+        forget: () => {
+            const { made } = now();
+            if (made !== null) tell({ made: { ...made, secret: '' } });
+        },
+        known: settings,
+        copy: copied,
+        sheet: () =>
+            alone(async () => {
+                busy();
+                const reason = await everything();
+                if (ending(reason)) return;
+                if (reason !== null) return unread(TOLD.unread);
+                if (now().partly) return warn(TOLD.partly, true, { working: false });
+                await keep('ident-access', accessOf(now().people, now().rows));
+            }),
+        choose: many.choose,
+        gather: () => many.gather(now().rows.filter(({ id }) => now().chosen.includes(id)).map((row) => ({ id: row.id, name: titleOf(row) }))),
+        change: many.change,
+        start: () =>
+            alone(async () => {
+                stale = false;
+                await many.start();
+                if (now().many?.is !== 'over') return;
+                const reason = await everything();
+                if (ending(reason)) return;
+                if (reason !== null) return unread(TOLD.stale);
+                tell({ working: false });
+            }),
+        stop: many.stop,
     };
 };

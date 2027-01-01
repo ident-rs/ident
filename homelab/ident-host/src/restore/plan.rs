@@ -2,7 +2,7 @@ use core::fmt;
 use std::collections::BTreeSet;
 
 use ident_accounts::{AccountId, CopyError, Domain, Restored};
-use ident_base::{Entropy, MAX_EFFECT_SIZE, Secret, UnixTime, b64url_decode, b64url_encode};
+use ident_base::{Entropy, Secret, UnixTime, b64url_decode, b64url_encode};
 use zeroize::Zeroizing;
 
 use super::file::{BackupFile, Cut, Line, account};
@@ -15,8 +15,9 @@ pub const RESTORE_PREFIX: &str = "restore/";
 const TITLE: &[u8] = b"restore/1\n";
 const NO_VERSION: u32 = 0;
 const TELL: u8 = 6;
+const MADE: u8 = 7;
 const PIECE: usize = 4_194_304;
-pub(super) const ROWS: usize = MAX_EFFECT_SIZE / 2;
+pub(super) const ROWS: usize = 64;
 
 /// The same for the same file and choice of administrators.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -61,6 +62,8 @@ impl fmt::Display for RestoreId {
 pub(super) enum Batch {
     Rows(Object, Vec<Line>),
     Tell(AccountId, SignIn),
+    /// The end, with the time of the backup.
+    Made(UnixTime),
 }
 
 pub struct RestorePlan {
@@ -105,7 +108,7 @@ impl BackupFile {
             Ok(restored) => restored,
             Err(error) => return Some(Err(error)),
         };
-        let clear = pieces(&restored, chosen, self.provider)?;
+        let clear = pieces(&restored, chosen, self.provider, made)?;
         let count = u32::try_from(clear.len()).ok()?;
         let sealed = (0..).zip(clear).map(|(at, piece)| {
             let plain = Zeroizing::new([&count.to_be_bytes()[..], &piece].concat());
@@ -126,6 +129,7 @@ fn pieces(
     restored: &Restored,
     chosen: &BTreeSet<AccountId>,
     provider: Vec<Line>,
+    made: UnixTime,
 ) -> Option<Vec<Zeroizing<Vec<u8>>>> {
     let mut objects: Vec<(Domain, Vec<Line>)> = Vec::new();
     for row in restored.rows() {
@@ -161,6 +165,8 @@ fn pieces(
         piece.extend_from_slice(account.as_bytes());
         piece.push(u8::from(chosen.contains(account)));
     }
+    piece.push(MADE);
+    piece.extend_from_slice(&made.secs().to_be_bytes());
     full.push(piece);
     full.retain(|piece| !piece.is_empty());
     Some(full)
@@ -214,6 +220,11 @@ pub(super) fn batches(clear: &[u8]) -> Option<(u32, Vec<Batch>)> {
                     _ => return None,
                 };
                 all.push(Batch::Tell(account, after));
+                continue;
+            }
+            MADE => {
+                let made = u64::from_be_bytes(cut.array()?);
+                all.push(Batch::Made(UnixTime::new(made)));
                 continue;
             }
             _ => return None,

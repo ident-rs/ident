@@ -8,7 +8,7 @@ use serde::Deserialize;
 
 use crate::cli::Args;
 use crate::client::Browser;
-use crate::demo::{enrol, founder};
+use crate::demo::{enrol, founder, join};
 use crate::device::Authenticator;
 use crate::entropy::source;
 use crate::server::{Answers, bare};
@@ -66,8 +66,8 @@ fn found(
         &format!("{API_PREFIX}{}", Route::Setup.path()),
         &founder(setup, username, &domain(issuer)?),
     )?;
-    enrol(&mut browser, device)?;
-    Ok(())
+    let enrolled = enrol(&mut browser, device)?;
+    join(&mut browser, device, &enrolled.account)
 }
 
 #[expect(

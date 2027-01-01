@@ -89,8 +89,8 @@ impl Store<K, Vec<u8>> for Spy {
             }
             Answer::ManyFailures => {
                 let mut c = Conflict::new(K(0), Failure::Missing);
-                for n in 1..=128 {
-                    c.push(K(n), Failure::Missing);
+                for n in 1..=512_u16 {
+                    c.push(K(n.to_be_bytes()[1]), Failure::Missing);
                 }
                 Ok(Err(c))
             }
@@ -285,7 +285,7 @@ fn purge_frames() {
     assert_eq!(spy.purges, 0);
     let mut spy = Spy::new(Answer::Honest);
     assert_eq!(
-        serve_purge::<K, _>(&mut spy, &alloc::vec![0; 4_458_373]),
+        serve_purge::<K, _>(&mut spy, &alloc::vec![0; 8_919_069]),
         frame_error(ErrorKind::TooLarge)
     );
     assert_eq!(spy.purges, 0);

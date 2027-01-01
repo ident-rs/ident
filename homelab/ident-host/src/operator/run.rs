@@ -5,13 +5,17 @@ use ident_base::{Effect, Slot, UnixTime};
 use ident_jose::Kid;
 use ident_oidc_provider::{KeyLead, KeyPurpose};
 
-use super::{COMMAND_SECS, KeyInfo, Left, MAX_NAMED, Order, Received, Reply, Rewrapped};
+use super::{
+    COMMAND_SECS, DEPLOY_KEY, KeyInfo, Left, MAX_NAMED, Order, Received, Reply, Rewrapped,
+};
 use crate::applications::pairs;
+use crate::audit::{Act, Change, Deed, Kind, On, Told, Who, kept};
 use crate::followup::{FOLLOWUP_MAX_AGE_SECS, mailed};
 use crate::rpc::{self, operate};
 use crate::{
-    Asked, BackupPlace, BackupStore, CustodyError, KeyCustody as _, Object, ProviderKey, Ring,
-    RingEntry, RingError, RowRpc, SecretKind, SecretSource as _, Shell, backup, boot, sealed,
+    Asked, BackupPlace, BackupStore, CustodyError, KeyCustody as _, Object, ProblemType,
+    ProviderKey, Ring, RingEntry, RingError, RowRpc, SecretKind, SecretSource as _, Shell, backup,
+    boot, sealed,
 };
 
 /// How long something under an older secret may be on its way.
@@ -50,16 +54,14 @@ pub async fn run_command<S: Shell<Rpc: RowRpc>, B: BackupStore>(
         .and_then(|held| SecretKind::Kek.current(&held))
         .map_err(|_| CommandError::Unavailable)?;
     let parts = sealed::parts(sealed).ok_or(CommandError::Refused)?;
-    if parts.version() != version {
-        let newer = parts.version() > version;
-        return Err(if newer {
-            CommandError::Newer
-        } else {
-            CommandError::Refused
-        });
-    }
+    let (version, unkeyed) = match parts.version() {
+        DEPLOY_KEY => (DEPLOY_KEY, CommandError::Refused),
+        newer if newer > version => return Err(CommandError::Newer),
+        older if older < version => return Err(CommandError::Refused),
+        _ => (version, CommandError::Unavailable),
+    };
     let key = secrets.operator(version).await;
-    let key = key.ok().flatten().ok_or(CommandError::Unavailable)?;
+    let key = key.ok().flatten().ok_or(unkeyed)?;
     let command = Received::open(sealed, &key).ok_or(CommandError::Refused)?;
 
     let mut e = shell.entropy();
@@ -70,6 +72,7 @@ pub async fn run_command<S: Shell<Rpc: RowRpc>, B: BackupStore>(
     let reply = match command.order.clone() {
         _ if !timely => Reply::Untimely(now.secs()),
         None => Reply::Unknown,
+        Some(order) if version == DEPLOY_KEY && order != Order::Administrator => Reply::Forbidden,
         Some(order) => {
             once(shell, command.id, made, now, &mut e).await?;
             let run = Run {
@@ -124,9 +127,31 @@ impl<S: Shell<Rpc: RowRpc>> Run<'_, S> {
         match order {
             Order::Keys => self.keys().await,
             Order::Link { username } => self.link(&username, e).await,
-            Order::Replace { kids, leaked } => self.replace(&kids, leaked, e).await,
+            Order::Replace { kids, leaked } => {
+                let changes = vec![Change::Keys {
+                    kids: kids.clone(),
+                    leaked,
+                }];
+                let deed = Deed::new(Act::KeyReplaced, On::all(Kind::Keys), changes);
+                let told = |reply: &Go<Reply>| match reply {
+                    Ok(Reply::Keys(_)) => Some(Told::Done),
+                    Ok(_) => Some(Told::Refused(ProblemType::Missing.slug())),
+                    Err(Failed) => None,
+                };
+                let act = self.replace(&kids, leaked, e);
+                let replaced = kept(self.shell, (Who::OPERATOR, deed), act, told).await;
+                replaced.map_err(|_| Failed)?
+            }
             Order::Rewrap { page } => self.rewrap(page, e).await.map(Reply::Rewrapped),
             Order::Backup => Ok(self.backup(place).await),
+            Order::Administrator => {
+                let found = self.administrators(1, e).await?;
+                Ok(Reply::Administrator(!found.is_empty()))
+            }
+            Order::Administrators => {
+                let found = self.administrators(usize::MAX, e).await?;
+                Ok(Reply::Administrators(found))
+            }
         }
     }
 
@@ -148,9 +173,19 @@ impl<S: Shell<Rpc: RowRpc>> Run<'_, S> {
         let named = operate(self.shell, named, self.now, e).await;
         let link = match named.map_err(|_| Failed)? {
             Ok(account) => {
-                let link = self.core.operator_link(&account, self.now);
-                let link = operate(self.shell, link, self.now, e).await;
-                link.map_err(|_| Failed)?
+                let act = async {
+                    let link = self.core.operator_link(&account, self.now);
+                    operate(self.shell, link, self.now, e).await
+                };
+                let on = On::person(&account, Some(&username));
+                let deed = Deed::new(Act::LinkMade, on, Vec::new());
+                let told = |link: &Result<Result<_, Refusal>, _>| match link {
+                    Ok(Ok(_)) => Some(Told::Done),
+                    Ok(Err(refusal)) => Some(Told::Refused(ProblemType::of(*refusal).slug())),
+                    Err(_) => None,
+                };
+                let link = kept(self.shell, (Who::OPERATOR, deed), act, told).await;
+                link.map_err(|_| Failed)?.map_err(|_| Failed)?
             }
             Err(refusal) => Err(refusal),
         };
@@ -159,6 +194,38 @@ impl<S: Shell<Rpc: RowRpc>> Run<'_, S> {
             Err(Refusal::Missing) => Ok(Reply::Missing),
             Err(Refusal::Forbidden) => Ok(Reply::Forbidden),
             Err(_) => Err(Failed),
+        }
+    }
+
+    /// So many of those who are active, or all where there are fewer.
+    async fn administrators(&self, enough: usize, e: &mut S::Entropy) -> Go<Vec<String>> {
+        let mut found = Vec::new();
+        let mut page = RosterPage::new(0);
+        let mut calls = 16;
+        loop {
+            let roster = operate(self.shell, Core::roster(page, self.now), self.now, e).await;
+            let roster: Roster = roster.map_err(|_| Failed)?.map_err(|_| Failed)?;
+            calls += 1 + roster.entries().count();
+            if calls > CALLS {
+                return Err(Failed);
+            }
+            for ((_, username), reigns) in roster.entries().zip(Core::reigning(&roster)) {
+                let reigns = operate(self.shell, reigns, self.now, e).await;
+                match reigns.map_err(|_| Failed)? {
+                    Ok(true) => {
+                        found.push(username.as_str().to_owned());
+                        if found.len() == enough {
+                            return Ok(found);
+                        }
+                    }
+                    Ok(false) | Err(Refusal::Missing) => {}
+                    Err(_) => return Err(Failed),
+                }
+            }
+            let Some(next) = roster.next() else {
+                return Ok(found);
+            };
+            page = next;
         }
     }
 
@@ -403,6 +470,42 @@ impl<S: Shell<Rpc: RowRpc>> Run<'_, S> {
         }
         Ok((next.0.1, next.1.1))
     }
+}
+
+/// What has an older one beside it that the next run of its rotation can take away.
+pub(crate) async fn waiting<S: Shell>(shell: &S) -> Vec<SecretKind> {
+    let (secrets, now) = (shell.secrets(), shell.now());
+    let current = |kind: SecretKind| {
+        let held = secrets.versions(kind).ok()?;
+        let current = kind.current(&held).ok()?;
+        (held.len() > 1).then_some((kind, current))
+    };
+    let turning = [SecretKind::Kek, SecretKind::Pepper].into_iter();
+    let mut turning: Vec<_> = turning.filter_map(current).collect();
+    if turning.is_empty() {
+        return Vec::new();
+    }
+    let keys = [ProviderKey::Turned];
+    let rows = rpc::load::<S, ProviderKey, Vec<u8>>(shell, &Object::Provider, &keys, now).await;
+    let since = match rows.as_ref().ok().and_then(|rows| rows.get(&keys[0])) {
+        // its first run stopped before it looked at anything
+        Some(Slot::Absent) => None,
+        Some(Slot::Row(row)) => match turned(row.record()) {
+            Some(since) => Some(since),
+            None => return Vec::new(),
+        },
+        _ => return Vec::new(),
+    };
+    turning.retain(|(kind, current)| {
+        let since = since.map(|(kek, pepper)| match kind {
+            SecretKind::Kek => kek,
+            SecretKind::Pepper => pepper,
+        });
+        since.is_none_or(|(version, at)| {
+            version != *current || now.secs() >= at.saturating_add(SETTLED_SECS)
+        })
+    });
+    turning.into_iter().map(|(kind, _)| kind).collect()
 }
 
 type Since = (u32, u64);
