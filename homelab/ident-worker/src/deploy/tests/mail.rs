@@ -1255,3 +1255,46 @@ fn an_unchanged_sender_with_conflict_unlisted_apex_or_unreadable_old_mark_lets_t
     );
     Ok(())
 }
+
+#[test]
+fn an_unknown_zone_counts_as_apex_when_undoing_a_mail_domain() -> Check {
+    const FAULT: &str = "{\"success\":false,\"errors\":[{\"code\":9999,\"message\":\"outage\"}],\"messages\":[],\"result\":null}\n500";
+
+    // 1. In `deploy --mail-from none`, when zone lookup fails, treat as apex: warn and refuse `--yes` alone.
+    let mut machine = with_mail_zone(settled()?);
+    machine.dns = Some(true);
+    run(&mut machine, "--yes --mail-from signin@id.example.org")?;
+    machine.changes.clear();
+    machine.said.clear();
+    machine.broken = (1, "zones?account.id=a1", FAULT);
+    let why = run(&mut machine, "--yes --mail-from none")
+        .err()
+        .unwrap_or_default();
+    assert!(machine.said.contains("DMARC"), "{}", machine.said);
+    assert!(why.contains("--yes alone does not confirm it"), "{why}");
+    assert!(machine.changes.is_empty());
+
+    // Typing the domain confirms and deletes it.
+    machine.said.clear();
+    machine.broken = (1, "zones?account.id=a1", FAULT);
+    machine.answers = vec!["id.example.org"];
+    run(&mut machine, "--yes --mail-from none")?;
+    assert!(machine.mail.subdomains.is_empty());
+
+    // 2. In `take-away`, when zone lookup fails, also include the apex DMARC warning.
+    let mut away = with_mail_zone(settled()?);
+    away.dns = Some(true);
+    run(&mut away, "--yes --mail-from signin@id.example.org")?;
+    away.said.clear();
+    away.broken = (1, "zones?account.id=a1", FAULT);
+    away.answers = vec!["id.example.org"];
+    typed(&mut away, "cloudflare take-away --without-backup")?;
+    assert!(
+        away.said
+            .contains("may also remove pre-existing records that fit, such as a DMARC record"),
+        "{}",
+        away.said
+    );
+    assert!(away.mail.subdomains.is_empty());
+    Ok(())
+}

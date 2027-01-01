@@ -207,6 +207,14 @@ fn zone_for(
     Ok(None)
 }
 
+/// Unknown or unreadable zone counts as the apex so the warning and confirmation stay on.
+fn is_apex_removal(machine: &mut impl Machine, account: &Account, mark: &Mark) -> bool {
+    zone_for(machine, account, &mark.domain)
+        .ok()
+        .flatten()
+        .is_none_or(|zone| zone.id != mark.zone || mark.domain.eq_ignore_ascii_case(&zone.name))
+}
+
 fn list_subdomains(
     machine: &mut impl Machine,
     account: &Account,
@@ -421,13 +429,7 @@ impl MailPlan {
                     if let Some(sub) = found {
                         let fits = mark.id.as_deref().is_none_or(|id| id == sub.tag);
                         if fits && is_plain_id(&sub.tag) {
-                            let apex = zone_for(machine, account, &mark.domain)
-                                .ok()
-                                .flatten()
-                                .is_some_and(|zone| {
-                                    zone.id == mark.zone
-                                        && mark.domain.eq_ignore_ascii_case(&zone.name)
-                                });
+                            let apex = is_apex_removal(machine, account, mark);
                             plan.remove.push(Removal {
                                 domain: mark.domain.clone(),
                                 zone: mark.zone.clone(),
@@ -793,13 +795,7 @@ impl LeavingMail {
                     if let Some(sub) = found {
                         let fits = mark.id.as_deref().is_none_or(|id| id == sub.tag);
                         if fits && is_plain_id(&sub.tag) {
-                            let apex = zone_for(machine, account, &mark.domain)
-                                .ok()
-                                .flatten()
-                                .is_some_and(|zone| {
-                                    zone.id == mark.zone
-                                        && mark.domain.eq_ignore_ascii_case(&zone.name)
-                                });
+                            let apex = is_apex_removal(machine, account, mark);
                             out.remove.push(Removal {
                                 domain: mark.domain.clone(),
                                 zone: mark.zone.clone(),
