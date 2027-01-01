@@ -126,13 +126,22 @@ fn read(provider: &Provider, url: &str, origins: &[&str], cookie: bool, jwks: bo
 fn public_metadata_allows_any_origin() -> Check {
     let root = provider()?;
     let tenant = provider_at(TENANT)?;
-    for (provider, base) in [(&root, ROOT), (&tenant, TENANT)] {
+    for (provider, base, server_path) in [
+        (&root, ROOT, "/.well-known/oauth-authorization-server"),
+        (
+            &tenant,
+            TENANT,
+            "/.well-known/oauth-authorization-server/tenant",
+        ),
+    ] {
         for suffix in ["", "?x=1"] {
             let metadata = format!("{base}/.well-known/openid-configuration{suffix}");
+            let server = format!("{ROOT}{server_path}{suffix}");
             let jwks = format!("{base}/jwks.json{suffix}");
             for origins in ORIGINS {
                 for cookie in [false, true] {
                     read(provider, &metadata, origins, cookie, false)?;
+                    read(provider, &server, origins, cookie, false)?;
                     read(provider, &jwks, origins, cookie, true)?;
                 }
             }
@@ -175,7 +184,11 @@ fn nothing_else_is_opened_to_another_origin() -> Check {
 
     let mut cases: Vec<Case> = Vec::new();
     for method in ["POST", "PUT", "HEAD", "OPTIONS", "get"] {
-        for path in ["/.well-known/openid-configuration", "/jwks.json"] {
+        for path in [
+            "/.well-known/openid-configuration",
+            "/.well-known/oauth-authorization-server",
+            "/jwks.json",
+        ] {
             cases.push((
                 method.to_owned(),
                 path.to_owned(),
@@ -191,7 +204,11 @@ fn nothing_else_is_opened_to_another_origin() -> Check {
             "GET",
         ),
     ];
-    for path in ["/.well-known/openid-configuration", "/jwks.json"] {
+    for path in [
+        "/.well-known/openid-configuration",
+        "/.well-known/oauth-authorization-server",
+        "/jwks.json",
+    ] {
         cases.push((
             "OPTIONS".to_owned(),
             path.to_owned(),
@@ -205,7 +222,10 @@ fn nothing_else_is_opened_to_another_origin() -> Check {
         "/jwks",
         "/.well-known/openid-configuration/",
         "/.well-known/OpenID-Configuration",
-        "/.well-known/oauth-authorization-server",
+        "/.well-known/oauth-authorization-server/",
+        "/.well-known/OAuth-Authorization-Server",
+        "/.well-known/oauth-authorization-server/tenant",
+        "/tenant/.well-known/oauth-authorization-server",
         "/.well-known/jwks.json",
         "/",
         "/authorize",
@@ -245,7 +265,13 @@ fn nothing_else_is_opened_to_another_origin() -> Check {
         closed(&root, &request, &format!("{method} {path}"))?;
     }
 
-    for path in ["/jwks.json", "/.well-known/openid-configuration", "/tenant"] {
+    for path in [
+        "/jwks.json",
+        "/.well-known/openid-configuration",
+        "/.well-known/oauth-authorization-server",
+        "/tenant/.well-known/oauth-authorization-server",
+        "/tenant",
+    ] {
         let request = build("GET", &format!("{ROOT}{path}"), &origin, Vec::new())?;
         closed(&tenant, &request, &format!("tenant GET {path}"))?;
     }

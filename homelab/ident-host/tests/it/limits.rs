@@ -283,6 +283,7 @@ fn a_request_no_limit_names_or_that_is_refused_first_is_not_counted() -> Check {
         (get("/nope")?, 404),
         (get("/jwks.json")?, 200),
         (get("/.well-known/openid-configuration")?, 200),
+        (get("/.well-known/oauth-authorization-server")?, 200),
         (get("/userinfo")?, 401),
         (resume, 400),
     ];

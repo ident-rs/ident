@@ -14,7 +14,6 @@ A change that finishes an item deletes it here.
 
 In no order.
 
-- **Server metadata.** The host serves the authorization server metadata document.
 - **Followups.** A clean-up that is lost after a day is carried out later.
 - **DNS check.** A command checks the DNS records of the mail domain.
 - **Accessibility.** Every page is usable by keyboard and screen reader.
