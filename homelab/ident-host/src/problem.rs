@@ -138,6 +138,15 @@ impl Problem {
 
 #[track_caller]
 pub(crate) fn explained<W: Serialize>(kind: ProblemType, why: &W) -> Response<Vec<u8>> {
+    explained_with(kind, kind.title(), why)
+}
+
+#[track_caller]
+fn explained_with<W: Serialize>(
+    kind: ProblemType,
+    title: &'static str,
+    why: &W,
+) -> Response<Vec<u8>> {
     #[derive(Serialize)]
     struct Explained<'a, W> {
         r#type: String,
@@ -148,7 +157,7 @@ pub(crate) fn explained<W: Serialize>(kind: ProblemType, why: &W) -> Response<Ve
     }
     let explained = Explained {
         r#type: format!("{PROBLEM_TYPE_PREFIX}{}", kind.slug()),
-        title: kind.title(),
+        title,
         status: kind.status(),
         why,
     };
@@ -197,7 +206,7 @@ fn passkey_wanted(detail: &'static str) -> Response<Vec<u8>> {
         reason: "passkey",
         detail,
     };
-    explained(ProblemType::StepUp, &why)
+    explained_with(ProblemType::StepUp, "Use a passkey to continue", &why)
 }
 
 pub(crate) fn limited(window: u32) -> Response<Vec<u8>> {
@@ -213,7 +222,7 @@ mod tests {
     use http::header::{CACHE_CONTROL, CONTENT_TYPE, RETRY_AFTER};
     use ident_accounts::Refusal;
 
-    use super::{Problem, ProblemType, refused};
+    use super::{Problem, ProblemType, application_wants_passkey, refused, refusing};
     use crate::headers::lines;
 
     const EACH: [Refusal; 14] = [
@@ -253,6 +262,29 @@ mod tests {
             assert_eq!(lines(&got, RETRY_AFTER), wait, "{kind:?}");
             assert_eq!(got.headers().len(), 2 + wait.len(), "{kind:?}");
             assert_eq!(got.body(), &Problem::new(kind).body(), "{kind:?}");
+        }
+    }
+
+    #[test]
+    fn a_wanted_passkey_names_a_passkey_in_its_title_and_keeps_step_up_type_and_status() {
+        for (got, detail) in [
+            (
+                application_wants_passkey(),
+                "This application takes a passkey only.",
+            ),
+            (
+                refusing(Refusal::NoPasskey),
+                "Confirm with a passkey to change a role.",
+            ),
+        ] {
+            assert_eq!(got.status().as_u16(), 403);
+            assert_eq!(
+                got.body().as_slice(),
+                format!(
+                    r#"{{"type":"https://ident.rs/problem/step-up","title":"Use a passkey to continue","status":403,"reason":"passkey","detail":"{detail}"}}"#
+                )
+                .as_bytes()
+            );
         }
     }
 }

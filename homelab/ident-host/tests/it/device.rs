@@ -32,7 +32,7 @@ const MISSING: &str =
 const FORBIDDEN: &str =
     r#"{"type":"https://ident.rs/problem/forbidden","title":"Not allowed","status":403}"#;
 const STEP_UP: &str = r#"{"type":"https://ident.rs/problem/step-up","title":"Confirm your sign-in to continue","status":403}"#;
-const PASSKEY: &str = r#"{"type":"https://ident.rs/problem/step-up","title":"Confirm your sign-in to continue","status":403,"reason":"passkey","detail":"This application takes a passkey only."}"#;
+const PASSKEY: &str = r#"{"type":"https://ident.rs/problem/step-up","title":"Use a passkey to continue","status":403,"reason":"passkey","detail":"This application takes a passkey only."}"#;
 const ANONYMOUS: &str =
     r#"{"type":"https://ident.rs/problem/anonymous","title":"Sign in to continue","status":403}"#;
 const REJECTED: &str = r#"{"type":"https://ident.rs/problem/rejected","title":"The request was rejected","status":400}"#;
