@@ -20,6 +20,7 @@ use ident_host::{
     Bundle, ClientsError, MAX_LIST_BYTES, PEPPERS, SETUP_DIGEST, SecretKind, misread, parse_name,
 };
 use ident_oidc_provider::MAX_REFRESH_SECS;
+use ident_webauthn_rp::RpId;
 use serde::Deserialize;
 use serde::de::IgnoredAny;
 
@@ -471,6 +472,12 @@ fn domain_of(address: &str) -> Result<String, String> {
         );
     }
     Ok(host.to_ascii_lowercase())
+}
+
+/// The host of `IDENT_ISSUER`, when it is a domain alone.
+fn served_host(all: &Variables) -> Option<&str> {
+    let host = all.get(Variable::Issuer.name())?.strip_prefix("https://")?;
+    RpId::parse(host).ok().map(|_| host)
 }
 
 fn compact(text: &str) -> serde_json::Result<String> {

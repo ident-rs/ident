@@ -138,7 +138,7 @@ struct Holds<T> {
     result: T,
 }
 
-fn quoted(text: &str) -> String {
+pub(in crate::deploy) fn quoted(text: &str) -> String {
     let mut out = String::from("\"");
     for c in text.chars() {
         match c {

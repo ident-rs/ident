@@ -57,7 +57,7 @@ pub(super) struct Request {
 
 impl Request {
     /// As curl's manual says under `--config`.
-    fn read(config: &str) -> Result<Self, String> {
+    pub(super) fn read(config: &str) -> Result<Self, String> {
         let mut read = Self::default();
         for line in config.lines() {
             let (name, value) = line.split_once(" = ").unwrap_or((line, ""));

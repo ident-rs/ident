@@ -7,6 +7,7 @@ use ident_base::{Entropy, b64url_decode, b64url_encode};
 use ident_host::{
     AgeIdentity, AgeRecipient, AgeSealer, SecretKind, age_armor, age_unarmor, parse_name,
 };
+use ident_webauthn_rp::RpId;
 use sha2::Sha256;
 
 use super::guide::Guide;
@@ -47,6 +48,9 @@ fn number(name: &str) -> Option<u32> {
 
 impl Place {
     pub(super) fn of(machine: &mut impl Machine, host: &str) -> Result<Self, String> {
+        if RpId::parse(host).ok().is_none() {
+            return Err("The address is not a domain alone. Nothing was changed.".to_owned());
+        }
         let home = machine.backups().ok_or(
             "Your home folder, where the keys file goes, is not known. Nothing was changed.",
         )?;

@@ -5,7 +5,9 @@ use super::super::download::{checked, kept_at, newest};
 use super::super::keys_file::{Place, used};
 use super::super::operate::{covered, stranger, versions, vouched, when};
 use super::super::restore::{CLOSE, LEFT};
-use super::super::{BUCKET, HASHER, MAIN, Variables, domain_of, domains_unread, settings, step};
+use super::super::{
+    BUCKET, HASHER, MAIN, Variables, domain_of, domains_unread, served_host, settings, step,
+};
 use super::upload::Domain;
 use super::{Account, Queue};
 use crate::config::Variable;
@@ -134,11 +136,11 @@ impl There {
         };
         let serves = match &main {
             None => None,
-            Some(all) => {
-                let issuer = all.get(Variable::Issuer.name());
-                let host = issuer.and_then(|issuer| issuer.strip_prefix("https://"));
-                Some(host.ok_or_else(|| format!("The Worker {MAIN} has no address, so this command did not make it. {NOTHING}"))?)
-            }
+            Some(all) => Some(served_host(all).ok_or_else(|| {
+                format!(
+                    "The Worker {MAIN} has no address, so this command did not make it. {NOTHING}"
+                )
+            })?),
         };
         let host = match (asked, serves) {
             (Some(asked), Some(serves)) if asked != serves => {
