@@ -297,6 +297,7 @@ pub(in crate::deploy) struct Removal {
     pub(in crate::deploy) domain: String,
     pub(in crate::deploy) zone: String,
     pub(in crate::deploy) id: String,
+    pub(in crate::deploy) apex: bool,
 }
 
 #[derive(Default)]
@@ -420,10 +421,18 @@ impl MailPlan {
                     if let Some(sub) = found {
                         let fits = mark.id.as_deref().is_none_or(|id| id == sub.tag);
                         if fits && is_plain_id(&sub.tag) {
+                            let apex = zone_for(machine, account, &mark.domain)
+                                .ok()
+                                .flatten()
+                                .is_some_and(|zone| {
+                                    zone.id == mark.zone
+                                        && mark.domain.eq_ignore_ascii_case(&zone.name)
+                                });
                             plan.remove.push(Removal {
                                 domain: mark.domain.clone(),
                                 zone: mark.zone.clone(),
                                 id: sub.tag.clone(),
+                                apex,
                             });
                             plan.old_marks.push(mark.clone());
                         } else {
@@ -656,6 +665,7 @@ impl MailPlan {
                         list.join("\n")
                     ));
                 }
+                out.push("This also switches Email Sending on for the zone if it is off; removing the mail domain later does not switch that zone setting off.".to_owned());
                 if *apex {
                     out.push(format!(
                         "WARNING: {domain} is the apex of its zone. An SPF or DMARC record there concerns all mail of {domain}. Only go on if nothing else sends mail for {domain}, or these records fit it."
@@ -677,8 +687,13 @@ impl MailPlan {
             }
         }
         for one in &self.remove {
+            let apex_note = if one.apex {
+                " At the apex, Cloudflare's delete may also remove pre-existing records that fit, such as a DMARC record."
+            } else {
+                ""
+            };
             out.push(format!(
-                "It deletes the mail domain {} and its Email Sending DNS records, after the Worker stops sending from it. Another program may send from it by now, which this command cannot see.",
+                "It deletes the mail domain {} and its Email Sending DNS records, after the Worker stops sending from it. Another program may send from it by now, which this command cannot see.{apex_note}",
                 one.domain
             ));
         }
@@ -688,27 +703,43 @@ impl MailPlan {
 
     /// At the apex of a zone, `--yes` alone is not enough.
     pub(in crate::deploy) fn confirm_apex(&self, machine: &mut impl Machine) -> Result<(), String> {
-        let Make::Create {
+        if let Make::Create {
             domain, apex: true, ..
         } = &self.make
-        else {
-            return Ok(());
-        };
-        if !machine.attended() {
-            return Err(format!(
-                "Setting up the apex mail domain {domain} changes DNS that concerns all mail of {domain}, so it needs confirmation at a terminal. (--yes alone does not confirm it.) Nothing was changed."
-            ));
+        {
+            if !machine.attended() {
+                return Err(format!(
+                    "Setting up the apex mail domain {domain} changes DNS that concerns all mail of {domain}, so it needs confirmation at a terminal. (--yes alone does not confirm it.) Nothing was changed."
+                ));
+            }
+            let question = format!(
+                "\n{domain} is the apex of its zone, and an SPF or DMARC record there concerns all mail of {domain}. Type {domain} to go on (Enter alone stops):"
+            );
+            let answer = machine.ask(&question).unwrap_or_default();
+            if !answer.trim().eq_ignore_ascii_case(domain) {
+                return Err(format!(
+                    "Stopped: setting up the apex mail domain {domain} requires typing {domain}. (--yes alone does not confirm it.) Nothing was changed."
+                ));
+            }
         }
-        let question = format!(
-            "\n{domain} is the apex of its zone, and an SPF or DMARC record there concerns all mail of {domain}. Type {domain} to go on (Enter alone stops):"
-        );
-        let answer = machine.ask(&question).unwrap_or_default();
-        if answer.trim().eq_ignore_ascii_case(domain) {
-            return Ok(());
+        for one in self.remove.iter().filter(|one| one.apex) {
+            let domain = &one.domain;
+            if !machine.attended() {
+                return Err(format!(
+                    "Removing the apex mail domain {domain} may also remove pre-existing records that fit, such as a DMARC record, so it needs confirmation at a terminal. (--yes alone does not confirm it.) Nothing was changed."
+                ));
+            }
+            let question = format!(
+                "\n{domain} is the apex of its zone, and removing it may also remove pre-existing records that fit, such as a DMARC record. Type {domain} to go on (Enter alone stops):"
+            );
+            let answer = machine.ask(&question).unwrap_or_default();
+            if !answer.trim().eq_ignore_ascii_case(domain) {
+                return Err(format!(
+                    "Stopped: removing the apex mail domain {domain} requires typing {domain}. (--yes alone does not confirm it.) Nothing was changed."
+                ));
+            }
         }
-        Err(format!(
-            "Stopped: setting up the apex mail domain {domain} requires typing {domain}. (--yes alone does not confirm it.) Nothing was changed."
-        ))
+        Ok(())
     }
 
     pub(in crate::deploy) fn remove_all(
@@ -762,10 +793,18 @@ impl LeavingMail {
                     if let Some(sub) = found {
                         let fits = mark.id.as_deref().is_none_or(|id| id == sub.tag);
                         if fits && is_plain_id(&sub.tag) {
+                            let apex = zone_for(machine, account, &mark.domain)
+                                .ok()
+                                .flatten()
+                                .is_some_and(|zone| {
+                                    zone.id == mark.zone
+                                        && mark.domain.eq_ignore_ascii_case(&zone.name)
+                                });
                             out.remove.push(Removal {
                                 domain: mark.domain.clone(),
                                 zone: mark.zone.clone(),
                                 id: sub.tag.clone(),
+                                apex,
                             });
                         } else {
                             out.kept.push(format!(
@@ -793,8 +832,13 @@ impl LeavingMail {
         self.remove
             .iter()
             .map(|one| {
+                let apex_note = if one.apex {
+                    "; at the apex this may also remove pre-existing records that fit, such as a DMARC record"
+                } else {
+                    ""
+                };
                 format!(
-                    "the mail domain {} and its Email Sending DNS records (another program may send from it by now, which this command cannot see)",
+                    "the mail domain {} and its Email Sending DNS records (another program may send from it by now, which this command cannot see{apex_note})",
                     one.domain
                 )
             })

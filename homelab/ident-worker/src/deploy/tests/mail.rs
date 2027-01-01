@@ -386,6 +386,13 @@ fn an_apex_mail_domain_warns_and_yes_alone_is_not_enough() -> Check {
     machine.said.clear();
     machine.answers = vec!["example.org"];
     run(&mut machine, "--yes --mail-from signin@example.org")?;
+    assert!(
+        machine
+            .said
+            .contains("switches Email Sending on for the zone if it is off"),
+        "{}",
+        machine.said
+    );
     assert_eq!(mail_mark(&machine).as_deref(), Some("example.org z1 sub1"));
     assert!(
         machine
@@ -393,6 +400,37 @@ fn an_apex_mail_domain_warns_and_yes_alone_is_not_enough() -> Check {
             .subdomains
             .contains_key(&("z1".to_owned(), "example.org".to_owned()))
     );
+
+    // Undoing at the apex warns about pre-existing records such as DMARC and requires typing the domain.
+    machine.changes.clear();
+    machine.said.clear();
+    let why = run(&mut machine, "--yes --mail-from none")
+        .err()
+        .unwrap_or_default();
+    assert!(machine.said.contains("DMARC"), "{}", machine.said);
+    assert!(why.contains("--yes alone does not confirm it"), "{why}");
+    assert!(machine.changes.is_empty());
+
+    machine.said.clear();
+    machine.answers = vec!["example.org"];
+    run(&mut machine, "--yes --mail-from none")?;
+    assert!(machine.mail.subdomains.is_empty());
+    assert_eq!(mail_mark(&machine), None);
+
+    // Take-away also names pre-existing apex records such as DMARC before deleting.
+    machine.answers = vec!["example.org"];
+    run(&mut machine, "--yes --mail-from signin@example.org")?;
+    machine.said.clear();
+    machine.answers = vec!["id.example.org"];
+    typed(&mut machine, "cloudflare take-away --without-backup")?;
+    assert!(
+        machine
+            .said
+            .contains("may also remove pre-existing records that fit, such as a DMARC record"),
+        "{}",
+        machine.said
+    );
+    assert!(machine.mail.subdomains.is_empty());
     Ok(())
 }
 
