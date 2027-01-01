@@ -32,6 +32,7 @@ use crate::machine::Machine;
 use crate::operator::{ANSWER_QUEUE, COMMAND_QUEUE};
 use crate::outbound::RangeUrl;
 use cloudflare::api::Failed;
+use cloudflare::mail::{self, MailPlan};
 use cloudflare::upload::{Own, Upload};
 use cloudflare::{Account, Storage};
 use guide::Guide;
@@ -103,7 +104,9 @@ usage: ident cloudflare deploy [flags]
   --name NAME          what people see the service called, in their password manager too; without one it is the address
   --near REGION        where its objects are made, for good: enam, weur and others, or any; a first deploy without it lists
                        them and asks
-  --mail-from ADDRESS  the sender of its mails, or none to send none; a first deploy without it sends none
+  --mail-from ADDRESS  the sender of its mails, or none to send none; a first deploy without it sends none. With Account,
+                       Email Sending: Edit on the token, it sets up a missing mail domain after showing its DNS records,
+                       and --mail-from none removes one that this command made
   --passwords SERVICE  on offers passwords, always with a one-time code, beside passkeys; none offers none, as does a first
                        deploy without it. When somebody sets a password, the first five digits of its hash go to a service
                        that lists leaked ones, never the password: for on that is api.pwnedpasswords.com. For another give
@@ -651,15 +654,24 @@ fn passwords(all: &Variables) -> String {
     )
 }
 
-fn plan(
-    asked: &Asked,
-    found: &Found,
-    all: &Variables,
+struct Proposed<'a> {
+    all: &'a Variables,
     link: bool,
-    place: Option<&Place>,
+    place: Option<&'a Place>,
     backs: bool,
-    commit: Option<&str>,
-) -> String {
+    commit: Option<&'a str>,
+    mail: &'a MailPlan,
+}
+
+fn plan(asked: &Asked, found: &Found, proposed: &Proposed<'_>) -> String {
+    let Proposed {
+        all,
+        link,
+        place,
+        backs,
+        commit,
+        mail,
+    } = *proposed;
     let text = |variable: Variable| all.get(variable.name()).map_or("", String::as_str);
     let account = found.account.as_ref().map_or_else(
         || "not asked, since CLOUDFLARE_API_TOKEN is not set".to_owned(),
@@ -759,6 +771,7 @@ fn plan(
     if before.is_some_and(|before| before.contains_key(sender)) && !all.contains_key(sender) {
         lines.push("It sends no mail from now on: nobody can recover by mail, and nobody is told by mail of a recovery, a changed address, a sign-in from a new browser or a last day that is near. A mail that still waits is not sent.".to_owned());
     }
+    lines.extend(mail.lines());
     let ranges = Variable::BreachRangeUrl.name();
     if before.is_some_and(|before| before.contains_key(ranges)) && !all.contains_key(ranges) {
         lines.push("No page offers a password from now on, the sign-in page included: whoever has a password and no passkey cannot sign in there, an administrator too. This command cannot see who that is, so ask people to add a passkey first. Their passwords stay stored, and the server still takes one with its code from a program: whoever's password others may know has to remove it under Your account.".to_owned());
@@ -912,6 +925,11 @@ fn deploy_to(
     if let Some(account) = &found.account {
         unclaimed(machine, account, asked, &host)?;
     }
+    let before_vars = main.map(|main| &main.variables);
+    let mail = match &found.account {
+        Some(account) => MailPlan::look(machine, account, before_vars, &all)?,
+        None => MailPlan::default(),
+    };
     if main.is_none() {
         all.insert(MADE_BY.to_owned(), BY_DEPLOY.to_owned());
     }
@@ -919,20 +937,23 @@ fn deploy_to(
     let place = place(machine, asked, &found, &host)?;
     let sealed = place.is_some() || all.contains_key(Variable::ExportTo.name());
     let backs = sealed && found.bucket != Storage::Off;
-    machine.say(&plan(
-        asked,
-        &found,
-        &all,
+    let proposed = Proposed {
+        all: &all,
         link,
-        place.as_ref(),
+        place: place.as_ref(),
         backs,
-        commit.as_deref(),
-    ));
+        commit: commit.as_deref(),
+        mail: &mail,
+    };
+    machine.say(&plan(asked, &found, &proposed));
     if !asked.dry_run && !asked.yes {
         let answer = machine.ask("\nGo on? [y/N]").unwrap_or_default();
         if !matches!(answer.as_str(), "y" | "Y" | "yes") {
             return Err("Nothing was changed. (--yes answers beforehand.)".to_owned());
         }
+    }
+    if !asked.dry_run {
+        mail.confirm_apex(machine)?;
     }
     // one that nobody can have set up is not well yet, and has no version to go back to
     let running = found.main.as_ref().filter(|main| !main.linkless());
@@ -960,11 +981,11 @@ fn deploy_to(
     build(machine)?;
     let offered = format!("Passwords are {}.", passwords(&all));
     let own = Own {
-        variables: all,
+        variables: all.clone(),
         backs,
         restoring: false,
     };
-    let (hasher, main) = read(machine, target, own)?;
+    let (hasher, mut main) = read(machine, target, own)?;
     let Some(account) = found.account.as_ref().filter(|_| !asked.dry_run) else {
         for one in [hasher, main] {
             let shown = one.shown()?;
@@ -979,7 +1000,109 @@ fn deploy_to(
     upload(machine, account, &hasher, secrets)?;
     stores(machine, account, &found, backs)?;
     let domain = Claim::of(&host, asked);
+    let before_sender = found
+        .main
+        .as_ref()
+        .and_then(|main| main.variables.get(Variable::MailFrom.name()).cloned());
+    let mut final_marks = mail.keep_marks.clone();
+    match &mail.make {
+        mail::Make::Create {
+            domain,
+            zone,
+            pending,
+            ..
+        } => {
+            let mut prep_marks = mail.old_marks.clone();
+            prep_marks.extend(final_marks.iter().cloned());
+            let mut prep_vars = all.clone();
+            match &before_sender {
+                Some(old) => {
+                    prep_vars.insert(Variable::MailFrom.name().to_owned(), old.clone());
+                }
+                None => {
+                    prep_vars.remove(Variable::MailFrom.name());
+                }
+            }
+            if !*pending {
+                let mut with_pending = prep_marks.clone();
+                with_pending.push(mail::Mark {
+                    domain: domain.clone(),
+                    zone: zone.clone(),
+                    id: None,
+                });
+                mail::write_marks(&mut prep_vars, &with_pending);
+                main.own.variables = prep_vars.clone();
+                upload(
+                    machine,
+                    account,
+                    &main,
+                    keks.take().map(|given| (given, MAIN)),
+                )?;
+            }
+            machine.say(&format!("Setting up the mail domain {domain} ..."));
+            let tag = match mail::create_subdomain(machine, account, zone, domain) {
+                Ok(tag) => tag,
+                Err(why) => {
+                    let refused = matches!(why, Failed::Refused { .. });
+                    let mut err = mail::create_failed(domain, why);
+                    if refused {
+                        mail::write_marks(&mut prep_vars, &prep_marks);
+                        main.own.variables = prep_vars;
+                        if let Err(revert_why) = upload(machine, account, &main, None) {
+                            err.push_str(&format!(
+                                "\n\nThe pending mark for {domain} could not be removed either: {revert_why}"
+                            ));
+                        }
+                    }
+                    return Err(err);
+                }
+            };
+            let what = format!("Setting up DNS records for the mail domain {domain}");
+            step(machine, &what, |machine| {
+                mail::fix_dns(machine, account, zone, &tag)
+            })?;
+            final_marks.push(mail::Mark {
+                domain: domain.clone(),
+                zone: zone.clone(),
+                id: Some(tag),
+            });
+        }
+        mail::Make::Finish { domain, zone, tag } => {
+            let what = format!("Setting up DNS records for the mail domain {domain}");
+            step(machine, &what, |machine| {
+                mail::fix_dns(machine, account, zone, tag)
+            })?;
+            final_marks.push(mail::Mark {
+                domain: domain.clone(),
+                zone: zone.clone(),
+                id: Some(tag.clone()),
+            });
+        }
+        mail::Make::None
+        | mail::Make::AlreadyThere(_)
+        | mail::Make::NoRight(_)
+        | mail::Make::NoZone(_)
+        | mail::Make::LeftAlone(_) => {}
+    }
+
+    let mut serving_vars = all.clone();
+    if mail.remove.is_empty() {
+        mail::write_marks(&mut serving_vars, &final_marks);
+    } else {
+        let mut with_old = mail.old_marks.clone();
+        with_old.extend(final_marks.iter().cloned());
+        mail::write_marks(&mut serving_vars, &with_old);
+    }
+    main.own.variables = serving_vars;
     upload_main(machine, account, &main, keks, &domain)?;
+
+    if !mail.remove.is_empty() {
+        mail.remove_all(machine, account)?;
+        let mut clean_vars = all;
+        mail::write_marks(&mut clean_vars, &final_marks);
+        main.own.variables = clean_vars;
+        upload(machine, account, &main, None)?;
+    }
     let updated = running.map(|main| Updated {
         host: &host,
         before,

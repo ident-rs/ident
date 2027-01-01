@@ -1,4 +1,5 @@
 pub(crate) mod api;
+pub(in crate::deploy) mod mail;
 pub(super) mod objects;
 pub(super) mod status;
 pub(super) mod take_away;
@@ -254,6 +255,37 @@ impl Account {
 
     fn delete(&self, machine: &mut impl Machine, path: &str) -> Result<(), Failed> {
         self.send(machine, Method::Delete, path, &Body::None)
+    }
+
+    fn id(&self) -> &str {
+        &self.id
+    }
+
+    fn zone_get<T: DeserializeOwned>(
+        &self,
+        machine: &mut impl Machine,
+        path: &str,
+    ) -> Result<T, Failed> {
+        call(machine, &self.token, Method::Get, path, &Body::None)
+    }
+
+    fn zone_post<T: DeserializeOwned>(
+        &self,
+        machine: &mut impl Machine,
+        path: &str,
+        body: &Body<'_>,
+    ) -> Result<T, Failed> {
+        call(machine, &self.token, Method::Post, path, body)
+    }
+
+    fn zone_send(
+        &self,
+        machine: &mut impl Machine,
+        method: Method,
+        path: &str,
+        body: &Body<'_>,
+    ) -> Result<(), Failed> {
+        send(machine, &self.token, method, path, body)
     }
 
     pub(super) fn put_secret(

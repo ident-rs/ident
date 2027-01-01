@@ -8,6 +8,7 @@ use super::super::restore::{CLOSE, LEFT};
 use super::super::{
     BUCKET, HASHER, MAIN, Variables, domain_of, domains_unread, served_host, settings, step,
 };
+use super::mail::LeavingMail;
 use super::upload::Domain;
 use super::{Account, Queue};
 use crate::config::Variable;
@@ -19,8 +20,9 @@ usage: ident cloudflare take-away [flags]
   --settings FILE      takes the address and the account from this file, where no flag gives them
   --account ID         the Cloudflare account, when you have several
   --without-backup     do not ask for the last backup in ~/ident-backup/<address>: what is in none is lost
-Deletes the deployment with every account, for good. It first sees that you have the last backup, and asks for
-your secret line, to see that your keys files open and have every key. Then it asks you to type the address.
+Deletes the deployment with every account, for good, and removes a mail domain that this command made. It first sees that
+you have the last backup, and asks for your secret line, to see that your keys files open and have every key. Then it asks
+you to type the address.
 The bucket with the backups and the folder ~/ident-backup stay.";
 
 const NOTHING: &str = "Nothing was changed.";
@@ -57,6 +59,7 @@ impl Leaving {
 struct There {
     host: String,
     domain: Option<Domain>,
+    mail: LeavingMail,
     queues: Vec<Queue>,
     main: Option<Variables>,
     keks: Vec<u32>,
@@ -84,6 +87,11 @@ pub(crate) fn take_away(machine: &mut impl Machine, asked: &Leaving) -> Result<(
         _ => None,
     };
     let now = machine.now();
+    let kept_mail = if there.mail.kept.is_empty() {
+        String::new()
+    } else {
+        format!("\n{}", there.mail.kept.join("\n"))
+    };
     machine.say(&format!(
         "
 Account       {account}
@@ -92,7 +100,7 @@ Last backup   {}
 
 This deletes, for good:
   {}
-{}",
+{}{kept_mail}",
         there.host,
         there.saved(backup.as_ref(), now),
         names.join("\n  "),
@@ -115,7 +123,7 @@ This deletes, for good:
     })?;
     machine.say(&format!(
         "
-Done: nothing of the deployment at https://{} is left but its backups. The bucket {BUCKET} stays, and nothing deletes old backups from it any more: empty and delete it in the dashboard under R2 to be rid of them. If you have its folder in ~/ident-backup, that stays too, and a new deployment at this address takes its keys. For new ones, move the folder away first.{left}",
+Done: nothing of the deployment at https://{} is left but its backups. The bucket {BUCKET} stays, and nothing deletes old backups from it any more: empty and delete it in the dashboard under R2 to be rid of them. If you have its folder in ~/ident-backup, that stays too, and a new deployment at this address takes its keys. For new ones, move the folder away first.{kept_mail}{left}",
         there.host
     ));
     Ok(())
@@ -160,8 +168,10 @@ impl There {
         let hashing = hashing.unwrap_or_default();
         let queues = account.own_queues(machine)?;
         let domain = account.domain(machine, &host).map_err(domains_unread)?;
+        let mail = LeavingMail::look(machine, account, main.as_ref())?;
         Ok(Self {
             domain: domain.filter(|one| one.service == MAIN),
+            mail,
             host,
             queues,
             main,
@@ -181,6 +191,7 @@ impl There {
             .domain
             .as_ref()
             .map(|_| format!("the domain {}, with its DNS record", self.host));
+        let mail = self.mail.names();
         let main = self
             .main
             .as_ref()
@@ -190,6 +201,7 @@ impl There {
         let hasher = self.hashes().then(|| format!("the Worker {HASHER}"));
         domain
             .into_iter()
+            .chain(mail)
             .chain(main)
             .chain(queues)
             .chain(hasher)
@@ -286,6 +298,8 @@ impl There {
             let path = format!("workers/domains/{}", domain.id);
             step(machine, &what, |machine| account.delete(machine, &path))?;
         }
+        // the mail domain goes before the Worker, since the mark goes with the Worker
+        self.mail.delete(machine, account)?;
         for queue in &self.queues {
             for reader in queue.readers() {
                 let what = format!("Taking a reader off the queue {}", queue.name);

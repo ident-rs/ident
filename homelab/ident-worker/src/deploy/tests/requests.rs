@@ -188,6 +188,9 @@ impl Fake {
         *left -= usize::from(instead.is_some());
         let said = match (method, body) {
             ("GET", None) => self.got(path),
+            ("POST", Some(body)) if path.ends_with("/email/sending/subdomains/preview") => {
+                self.mail_preview(path, body)
+            }
             ("POST", Some(body)) if path.contains("/messages") => self.posted(path, body),
             _ if instead.is_some() => None,
             _ => self.changed(method, path, body.unwrap_or("{}"), &request),
@@ -246,6 +249,9 @@ impl Fake {
         if path == "accounts?per_page=50" {
             let one = r#"[{"id":"a1","name":"Ada","type":"standard"}]"#;
             return Some(good(self.accounts.unwrap_or(one)));
+        }
+        if let Some(said) = self.mail_got(path) {
+            return Some(said);
         }
         let path = path.strip_prefix("accounts/a1/")?;
         if let Some(host) = path.strip_prefix("workers/domains?hostname=") {

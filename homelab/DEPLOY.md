@@ -41,6 +41,7 @@ The command reaches your account with a token. [Make one](https://dash.cloudflar
 | Account | Workers Scripts | Edit |
 | Account | Queues | Edit |
 | Account | Workers R2 Storage | Edit |
+| Account | Email Sending | Edit *(only if you want deploy to set up and remove the mail domain)* |
 | Zone | Workers Routes | Edit |
 
 Cloudflare's template "Edit Cloudflare Workers" lacks Queues. Whoever has the token can replace or delete the deployment, so give it an end and keep it like a password.
@@ -102,7 +103,9 @@ Each member is the flag of that name, with `_` for `-`; `./ident cloudflare depl
 
 Without mail, you hand over each invitation and recovery link yourself, and nobody is told of a recovery, a changed address or a sign-in from a new browser. Some applications refuse a person whose address is not confirmed: an administrator confirms it under People, Account.
 
-To turn it on, first onboard the sender's domain in the dashboard: Compute, Email Service, Email Sending. Then run `./ident cloudflare deploy --mail-from signin@id.example.org` and send yourself an invitation as a test. `--mail-from none` turns it off.
+Run `./ident cloudflare deploy --mail-from signin@id.example.org` and send yourself an invitation as a test. If the token has `Account, Email Sending: Edit` and the sender's domain is not onboarded yet, the command previews the missing DNS records, stops on any conflict with existing mail records, and sets up the domain after you confirm (at the apex of a domain, `--yes` alone is not enough, since SPF and DMARC there concern all mail of the domain). Without that permission, onboard the sender's domain yourself in the dashboard under Compute, Email Service, Email Sending first.
+
+`--mail-from none` turns mail off; both `--mail-from none` and `take-away` remove a mail domain that this command made, and leave one that was already there. Setting up the first mail domain of a zone also switches Email Sending on for that zone; removing the domain later does not switch that zone setting off.
 
 ### Passwords
 
