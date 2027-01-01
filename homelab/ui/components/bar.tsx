@@ -69,6 +69,6 @@ export const Bar = (given: Given) => {
     const mine = useMine(given);
     const [told, tell] = useState<Told | null>(null);
     const [leave] = useState(() => signingOut({ request, go, show: (state, fields) => tell(saidOut(state, fields)), again: () => location.reload() }));
-    useEffect(() => document.querySelector('#mine [aria-current]')?.scrollIntoView({ block: 'nearest' }), [here, mine]);
+    useEffect(() => { document.querySelector('#mine [aria-current]')?.scrollIntoView({ block: 'nearest' }); }, [here, mine]);
     return <><Links me={me} here={here} home={home} mine={mine}>{me !== null && <Button does={() => void leave(me.id)}>Sign out</Button>}</Links><Tell told={told} /></>;
 };

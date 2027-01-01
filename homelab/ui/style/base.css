@@ -114,7 +114,7 @@ input:focus-visible { outline-offset: 0; }
 @media print {
   .top, .tools, .skip, .screen, [role="status"], body::before, body::after { display: none !important; }
   body { display: block !important; min-height: 0 !important; }
-  main:has([data-part="codes"]:not([hidden])) > :is(h1, [role="alert"]), body:has(.sheet-head) main, .veil { display: none; }
+  main:has([data-part="codes"]:not([hidden])) > :is(h1, [role="alert"]), body:has(.sheet-head) main, .veil { display: none !important; }
   .ask { position: absolute; inset: 0 auto auto 0; width: 100%; max-height: none; padding: 0; border: 0; overflow: visible; }
 }
 @media (forced-colors: active) {

@@ -266,6 +266,8 @@ body main:has(#guide) > h1 { display: none; }
   & > div { display: flex; flex-wrap: wrap; align-items: center; gap: .25rem .75rem; padding: .4rem .5rem .4rem .8rem; }
   & p { flex: 1 1 12rem; margin: 0; overflow-wrap: anywhere; }
   &[data-type="working"] { animation: unseen .01s .6s backwards; }
+  /* or one that is over would wait for its animation */
+  &[data-ending-style] { display: none; }
   &[data-type="wrong"] { margin: 0; border-width: 0 0 1px .25rem; border-left-color: var(--bad); border-radius: 0; box-shadow: none; }
 }
 .told.bare {

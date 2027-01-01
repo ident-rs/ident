@@ -21,6 +21,8 @@ export const Long = ({ text, name, heading }: { text: string; name: string; head
     const less = (): void => {
         const box = place.current;
         turn(false);
+        // or its button would go until the size is measured again
+        know(true);
         if (box === null) return;
         // the browser keeps where the text was scrolled to
         box.scrollTop = 0;
