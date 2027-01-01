@@ -28,7 +28,7 @@ p256 = { workspace = true, features = ["ecdsa"] }
 p384 = { workspace = true, features = ["ecdsa"] }
 p521 = { version = "0.14", default-features = false, features = ["ecdsa"], optional = true }
 ecdsa = { version = "0.17", default-features = false, features = ["algorithm"] }
-ed25519-dalek.workspace = true
+ed25519-dalek = { workspace = true, features = ["zeroize"] }
 ml-dsa = { workspace = true, features = ["alloc", "rand_core", "zeroize"], optional = true }
 rsa = { workspace = true, features = ["pkcs1v15"] }
 rand_core = { workspace = true, optional = true }

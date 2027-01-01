@@ -197,13 +197,15 @@ fn okp(r: &Raw<'_>) -> Result<Key, Error> {
     if r.crv.as_deref().ok_or_else(malformed)? != "Ed25519" {
         return Err(ErrorKind::UnsupportedAlg.into());
     }
-    let array = |b: &SecretBytes| <[u8; 32]>::try_from(b.expose()).map_err(|_| malformed());
-    let public = ed25519_dalek::VerifyingKey::from_bytes(&array(&field(r.x.as_deref(), 32)?)?)
-        .map_err(|_| malformed())?;
+    let x = field(r.x.as_deref(), 32)?;
+    let public = ed25519_dalek::VerifyingKey::try_from(x.expose()).map_err(|_| malformed())?;
     Ok(match r.d {
         None => Key::Public(Public::Ed25519(public)),
         Some(d) => {
-            let secret = ed25519_dalek::SigningKey::from_bytes(&array(&field(Some(d), 32)?)?);
+            let d = field(Some(d), 32)?;
+            // borrowed, since nothing would wipe a copy
+            let d = <&[u8; 32]>::try_from(d.expose()).map_err(|_| malformed())?;
+            let secret = ed25519_dalek::SigningKey::from_bytes(d);
             if secret.verifying_key() != public {
                 return Err(malformed());
             }

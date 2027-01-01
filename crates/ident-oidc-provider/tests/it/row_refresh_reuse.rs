@@ -363,6 +363,31 @@ fn a_replayed_code_after_a_refresh_was_issued_ends_the_family() -> Result {
 }
 
 #[test]
+fn a_replay_leaves_no_access_token_of_the_family_good() -> Result {
+    for by_code in [false, true] {
+        let mut r = Refreshing::public()?;
+        let code = r.code_for("openid offline_access")?;
+        let mut all = vec![tokens(&redeem_code(&mut r, &code)?)?];
+        for i in 0..2 {
+            let next = rotated(&mut r, &token(&all[i])?, LATER)?;
+            all.push(next);
+        }
+        assert_eq!(userinfo_status(&mut r, &all[2].access_token, LATER)?.0, 200);
+        let replay = if by_code {
+            redeem_code(&mut r, &code)?
+        } else {
+            r.rotate(&token(&all[0])?, None, LATER)?
+        };
+        assert_eq!(error_of(&replay), gone());
+        for (i, t) in all.iter().enumerate() {
+            let (status, _) = userinfo_status(&mut r, &t.access_token, LATER)?;
+            assert_eq!(status, 401, "access token {i}, by_code {by_code}");
+        }
+    }
+    Ok(())
+}
+
+#[test]
 fn a_replayed_code_with_its_first_token_live_turns_that_token_into_the_final_tombstone() -> Result {
     let mut r = Refreshing::public()?;
     let code = r.code_for("openid offline_access")?;
