@@ -25,7 +25,7 @@ An administrator opens `Applications`, chooses the application, and gives its ad
 | `role_claim` | `{"name": "role", "roles": [{"group": "family", "value": "editor"}]}` tells it the value of the person's first group there |
 | `pkce_optional` | `true` if it sends no PKCE challenge. Needs a secret |
 | `preauthorized` | `true`: people are not asked whether it may know their name, address and groups. Needs a secret |
-| `refresh` | `true`: it stays signed in by itself. With `preauthorized`, nobody is asked about that either |
+| `refresh` | `true`: it stays signed in by itself. Without a secret, refreshing rotates the token and ends its older opaque access token. With `preauthorized`, nobody is asked about that either |
 | `post_logout_redirect_uris` | where people come back to after a sign-out |
 | `backchannel_logout_uri` | where it is told of a [sign-out](#sign-out); add `"backchannel_logout_session_required": true` if its manual asks |
 | `device_grant` | `true`: [sign-in with a code](#televisions-and-command-lines) |
@@ -78,7 +78,7 @@ A group is there once it is made, or once a service or an application names it; 
 
 With `"passkey_only": true`, nobody gets into the application by password and code. Who is signed in that way is asked for the passkey, and then goes on. The same holds for a [sign-in with a code](#televisions-and-command-lines). Who has no passkey cannot enter, so let people add one first.
 
-When you set it, a sign-in that the application keeps with `refresh` ends at its next refresh if it began with a password. An access token that it already has is good until it expires, and a session that it keeps by itself goes on.
+When you set it, a sign-in that the application keeps with `refresh` ends at its next refresh if it began with a password (for an application without a secret, its last opaque access token ends at that refresh too). Another access token that it already has is good until it expires, and a session that it keeps by itself goes on.
 
 Before you go back to version 0.1.1, take `passkey_only` out of the file and deploy it: 0.1.1 refuses the whole file, and its command then changes nothing. Turn it off for the applications of the page too: 0.1.1 lets nobody into one that has it.
 
