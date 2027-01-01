@@ -1,8 +1,10 @@
-import { refused } from './api.ts';
+import { refused } from './answer.ts';
 import { faults, tidy } from './names.ts';
 import type { Names } from './names.ts';
-import { STEPS, stepping } from './steps.ts';
-import type { Ports, Presses as StepPresses, Step, View } from './steps.ts';
+import { taken } from './resume.ts';
+import type { Browser, Fields } from './saying.ts';
+import { enrolling, STEPS, stepping } from './steps.ts';
+import type { Acts, Ports, Presses as StepPresses, Seen, Step, View } from './steps.ts';
 
 export type State = Step | 'names' | 'inside' | 'password-only' | 'unsupported' | 'unlinked' | 'malformed' | 'gone';
 
@@ -38,5 +40,30 @@ export const founding = (token: string | null, ports: Ports<State>): Presses => 
                 return founded(answer.body);
             });
         },
+    };
+};
+
+export type Setup = Acts & { load: () => Promise<void>; open: (address: string) => void; show: (state: State, fields?: Fields) => void; found: (names: Names) => void };
+
+export const settingUp = (browser: Browser<Seen<State>>): Setup => {
+    const { way } = browser;
+    const token = tokenOf(location.href);
+    const { known, show, presses, acts } = enrolling<State, Presses>(browser, {
+        views: VIEWS,
+        linkOf: tokenOf,
+        // the link leaves the address once its names are taken
+        through: (put) => (state, fields) => {
+            put(state, fields);
+            if (state === 'founded') taken(location, history);
+        },
+        steps: (ports) => founding(token, ports),
+    });
+    return {
+        ...acts,
+        show,
+        load: async () => show(token === null ? (known === '' ? 'unlinked' : 'founded') : way === 'ready' ? 'names' : way),
+        // the link pasted into a tab that has the page open changes the fragment and loads nothing
+        open: (address) => { if (![null, token].includes(tokenOf(address))) location.reload(); },
+        found: (names) => void presses.found(names),
     };
 };

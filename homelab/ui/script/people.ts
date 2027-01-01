@@ -70,8 +70,6 @@ export const beginOf = (day: string): number | null => startOf(day, 0);
 /** That of the day after it. */
 export const endOf = (day: string): number | null => startOf(day, 1);
 
-/** What a field of a day says while it is half typed. */
-export const HALF = '?';
 /** Whether an end is to come, and the host takes it. */
 export const isAhead = (end: number | null): end is number => end !== null && end * 1000 > Date.now() && end <= 100_000_000_000;
 

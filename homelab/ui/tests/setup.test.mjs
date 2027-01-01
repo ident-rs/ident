@@ -1,9 +1,9 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { post } from '../script/api.ts';
 import { supported } from '../script/ceremony.ts';
-import { founding, tokenOf } from '../script/found.ts';
+import { founding, settingUp, tokenOf } from '../script/found.ts';
 import { faults, isLine, tidy } from '../script/names.ts';
+import { post, saysOf, states } from './single.mjs';
 
 const SETUP = '/api/v1/setup';
 const START = '/api/v1/enrol/passkey/start';
@@ -142,7 +142,13 @@ test('the names are judged as homelab/ident-accounts/src/names.rs judges them', 
     assert.deepEqual(tidy({ username: ' Ada', email: ' Ada@ID.Example ', name: ' A  B ' }), { username: 'Ada', email: 'Ada@id.example', name: 'A  B' });
 });
 
-test('a browser without the JSON forms of a registration is not supported', () => {
-    const whole = class { static parseCreationOptionsFromJSON() {} toJSON() {} };
-    assert.deepEqual([whole, undefined, class { toJSON() {} }, class { static parseCreationOptionsFromJSON() {} }].map(supported), [true, false, false, false]);
+test('a browser without the JSON forms of a registration and of a sign-in is not supported', () => {
+    const whole = class { static parseCreationOptionsFromJSON() {} static parseRequestOptionsFromJSON() {} toJSON() {} };
+    assert.deepEqual([whole, undefined, class { toJSON() {} }, class { static parseCreationOptionsFromJSON() {} toJSON() {} }, class { static parseRequestOptionsFromJSON() {} toJSON() {} }].map(supported), [true, false, false, false, false]);
+});
+
+test('the setup page says how to get a new link wherever it asks for one', async (t) => {
+    const { fixtures } = await import('../fixtures/setup.ts');
+    const says = saysOf(await states(t, 'setup', settingUp, fixtures));
+    for (const state of ['cookieless', 'gone', 'ended', 'unkept', 'unseen', 'replaced']) assert.match(says[state], /new .*: run ident cloudflare deploy --new-link, or ask the person who gave you the link\.$/, state);
 });

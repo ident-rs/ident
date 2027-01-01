@@ -85,7 +85,7 @@ const Groups = ({ shown, presses }: { shown: Shown; presses: Presses }) => {
             {asks !== null && (asks.act === 'remove'
                 ? <Question title={`Remove ${asks.name}?`} act="Remove the group" does={() => void presses.act('')} close={presses.close}><ul>{follows(shown, asks.name).map((one) => <li key={one}>{one}</li>)}</ul><p>This cannot be undone.</p></Question>
                 : <Naming key={asks.act} shown={shown} asks={asks} presses={presses} />)}
-            {shown.proof !== null && shown.me !== null && <Proof me={shown.me} says={shown.proof} prove={(typed) => void presses.prove(typed)} no={presses.no} />}
+            {shown.proof !== null && shown.me !== null && <Proof within={Dialog} me={shown.me} says={shown.proof} prove={(typed) => void presses.prove(typed)} no={presses.no} />}
             <Said said={shown.said} again={() => void presses.load()} />
         </>
     );

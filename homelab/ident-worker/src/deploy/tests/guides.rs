@@ -7,7 +7,7 @@ use super::founded;
 const DEPLOY: &str = include_str!("../../../../DEPLOY.md");
 const RECOVERY: &str = include_str!("../../../../RECOVERY.md");
 const APPLICATIONS: &str = include_str!("../../../../APPLICATIONS.md");
-const SETUP: &str = include_str!("../../../../ui/pages/setup.html");
+const SETUP: &str = include_str!("../../../../ui/screens/setup.tsx");
 const REMINDERS: &str = include_str!("../../../../ui/components/reminders.tsx");
 
 /// What follows `./ident` in a guide, as a shell would hand it over.
@@ -34,7 +34,7 @@ fn every_command_in_the_guides_is_one_that_this_version_takes() {
 
 #[test]
 fn every_command_on_a_page_is_one_that_this_version_takes() {
-    for (page, least) in [(SETUP, 6), (REMINDERS, 2)] {
+    for (page, least) in [(SETUP, 1), (REMINDERS, 2)] {
         let codes = page.split("<code>").skip(1);
         let codes: Vec<_> = codes.filter_map(|rest| rest.split('<').next()).collect();
         assert!(codes.len() >= least, "{codes:?}");

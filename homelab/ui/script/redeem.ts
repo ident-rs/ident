@@ -1,6 +1,7 @@
-import { refused } from './api.ts';
-import { STEPS, stepping } from './steps.ts';
-import type { Ports, Presses as StepPresses, Step, View } from './steps.ts';
+import { refused } from './answer.ts';
+import type { Browser, Fields } from './saying.ts';
+import { enrolling, STEPS, stepping } from './steps.ts';
+import type { Acts, Ports, Presses as StepPresses, Seen, Step, View } from './steps.ts';
 
 export type State = Step | 'ready' | 'inside' | 'password-only' | 'unsupported' | 'unlinked' | 'gone';
 
@@ -38,4 +39,28 @@ export const redeeming = (link: string | null, ports: Ports<State>): Presses => 
         await press(typed);
     };
     return { ...steps, passkey: open(steps.passkey), password: open(steps.password), redeem };
+};
+
+export type Linked = Acts & { load: () => Promise<void>; open: (address: string) => void; show: (state: State, fields?: Fields) => void };
+
+export const linked = (browser: Browser<Seen<State>>): Linked => {
+    const { way } = browser;
+    // the link stays in the address until it is spent, so that the page can be loaded again or opened in another browser
+    const link = linkOf(location.href);
+    const { known, show, presses, acts } = enrolling<State, Presses>(browser, {
+        views: VIEWS,
+        linkOf,
+        through: (put) => (state, fields) => put(state !== 'founded' ? state : way === 'password-only' && fields?.['device'] ? 'unsupported' : way, fields),
+        steps: (ports) => redeeming(link, ports),
+    });
+    return {
+        ...acts,
+        show,
+        load: async () => {
+            show(link === null && known === '' ? 'unlinked' : way);
+            if (link !== null && way !== 'unsupported' && way !== 'cookieless') await presses.redeem();
+        },
+        // another link pasted into a tab that has the page open changes the fragment and loads nothing
+        open: (address) => { if (![null, link].includes(linkOf(address))) location.reload(); },
+    };
 };

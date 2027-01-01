@@ -1,9 +1,9 @@
 /** @jsxImportSource react */
 import { Collapsible } from '@base-ui/react/collapsible';
-import { createContext, useId, useState } from 'react';
+import { createContext, useEffect, useId, useRef, useState } from 'react';
 import type { ReactNode } from 'react';
 import { Button } from './button.tsx';
-import { useHeaded } from './frame.tsx';
+import { headed, useHeaded } from './frame.tsx';
 
 /** One that is not `on` any more goes, with the button that was pressed. */
 export const Box = ({ on = true, children }: { on?: boolean; children: ReactNode }) => {
@@ -14,11 +14,17 @@ export const Box = ({ on = true, children }: { on?: boolean; children: ReactNode
 export const Line = ({ name, small, children }: { name: ReactNode; small?: string; children?: ReactNode }) => <div><div>{name}{small !== undefined && <small>{small}</small>}</div>{children}</div>;
 /** Things line by line, each with what can be done with it. */
 export const Lines = ({ all }: { all: readonly { id: string; name: ReactNode; small?: ReactNode; acts?: ReactNode }[] }) => <ul className="box">{all.map(({ id, name, small, acts }) => <li key={id}><div>{name}{small !== undefined && <small>{small}</small>}</div>{acts}</li>)}</ul>;
-/** A part of a page with its heading. That of one that `rests` takes the focus where the button that had it is gone. */
-export const Section = ({ title, rests = false, notes = [], children }: { title: string; rests?: boolean; notes?: readonly string[]; children?: ReactNode }) => {
-    const id = useId();
-    return <section aria-labelledby={id}><h2 id={id} tabIndex={-1} data-rests={rests || undefined}>{title}</h2>{notes.map((one) => <p key={one} className="note">{one}</p>)}{children}</section>;
+/** What the heading of a place has, which takes the focus of whoever comes there. */
+export const COMES = { id: 'comes', tabIndex: -1 } as const;
+/** A part of a page with its heading. That of one that `rests` takes the focus where the button that had it is gone, and that of one that `comes` the focus of whoever goes there. One stands `apart` from what is before it. */
+export const Section = ({ title, rests = false, comes = false, apart = false, notes = [], children }: { title: ReactNode; rests?: boolean; comes?: boolean; apart?: boolean; notes?: readonly string[]; children?: ReactNode }) => {
+    const own = useId();
+    const id = comes ? COMES.id : own;
+    return <section className={apart ? 'apart' : undefined} aria-labelledby={id}><h2 id={id} tabIndex={-1} data-rests={rests || undefined}>{title}</h2>{notes.map((one) => <p key={one} className="note">{one}</p>)}{children}</section>;
 };
+/** What holds a form or a text with a title: `Dialog` over the page, or `Step` in the place of what the page had. */
+export type Within = (held: { title: ReactNode; held?: boolean; close?: () => void; children: ReactNode }) => ReactNode;
+export const Step: Within = ({ title, children }) => <Section comes title={title}>{children}</Section>;
 /** A few things by name, with the word for none. */
 export const Names = <T extends { id: string }>({ all, none, each }: { all: readonly T[]; none: string; each: (one: T) => ReactNode }) =>
     (all.length === 0 ? <p className="note">{none}</p> : <ul className="box">{all.map((one) => <li key={one.id}>{each(one)}</li>)}</ul>);
@@ -35,12 +41,15 @@ export const Value = ({ name, value, copy }: { name: string; value: string; copy
 export const Facts = ({ all, short = false }: { all: readonly { name: string; lines: readonly ReactNode[] }[]; short?: boolean }) => <dl className={short ? undefined : 'facts'}>{all.map(({ name, lines }) => <div key={name}><dt>{name}</dt>{lines.map((line, n) => <dd key={n}>{line}</dd>)}</div>)}</dl>;
 /** Opens what something stands in, so that it can take the focus. */
 export const Unfold = createContext(() => {});
-/** What is seldom needed. It opens by itself for something in it that is wrong, and then stays open. */
-export const Fold = ({ name, small = '', must = false, children }: { name: string; small?: string; must?: boolean; children: ReactNode }) => {
+/** What is seldom needed. It opens by itself for something in it that is wrong, and then stays open. One that is not `on` any more goes, with what had the focus in it. */
+export const Fold = ({ name, small = '', must = false, on = true, children }: { name: string; small?: string; must?: boolean; on?: boolean; children: ReactNode }) => {
     const [open, turn] = useState(must);
+    const held = useRef(false);
+    useEffect(() => { if (!on && held.current && document.activeElement === document.body) headed(); }, [on]);
     if (must && !open) turn(true);
+    if (!on) return null;
     return (
-        <Collapsible.Root className="fold" open={open} onOpenChange={turn}>
+        <Collapsible.Root className="fold" open={open} onOpenChange={turn} onFocus={() => { held.current = true; }} onBlur={({ relatedTarget }) => { if (relatedTarget !== null) held.current = false; }}>
             <Collapsible.Trigger className="quiet">{name}{small !== '' && <small>{small}</small>}</Collapsible.Trigger>
             <Collapsible.Panel keepMounted><Unfold value={() => turn(true)}>{children}</Unfold></Collapsible.Panel>
         </Collapsible.Root>

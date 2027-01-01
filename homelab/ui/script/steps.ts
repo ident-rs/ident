@@ -1,14 +1,12 @@
-import { member, post } from './api.ts';
+import { member, posting } from './answer.ts';
 import type { Answer } from './api.ts';
-import { created, enrol, labelOf } from './ceremony.ts';
-import type { standing } from './ceremony.ts';
-import { keeping, list } from './codes.ts';
-import { neverKept } from './kept.ts';
-import { carrying, holding } from './key.ts';
+import { enrol, labelOf } from './ceremony.ts';
+import type { Way } from './ceremony.ts';
 import { isLine } from './names.ts';
 import { confirmed, isPassword, offered } from './offer.ts';
 import { codeOf } from './proof.ts';
-import { byId, emptied, filled, headed, hush, only, say } from './say.ts';
+import { sayingOf } from './saying.ts';
+import type { Browser, Fields, Saying } from './saying.ts';
 import { time } from './when.ts';
 
 /** `founded` is an enrolment that is open, and `unkept` one that was over when the device had made its passkey. */
@@ -44,8 +42,6 @@ export type Step =
     | 'unreachable'
     | 'failed';
 
-export type Fields = Readonly<Record<string, string>>;
-
 export type View = 'passkey' | 'key' | 'codes' | 'over' | 'none';
 
 export const STEPS: Partial<Record<Step, View>> = {
@@ -72,7 +68,7 @@ export const STEPS: Partial<Record<Step, View>> = {
     unseen: 'over',
 };
 
-export const GOING: readonly string[] = ['sending', 'waiting', 'checking'];
+const GOING: readonly string[] = ['sending', 'waiting', 'checking'];
 const CALM: readonly string[] = [...GOING, 'key-copied', 'codes', 'copied', 'done'];
 const SILENT: readonly string[] = ['ready', 'names', 'founded', 'key', 'mailed'];
 // the ends of an enrolment that is done: a page loaded again then has no link, and no name
@@ -161,95 +157,119 @@ export const stepping = <S extends string>(ports: Ports<S>): Presses & { opened:
     };
 };
 
-export const entered = (id: string): string => (byId(id) as HTMLInputElement).value;
+/** What is shown only once. It is here as long as its view is, and gone with it. `past` is what became of the older `ways` to sign in. */
+export type Once = { key: string; uri: string; codes: readonly string[]; past: string; ways: string };
+const NONE: Once = { key: '', uri: '', codes: [], past: '', ways: '' };
 
-const mark = (wrong: readonly string[]): void => {
-    for (const input of document.querySelectorAll('main input')) input.setAttribute('aria-invalid', String(wrong.includes(input.id)));
+/** What a page shows on which a way to sign in is set up. */
+export type Seen<S extends string> = {
+    said: Saying<S | Step>;
+    view: string;
+    /** Whether somebody has come here from another view, so that the focus goes along. */
+    moved: boolean;
+    way: Way;
+    whose: string;
+    until: string;
+    /** A link for another device sets no password and gives no recovery codes. */
+    device: boolean;
+    /** Whether the older ways to sign in are asked about, and whether they are kept. */
+    older: boolean;
+    keep: boolean;
+    once: Once;
+    wrong: readonly string[];
+    going: boolean;
+    /** Whether a password or a code that is typed stays. */
+    keeps: boolean;
 };
 
-const whose = (): string => byId('whose').querySelector('[data-field]')?.textContent ?? '';
+type Views<S extends string> = Partial<Record<S | Step, string>>;
 
-const box = (): HTMLInputElement => byId('remove') as HTMLInputElement;
+/** The page before its script knows more. */
+export const begun = <S extends string>(state: S, view: string, way: Way = 'ready'): Seen<S> => ({ said: sayingOf<S | Step>(state, {}, [], [state]), view, moved: false, way, whose: '', until: '', device: false, older: false, keep: false, once: NONE, wrong: [], going: false, keeps: true });
 
-// in the tab's own history, so that the page still has it when it is loaded again
-const named = (username: string, recovery: boolean, keep: boolean): void => {
-    history.replaceState({ username, recovery, keep }, '');
-    filled(byId('whose'), { username });
-    byId('whose').hidden = false;
-    byId('older').hidden = !recovery;
-    box().checked = !keep;
+export const seenOf = <S extends string>(before: Seen<S>, views: Views<S>, state: S | Step, fields: Fields = {}): Seen<S> => {
+    const view = views[state] ?? before.view;
+    // what is shown only once stands in `once` alone
+    const { key = '', uri = '', codes = '', ...told } = fields;
+    const said = sayingOf(state, told, CALM, SILENT);
+    const going = GOING.includes(state);
+    const { username = '', until = '', past = '', ways = '' } = told;
+    return {
+        ...before,
+        said,
+        view,
+        moved: said.is !== 'wrong' && before.view !== '' && view !== before.view,
+        ...(username !== '' && { whose: username, until, device: fields['device'] === 'yes', older: fields['recovery'] === 'yes' }),
+        once: state === 'key' ? { ...NONE, key, uri } : state === 'codes' ? { ...NONE, codes: codes.split(' '), past, ways } : view === before.view ? before.once : NONE,
+        going,
+        keeps: going || state === 'check',
+    };
 };
 
-const keeps = (username: string): boolean => member(history.state, 'username') === username && member(history.state, 'keep') === true;
-
-export const showing = <S extends string>(views: Partial<Record<S | Step, string>>, linkOf: (address: string) => string | null = () => null) => (state: S | Step, fields: Fields = {}): void => {
-    if (fields['username']) {
-        // a link for another device sets no password and gives no recovery codes
-        const device = fields['device'] === 'yes';
-        byId('by-password').hidden = device;
-        for (const within of [document, ...Array.from(document.querySelectorAll('template'), ({ content }) => content)]) only(within, 'cause', device ? 'device' : 'other');
-        if (device) headed(byId('adding'));
-        filled(byId('until'), fields);
-        byId('until').hidden = !fields['until'];
-        named(fields['username'], fields['recovery'] === 'yes', keeps(fields['username']));
-    }
-    const main = byId('main');
-    const view = views[state];
-    const opens = view !== undefined && main.dataset['view'] !== undefined && main.dataset['view'] !== view;
-    if (view !== undefined) {
-        main.dataset['view'] = view;
-        for (const part of document.querySelectorAll<HTMLElement>('[data-part]')) part.hidden = part.dataset['part'] !== view;
-    }
-    for (const button of document.querySelectorAll('main button[type="submit"]')) button.setAttribute('aria-disabled', String(GOING.includes(state)));
-    if (!GOING.includes(state) && state !== 'check') emptied();
-    if (DONE.includes(state)) history.replaceState(null, '', location.pathname);
-    // no cookie comes back by itself, so without a link the page is opened anew when it is loaded again
-    if (state === 'cookieless' && linkOf(location.href) === null) {
-        history.replaceState(null, '');
-        filled(byId('whose'), {});
-    }
-    if (state === 'key') holding(fields);
-    else if (main.dataset['view'] !== 'key') holding({});
-    if (state === 'codes') {
-        list(fields['codes'] ?? '', whose());
-        only(document, 'past', fields['past'] ?? '');
-        only(document, 'ways', ...(fields['ways'] ?? '').split(' '));
-    }
-    if (opens) document.getElementById(`${view}-heading`)?.focus();
-    if (SILENT.includes(state)) hush();
-    else say(CALM.includes(state) ? 'status' : 'alert', state, fields);
+/** What the buttons of the steps do. */
+export type Acts = {
+    passkey: () => void;
+    password: (typed: string) => void;
+    code: (typed: string) => void;
+    /** Whether the older ways to sign in stay. */
+    keep: (yes: boolean) => void;
+    back: () => void;
+    copy: (what: 'key' | 'codes', text: string) => void;
+    kept: () => void;
+    /** Drops what is shown only once, and what is typed. */
+    forget: () => void;
+};
+type Setting<S extends string, P> = {
+    views: Views<S>;
+    linkOf?: (address: string) => string | null;
+    /** What the page does with a state before it shows it. */
+    through?: (show: Ports<S>['show']) => Ports<S>['show'];
+    steps: (ports: Ports<S>) => P;
 };
 
-export const world = <S extends string>(show: Ports<S>['show'], linkOf: (address: string) => string | null = () => null): Ports<S> => {
-    const told = member(history.state, 'username');
+/** The steps on a page. The name and the choice stand in the tab's own history, so that the page still has them when it is loaded again. */
+export const enrolling = <S extends string, P extends Presses>({ draw, request, created, copy, lead, way }: Browser<Seen<S>>, { views, linkOf = () => null, through = (show) => show, steps }: Setting<S, P>): { known: string; show: Ports<S>['show']; presses: P; acts: Acts } => {
+    const noted = (name: string): unknown => member(history.state, name);
+    const keeps = (username: string): boolean => noted('username') === username && noted('keep') === true;
+    const told = noted('username');
     const known = typeof told === 'string' ? told : '';
-    if (known !== '') named(known, member(history.state, 'recovery') === true, keeps(known));
-    box().addEventListener('change', () => named(whose(), true, !box().checked));
+    let seen: Seen<S> = { ...begun('' as S, '', way), whose: known, older: known !== '' && noted('recovery') === true, keep: keeps(known) };
+    const note = (): void => history.replaceState({ username: seen.whose, recovery: seen.older, keep: seen.keep }, '');
+    const put = (now: Seen<S>): void => draw((seen = now));
+    const show = through((state, fields = {}) => {
+        seen = seenOf(seen, views, state, fields);
+        if (fields['username']) {
+            seen = { ...seen, keep: keeps(seen.whose) };
+            note();
+        }
+        if (DONE.includes(state)) history.replaceState(null, '', location.pathname);
+        // no cookie comes back by itself, so without a link the page is opened anew when it is loaded again
+        if (state === 'cookieless' && linkOf(location.href) === null) {
+            history.replaceState(null, '');
+            seen = { ...seen, whose: '' };
+        }
+        put(seen);
+    });
+    if (known !== '') note();
     // the link that skips to the content, and the way back from it, show an entry of the history that does not have the name
-    addEventListener('popstate', () => {
-        const username = whose();
-        if (username !== '' && linkOf(location.href) === null) named(username, !byId('older').hidden, !box().checked);
-    });
-    return { known, request: post, credentials: created, mark, asked: () => !byId('older').hidden, keep: () => !byId('older').hidden && !box().checked, show };
-};
-
-export const without = (way: ReturnType<typeof standing>): void => {
-    byId('passkey').hidden = way === 'password-only' || way === 'unsupported';
-    (byId('by-password') as HTMLDetailsElement).open = way === 'password-only';
-};
-
-export const sent = (form: string, press: () => Promise<void>): void =>
-    byId(form).addEventListener('submit', (event) => {
-        event.preventDefault();
-        void press().then(() => document.querySelector<HTMLElement>('main [aria-invalid="true"]')?.focus());
-    });
-
-export const driven = ({ passkey, password, code }: Presses, show: (state: Step) => void): void => {
-    sent('passkey', () => passkey(labelOf(navigator)));
-    sent('pair', () => password(entered('password')));
-    sent('confirming', () => code(entered('otp')));
-    byId('no-key').addEventListener('click', () => show('founded'));
-    carrying(show);
-    neverKept();
-    keeping(show, () => location.assign('/login?new'));
+    addEventListener('popstate', () => { if (seen.whose !== '' && linkOf(location.href) === null) note(); });
+    const presses = steps({ known, request: posting(request), credentials: created, mark: (wrong) => { seen = { ...seen, wrong }; }, asked: () => seen.older, keep: () => seen.older && seen.keep, show });
+    return {
+        known,
+        show,
+        presses,
+        acts: {
+            passkey: () => void presses.passkey(labelOf(navigator)),
+            password: (typed) => void presses.password(typed),
+            code: (typed) => void presses.code(typed),
+            keep: (keep) => {
+                put({ ...seen, keep });
+                note();
+            },
+            back: () => show('founded'),
+            copy: (what, text) => void copy(text).then(() => show(what === 'key' ? 'key-copied' : 'copied'), () => show(what === 'key' ? 'key-uncopied' : 'uncopied')),
+            kept: () => lead('/login?new'),
+            forget: () => put({ ...seen, once: NONE, keeps: false }),
+        },
+    };
 };

@@ -3,20 +3,18 @@ import { Checkbox } from '@base-ui/react/checkbox';
 import { Field as Base } from '@base-ui/react/field';
 import { Fieldset } from '@base-ui/react/fieldset';
 import { Form as BaseForm } from '@base-ui/react/form';
-import { Radio } from '@base-ui/react/radio';
-import { RadioGroup } from '@base-ui/react/radio-group';
 import { useEffect, useId, useRef, useState } from 'react';
-import type { ReactNode, Ref } from 'react';
+import type { ReactNode, Ref, RefObject } from 'react';
 import { flushSync } from 'react-dom';
-import { HALF } from '../script/people.ts';
+import { HALF } from '../script/when.ts';
 import { Button, Send } from './button.tsx';
 
 /** The focus goes to the first of what is wrong, once it is drawn. */
-export const attend = (): void => void setTimeout(() => document.querySelector<HTMLElement>('#half :is([aria-invalid="true"], [data-wrong]), :is(.ask, #own) [aria-invalid="true"]')?.focus());
+export const attend = (): void => void setTimeout(() => document.querySelector<HTMLElement>('#half :is([aria-invalid="true"], [data-wrong]), :is(.ask, #own, #single) [aria-invalid="true"]')?.focus());
 
-export const Form = ({ send, children }: { send: () => void; children: ReactNode }) => <BaseForm onSubmit={(event) => { event.preventDefault(); send(); attend(); }}>{children}</BaseForm>;
+export const Form = ({ send, children }: { send: () => void; children: ReactNode }) => <BaseForm method="post" onSubmit={(event) => { event.preventDefault(); send(); attend(); }}>{children}</BaseForm>;
 
-type Kind = 'name' | 'text' | 'line' | 'email' | 'address' | 'lines' | 'list' | 'password' | 'fresh' | 'code';
+type Kind = 'name' | 'text' | 'line' | 'email' | 'address' | 'lines' | 'list' | 'username' | 'own-email' | 'own-name' | 'capitals' | 'password' | 'fresh' | 'code';
 const KINDS = {
     name: { type: 'text', autoComplete: 'off', autoCapitalize: 'none', spellCheck: false, className: 'mono' },
     text: { type: 'text', autoComplete: 'off' },
@@ -25,6 +23,10 @@ const KINDS = {
     address: { type: 'text', inputMode: 'url', autoComplete: 'off', autoCapitalize: 'none', spellCheck: false, placeholder: 'https://', className: 'mono' },
     lines: { render: <textarea rows={3} />, autoCapitalize: 'none', spellCheck: false, className: 'mono' },
     list: { render: <textarea rows={8} />, autoCapitalize: 'none', spellCheck: false, className: 'mono long' },
+    username: { type: 'text', autoComplete: 'username', autoCapitalize: 'none', spellCheck: false, 'aria-required': true },
+    'own-email': { type: 'email', autoComplete: 'email', 'aria-required': true },
+    'own-name': { type: 'text', autoComplete: 'name', 'aria-required': true },
+    capitals: { type: 'text', autoComplete: 'off', autoCapitalize: 'characters', spellCheck: false, 'aria-required': true },
     password: { type: 'password', autoComplete: 'current-password', 'aria-required': true },
     fresh: { type: 'password', autoComplete: 'new-password', autoCapitalize: 'none', spellCheck: false, 'aria-required': true },
     code: { type: 'text', inputMode: 'numeric', autoComplete: 'one-time-code', 'aria-required': true },
@@ -42,9 +44,12 @@ export const Wrong = ({ says }: { says: string }) => {
 };
 /** Two fields side by side, as long as there is room. */
 export const Pair = ({ children }: { children: ReactNode }) => <div className="pair">{children}</div>;
-/** A label, its field and its rule. What is wrong is not `invalid` to Base UI, whose form would not send it again; `true` marks the field without a word. `enter` is what the key does instead of sending the form, and `beside` the field stand its buttons. A field whose place says what it is has a label that is `unseen`, and a password is `clear` as long as somebody wants to read it. */
-export const Field = ({ label, unseen = false, hint, rule, wrong = '', kind, clear = false, most, value, type, enter, beside, ref }: { label: string; unseen?: boolean; hint?: string; rule?: string; wrong?: string | boolean; kind: Kind; clear?: boolean; most?: number; value: string; type: (to: string) => void; enter?: () => void; beside?: ReactNode; ref?: Ref<HTMLInputElement> }) => {
-    const field = <Base.Control {...KINDS[kind]} {...(clear && { type: 'text' })} ref={ref} maxLength={most} aria-invalid={(wrong !== '' && wrong !== false) || undefined} value={value} onValueChange={type} onKeyDown={(event) => { if (enter !== undefined && event.key === 'Enter') { event.preventDefault(); enter(); } }} />;
+/** A label, its field and its rule. What is wrong is not `invalid` to Base UI, whose form would not send it again; `true` marks the field without a word. `enter` is what the key does instead of sending the form, and `beside` the field stand its buttons. A field whose place says what it is has a label that is `unseen`, and a password is `clear` as long as somebody wants to read it. One that has to be typed `again` takes the focus, for each new thing that is given there. */
+export const Field = ({ label, unseen = false, hint, rule, wrong = '', kind, clear = false, most, value, type, enter, beside, again, ref }: { label: string; unseen?: boolean; hint?: string; rule?: string; wrong?: string | boolean; kind: Kind; clear?: boolean; most?: number; value: string; type: (to: string) => void; enter?: () => void; beside?: ReactNode; again?: object | undefined; ref?: RefObject<HTMLInputElement | null> }) => {
+    const own = useRef<HTMLInputElement>(null);
+    const at = ref ?? own;
+    useEffect(() => { if (again !== undefined) at.current?.focus(); }, [again]);
+    const field = <Base.Control {...KINDS[kind]} {...(clear && { type: 'text' })} ref={at} maxLength={most} aria-invalid={(wrong !== '' && wrong !== false) || undefined} value={value} onValueChange={type} onKeyDown={(event) => { if (enter !== undefined && event.key === 'Enter') { event.preventDefault(); enter(); } }} />;
     return (
         <Base.Root className="one">
             <Base.Label className={unseen ? 'unseen' : undefined}>{label}</Base.Label>
@@ -65,7 +70,7 @@ export const useLeft = (drop: () => void): void => {
     }, []);
 };
 /** A new password, which its button shows until the form is sent or the field is emptied. */
-export const Fresh = ({ label, rule, wrong, busy, value, type, children }: { label: string; rule: string; wrong: string; busy: boolean; value: string; type: (to: string) => void; children: ReactNode }) => {
+export const Fresh = ({ label, rule, wrong, busy, value, type, children }: { label: string; rule: string; wrong: string; busy: boolean; value: string; type: (to: string) => void; children?: ReactNode }) => {
     const [clear, show] = useState(false);
     useEffect(() => { if (value === '') show(false); }, [value]);
     useEffect(() => {
@@ -116,7 +121,7 @@ export const Tick = ({ name, on, some = false, busy = false, wrong = false, turn
     <Checkbox.Root className="tickbox" aria-label={name} aria-invalid={wrong || undefined} checked={on} indeterminate={some} disabled={busy} onCheckedChange={turn}><Checkbox.Indicator className="ticked" /></Checkbox.Root>
 );
 /** Something that is so or not. */
-export const Whether = ({ label, small, mono = false, missing = false, on, turn }: { label: string; small?: string; mono?: boolean; missing?: boolean; on: boolean; turn: (to: boolean) => void }) => (
+export const Whether = ({ label, small, mono = false, missing = false, on, turn }: { label: string; small?: ReactNode; mono?: boolean; missing?: boolean; on: boolean; turn: (to: boolean) => void }) => (
     <label className="whether"><Tick on={on} turn={turn} /><span><span className={mono ? 'mono' : undefined}>{label}</span>{small && <small className={missing ? 'missing' : undefined}>{small}</small>}</span></label>
 );
 /** Fields that belong together. */
@@ -126,14 +131,6 @@ export const Several = <T extends string>({ label, options, picked, pick, wrong 
     <Group label={label}>
         <div className="several">{options.map(({ id, name }, n) => <label key={id} className="whether"><Tick wrong={wrong !== '' && n === 0} on={picked.includes(id)} turn={(on) => pick(options.map((one) => one.id).filter((one) => (one === id ? on : picked.includes(one))))} /><span>{name}</span></label>)}</div>
         <Wrong says={wrong} />
-    </Group>
-);
-/** One of two or three, each with what it means. One of many is `long`, and scrolls. */
-export const Either = <T extends string>({ label, long = false, options, value, pick }: { label: string; long?: boolean; options: readonly { id: T; name: string; small?: string }[]; value: T; pick: (to: T) => void }) => (
-    <Group label={label}>
-        <RadioGroup className={long ? 'box picks' : 'box'} aria-label={label} value={value} onValueChange={pick}>
-            {options.map(({ id, name, small }) => <label key={id} className="whether"><Radio.Root className="tickbox round" value={id}><Radio.Indicator className="ticked" /></Radio.Root><span>{name}{small !== undefined && <small>{small}</small>}</span></label>)}
-        </RadioGroup>
     </Group>
 );
 /** What a list is searched for. Enter sends no form around it. The label is `shown` where the list has no other. */

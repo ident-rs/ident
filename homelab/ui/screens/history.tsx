@@ -1,5 +1,6 @@
 import { Box, Dot, Facts, Fold, Line, Value } from '../components/box.tsx';
 import { Button } from '../components/button.tsx';
+import { Dialog } from '../components/dialog.tsx';
 import { Day, Pair, Select } from '../components/field.tsx';
 import { Frame } from '../components/frame.tsx';
 import { Link } from '../components/link.tsx';
@@ -93,7 +94,7 @@ const History = ({ shown, presses }: Given) => (
     <>
         <Frame label="History" acts={shown.is === 'ready' && <Button busy={shown.working} does={() => void presses.sheet()}>Export as CSV</Button>} list={<All shown={shown} presses={presses} />}
             opened={shown.is === 'ready' && shown.open !== null ? { at: hashOf(shown.open), title: title(shown, shown.one), back: hashOf(null), children: <Opened key={shown.open} shown={shown} presses={presses} /> } : null} />
-        {shown.proof !== null && shown.me !== null && <Proof me={shown.me} says={shown.proof} strict={shown.strict} prove={(typed) => void presses.prove(typed)} no={presses.no} />}
+        {shown.proof !== null && shown.me !== null && <Proof within={Dialog} me={shown.me} says={shown.proof} strict={shown.strict} prove={(typed) => void presses.prove(typed)} no={presses.no} />}
         <Said said={shown.said} again={() => void presses.load()} />
     </>
 );

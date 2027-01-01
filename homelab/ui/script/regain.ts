@@ -1,8 +1,9 @@
-import { refused } from './api.ts';
+import { refused } from './answer.ts';
 import { isEmail } from './names.ts';
 import { address } from './proof.ts';
-import { STEPS, stepping } from './steps.ts';
-import type { Ports, Presses as StepPresses, Step, View } from './steps.ts';
+import type { Browser, Fields } from './saying.ts';
+import { enrolling, STEPS, stepping } from './steps.ts';
+import type { Acts, Ports, Presses as StepPresses, Seen, Step, View } from './steps.ts';
 
 export type State = Step | 'ready' | 'inside' | 'password-only' | 'unsupported' | 'unmatched' | 'mailed';
 
@@ -44,5 +45,20 @@ export const regaining = (ports: Ports<State>): Presses => {
                 return 'refusal' in answer ? refused<State>(answer.refusal, {}) : ['mailed'];
             });
         },
+    };
+};
+
+export type Recovering = Acts & { load: () => Promise<void>; open: () => void; show: (state: State, fields?: Fields) => void; regain: (identifier: string, code: string) => void; mail: (email: string) => void };
+
+export const recovering = (browser: Browser<Seen<State>>): Recovering => {
+    const { known, show, presses, acts } = enrolling<State, Presses>(browser, { views: VIEWS, steps: regaining });
+    return {
+        ...acts,
+        show,
+        // the code that opened the steps is spent, so a page that is loaded again goes on with them
+        load: async () => show(known === '' ? browser.way : 'founded'),
+        open: () => {},
+        regain: (identifier, code) => void presses.regain(identifier, code),
+        mail: (email) => void presses.mail(email),
     };
 };

@@ -1,10 +1,10 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { post } from '../script/api.ts';
 import { founding } from '../script/found.ts';
 import { isPassword, keyOf } from '../script/offer.ts';
 import { codeOf, lacking, pairOf } from '../script/proof.ts';
 import { signIn } from '../script/sign-in.ts';
+import { post } from './single.mjs';
 
 const LOGIN = '/api/v1/login/pair';
 const START = '/api/v1/enrol/pair/start';

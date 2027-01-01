@@ -6,8 +6,8 @@ import type { Drawn } from '../script/logo.ts';
 import { badge, pictured } from '../script/picture.ts';
 import type { Made } from '../script/picture.ts';
 import type { Picture } from '../script/prose.ts';
-import { dropping } from '../script/say.ts';
 import { Choice } from './button.tsx';
+import { dropping } from './drag.tsx';
 import { Choose, Wrong } from './field.tsx';
 import { Across, Mark } from './mark.tsx';
 

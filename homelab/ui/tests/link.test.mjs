@@ -1,12 +1,10 @@
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
-import { join } from 'node:path';
 import { test } from 'node:test';
-import { post } from '../script/api.ts';
 import * as setup from '../script/found.ts';
 import * as link from '../script/redeem.ts';
 import * as recover from '../script/regain.ts';
 import { labelOf, standing } from '../script/ceremony.ts';
+import { drawing, inSight, opened, post, saysOf, settled, states, wordsOf } from './single.mjs';
 
 const REDEEM = '/api/v1/links/redeem';
 const CODE = '/api/v1/recover/code';
@@ -41,137 +39,71 @@ const over = (t, answers) => {
     return { seen, ports };
 };
 
-const opened = (t, href) => {
-    class Template {
-        content = { querySelectorAll: () => [] };
-    }
-    const nodes = new Map();
-    const node = (id) => {
-        const listeners = {};
-        const slot = { dataset: { field: 'username' } };
-        const made = Object.assign(id.startsWith('say-') ? new Template() : {}, { listeners, dataset: {}, addEventListener: (type, heard) => (listeners[type] = heard) });
-        for (const name of ['setAttribute', 'removeAttribute', 'replaceChildren', 'focus', 'blur']) made[name] = () => {};
-        made.slot = slot;
-        made.querySelectorAll = () => (id === 'whose' ? [slot] : []);
-        made.querySelector = () => made.querySelectorAll()[0] ?? null;
-        return made;
-    };
-    const byId = (id) => nodes.get(id) ?? nodes.set(id, node(id)).get(id);
-    const heard = [];
-    // a fragment that is followed or pasted makes an entry of the history with no state
-    byId.follow = (hash) => {
-        location.hash = hash;
-        history.state = null;
-        for (const type of ['popstate', 'hashchange']) for (const [to, run] of heard) if (to === type) run({});
-    };
-    byId.unload = () => {
-        heard.length = 0;
-        delete byId('main').dataset.view;
-        byId('whose').slot.textContent = '';
-    };
-    const world = {
-        HTMLTemplateElement: Template,
-        PublicKeyCredential: class { static parseCreationOptionsFromJSON() {} toJSON() {} },
-        addEventListener: (...listener) => heard.push(listener),
-        document: { documentElement: { dataset: {} }, getElementById: byId, querySelector: () => null, querySelectorAll: () => [], importNode: (content) => content },
-        history: { state: null, replaceState: (state, _, to = '') => ((history.state = state), to !== '' && (location.href = new URL(to, location.href).href)) },
-        location: Object.assign(new URL(href), { reload: () => {} }),
-    };
-    const before = Object.keys(world).map((name) => [name, Object.getOwnPropertyDescriptor(globalThis, name)]);
-    t.after(() => before.forEach(([name, was]) => (was ? Object.defineProperty(globalThis, name, was) : delete globalThis[name])));
-    for (const [name, value] of Object.entries(world)) Object.defineProperty(globalThis, name, { value, configurable: true });
-    return byId;
-};
-
 test('the link page redeems its link as it loads, and keeps it in the address until the enrolment is done', async (t) => {
     const { seen } = over(t, { [REDEEM]: json({ username: 'ada' }) });
-    const byId = opened(t, `https://id.example/link#${LINK}`);
-    const { show } = await import('../script/link.ts');
-    assert.equal(byId('main').dataset.view, 'passkey');
-    await new Promise(setImmediate);
+    const { load } = opened(t, `https://id.example/link#${LINK}`);
+    const page = await load(link.linked);
     assert.deepEqual([seen.sent, location.hash], [[[REDEEM, { token: LINK }]], `#${LINK}`]);
-    assert.deepEqual([byId('whose').slot.textContent, byId('whose').hidden, byId('older').hidden], ['ada', false, true]);
-    assert.equal(byId('until').hidden, true);
-    show('ended');
+    assert.deepEqual([page.seen.view, page.seen.whose, page.seen.older, page.seen.until], ['passkey', 'ada', false, '']);
+    page.presses.show('ended');
     assert.equal(location.hash, `#${LINK}`);
-    show('done');
+    page.presses.show('done');
     assert.deepEqual([location.href, history.state], ['https://id.example/link', null]);
 });
 
 test('the link of another device offers no password, asks for no new recovery codes, and stops where only a password would do', async (t) => {
     over(t, { [REDEEM]: json({ username: 'ada', device: true, until: 1_790_000_000 }) });
-    const byId = opened(t, `https://id.example/link#${LINK}`);
-    byId('adding').dataset.heading = 'Add this device';
-    const words = ['other', 'device'].map((cause) => ({ dataset: { cause } }));
-    document.querySelectorAll = (selector) => (selector === 'template' ? [{ content: { querySelectorAll: () => words } }] : []);
-    await import('../script/link.ts?device');
-    await new Promise(setImmediate);
-    assert.deepEqual([byId('by-password').hidden, byId('main').dataset.view, words.map(({ hidden }) => hidden)], [true, 'passkey', [true, false]]);
-    assert.deepEqual([document.title, byId('until').hidden], ['Add this device', false]);
-    document.documentElement.dataset.passwords = '';
-    delete PublicKeyCredential.parseCreationOptionsFromJSON;
-    const { show } = await import('../script/link.ts?bare');
-    show('founded', { username: 'ada', device: 'yes' });
-    assert.equal(byId('alert').dataset.say, 'unsupported');
+    const { load } = opened(t, `https://id.example/link#${LINK}`);
+    const { page, draw } = await drawing('link');
+    const { seen: one } = await load(link.linked);
+    assert.equal(page.heading(one), 'Add this device');
+    assert.match(wordsOf(draw(one)), /^This adds a device to your account at this service as ada\. .*This link works once, until /);
+    assert.doesNotMatch(draw(one), /Use a password instead/);
+    const bare = await load(link.linked, { way: 'password-only' });
+    assert.equal(bare.seen.said.state, 'unsupported');
 });
 
-test('the sign-in page says once that somebody signed out, and goes on for whoever is signed in when it is loaded again', async (t) => {
-    const asked = t.mock.method(globalThis, 'fetch', json({}));
-    const byId = opened(t, 'https://id.example/login?out');
-    const went = [];
-    location.replace = (to) => went.push(to);
-    PublicKeyCredential.parseRequestOptionsFromJSON = () => {};
-    await import('../script/login.ts');
-    await new Promise(setImmediate);
-    assert.deepEqual([byId('status').dataset.say, location.href, asked.mock.callCount(), went], ['out', 'https://id.example/login', 0, []]);
-    await import('../script/login.ts?again');
-    await new Promise(setImmediate);
-    assert.deepEqual([asked.mock.calls.map(({ arguments: [path] }) => path), went], [['/api/v1/account'], ['/']]);
-});
-
-test('a password that was refused stays in its field, and its code does not', async (t) => {
-    let answer = problem('rejected', 400);
-    t.mock.method(globalThis, 'fetch', async () => answer());
-    const byId = opened(t, 'https://id.example/login?out');
-    document.querySelectorAll = (selector) => (selector === '[data-secret]' ? [byId('password'), byId('code')] : []);
-    PublicKeyCredential.parseRequestOptionsFromJSON = () => {};
-    await import('../script/login.ts?refused');
-    const tried = async () => {
-        Object.assign(byId('identifier'), { value: 'ada' });
-        Object.assign(byId('password'), { value: 'correct horse battery' });
-        Object.assign(byId('code'), { value: '123456' });
-        byId('pair').listeners.submit({ preventDefault: () => {} });
-        await new Promise(setImmediate);
-        return [byId('alert').dataset.say, byId('password').value, byId('code').value];
-    };
-    assert.deepEqual(await tried(), ['unmatched', 'correct horse battery', '']);
-    answer = problem('busy', 503);
-    assert.deepEqual(await tried(), ['busy', '', '']);
-});
-
-test('a sign-out is said in a browser without passkeys too', async (t) => {
-    const byId = opened(t, 'https://id.example/login?out');
-    document.documentElement.dataset.passwords = '';
-    delete PublicKeyCredential.parseCreationOptionsFromJSON;
-    await import('../script/login.ts?without');
-    assert.deepEqual([byId('status').dataset.say, byId('by-passkey').hidden, byId('by-password').open], ['out', true, true]);
+test('a link that gives recovery codes says so where its answer is lost, and the link of another device does not', async (t) => {
+    over(t, { [REDEEM]: json({ username: 'ada' }) });
+    const { load } = opened(t, `https://id.example/link#${LINK}`);
+    const { draw } = await drawing('link');
+    for (const [fields, want] of [[{}, true], [{ device: 'yes' }, false]]) {
+        const page = await load(link.linked);
+        page.presses.show('founded', { username: 'ada', ...fields });
+        for (const state of ['unmailed', 'lost', 'unseen']) {
+            page.presses.show(state);
+            assert.equal(/make new recovery codes under Your account/.test(wordsOf(draw(page.seen))), want, `${state} ${want}`);
+        }
+    }
 });
 
 test('a link page without its link shows no form and sends nothing', async (t) => {
     const { seen } = over(t, {});
-    const byId = opened(t, `https://id.example/link#${LINK.slice(1)}`);
-    await import('../script/link.ts?without');
-    assert.deepEqual([byId('main').dataset.view, byId('alert').dataset.say, seen.sent], ['none', 'unlinked', []]);
+    const page = await opened(t, `https://id.example/link#${LINK.slice(1)}`).load(link.linked);
+    assert.deepEqual([page.seen.view, page.seen.said.state, seen.sent], ['none', 'unlinked', []]);
 });
 
 test('a link in a browser without cookies is not redeemed, and shows no form', async (t) => {
     const { seen } = over(t, {});
-    const byId = opened(t, `https://id.example/link#${LINK}`);
-    const agent = Object.getOwnPropertyDescriptor(globalThis, 'navigator');
-    t.after(() => Object.defineProperty(globalThis, 'navigator', agent));
-    Object.defineProperty(globalThis, 'navigator', { value: { userAgent: '', cookieEnabled: false }, configurable: true });
-    await import('../script/link.ts?cookieless');
-    assert.deepEqual([byId('main').dataset.view, byId('alert').dataset.say, seen.sent], ['none', 'cookieless', []]);
+    const page = await opened(t, `https://id.example/link#${LINK}`).load(link.linked, { way: 'cookieless' });
+    assert.deepEqual([page.seen.view, page.seen.said.state, seen.sent], ['none', 'cookieless', []]);
+});
+
+test('a page that is left holds neither recovery codes nor a key nor what was typed', async (t) => {
+    over(t, {});
+    for (const [name, acts] of [['link', link.linked], ['recover', recover.recovering], ['setup', setup.settingUp]]) {
+        const page = await opened(t, `https://id.example/${name}`).load(acts);
+        for (const [state, shown] of [['codes', { codes: 'AAAAAA BBBBBB' }], ['key', { key: 'JBSW Y3DP', uri: uri('ada') }]]) {
+            page.presses.show(state, shown);
+            assert.match(JSON.stringify(page.seen.once), /AAAAAA|JBSW/, name);
+            page.presses.forget();
+            assert.doesNotMatch(JSON.stringify(page.seen), /AAAAAA|JBSW/, name);
+            assert.equal(page.seen.keeps, false, name);
+        }
+        page.presses.show('codes', { codes: 'AAAAAA' });
+        page.presses.show('done');
+        assert.doesNotMatch(JSON.stringify(page.seen), /AAAAAA/, `${name}: gone with its view`);
+    }
 });
 
 test('a link leads to a passkey, with codes only when some are issued', async (t) => {
@@ -362,110 +294,83 @@ test('a start that names nobody goes no further', async (t) => {
 
 test('a recovery page loaded again goes on with the steps a code opened, also after the skip link', async (t) => {
     const { seen } = over(t, { [CODE]: json({ username: 'ada', recovery: true }), '/api/v1/enrol/pair/finish': json({}) });
-    const byId = opened(t, 'https://id.example/recover');
-    Object.assign(byId('older'), { hidden: true });
-    byId('identifier').value = 'ada';
-    byId('recovery-code').value = TYPED;
-    await import('../script/recover.ts');
-    assert.equal(byId('main').dataset.view, 'start');
-    byId('by-code').listeners.submit({ preventDefault: () => {} });
-    await new Promise(setImmediate);
-    assert.deepEqual([byId('main').dataset.view, byId('remove').checked], ['passkey', true]);
-    byId('remove').checked = false;
-    byId('remove').listeners.change();
-
-    byId.follow('#main');
-    byId.unload();
-    byId('older').hidden = true;
-    byId('remove').checked = true;
-    await import('../script/recover.ts?again');
-    assert.deepEqual([seen.sent.length, byId('main').dataset.view, byId('whose').slot.textContent, byId('older').hidden, byId('remove').checked], [1, 'passkey', 'ada', false, false]);
-    byId('otp').value = '123456';
-    byId('confirming').listeners.submit({ preventDefault: () => {} });
-    await new Promise(setImmediate);
+    const { load, follow } = opened(t, 'https://id.example/recover');
+    const first = await load(recover.recovering);
+    assert.equal(first.seen.view, 'start');
+    first.presses.regain('ada', TYPED);
+    await settled();
+    assert.deepEqual([first.seen.view, first.seen.older, first.seen.keep], ['passkey', true, false]);
+    first.presses.keep(true);
+    follow('#main');
+    const again = await load(recover.recovering);
+    assert.deepEqual([seen.sent.length, again.seen.view, again.seen.whose, again.seen.older, again.seen.keep], [1, 'passkey', 'ada', true, true]);
+    again.presses.code('123456');
+    await settled();
     assert.deepEqual(seen.sent.at(-1), ['/api/v1/enrol/pair/finish', { code: '123456', keep: true }]);
 });
 
 test('a recovery without the cookie begins anew when the page is loaded again, since its code is spent', async (t) => {
     const { seen } = over(t, { [CODE]: json({ username: 'ada', recovery: true }), [START]: problem('cookieless', 400) });
-    const byId = opened(t, 'https://id.example/recover');
-    byId('identifier').value = 'ada';
-    byId('recovery-code').value = TYPED;
-    await import('../script/recover.ts?cookieless');
-    byId('by-code').listeners.submit({ preventDefault: () => {} });
-    await new Promise(setImmediate);
+    const { load, follow } = opened(t, 'https://id.example/recover');
+    const first = await load(recover.recovering);
+    first.presses.regain('ada', TYPED);
+    await settled();
     assert.equal(history.state.username, 'ada');
-    byId('passkey').listeners.submit({ preventDefault: () => {} });
-    await new Promise(setImmediate);
-    assert.deepEqual([seen.sent.at(-1)[0], byId('main').dataset.view, byId('alert').dataset.say, history.state], [START, 'none', 'cookieless', null]);
-
-    byId.follow('#main');
-    byId.unload();
-    await import('../script/recover.ts?cookieless-again');
-    assert.deepEqual([seen.sent.length, byId('main').dataset.view], [2, 'start']);
+    first.presses.passkey();
+    await settled();
+    assert.deepEqual([seen.sent.at(-1)[0], first.seen.view, first.seen.said.state, history.state], [START, 'none', 'cookieless', null]);
+    follow('#main');
+    assert.equal((await load(recover.recovering)).seen.view, 'start');
+    assert.equal(seen.sent.length, 2);
 });
 
 test('a link page without the cookie keeps its choice while the address has the link, and names nobody without it', async (t) => {
     over(t, { [REDEEM]: json({ username: 'ada', recovery: true }), [START]: problem('cookieless', 400) });
-    const byId = opened(t, `https://id.example/link#${LINK}`);
-    const press = async (name) => {
-        byId.unload();
-        await import(`../script/link.ts?${name}`);
-        await new Promise(setImmediate);
-        byId('passkey').listeners.submit({ preventDefault: () => {} });
-        await new Promise(setImmediate);
-        assert.equal(byId('alert').dataset.say, 'cookieless');
+    const { load, follow } = opened(t, `https://id.example/link#${LINK}`);
+    const press = async () => {
+        const page = await load(link.linked);
+        page.presses.passkey();
+        await settled();
+        assert.equal(page.seen.said.state, 'cookieless');
     };
-    await press('sent-none');
+    await press();
     assert.deepEqual([location.hash, history.state], [`#${LINK}`, { username: 'ada', recovery: true, keep: false }]);
-    byId.follow('#main');
-    await press('sent-none-again');
+    follow('#main');
+    await press();
     assert.equal(history.state, null);
 });
 
 test('a link page keeps the name after the skip link, sees that its enrolment was replaced, and starts anew with another link', async (t) => {
     let username = 'ada';
     const { seen } = over(t, { [REDEEM]: () => json({ username })(), [OFFER]: json({ uri: uri('grace') }) });
-    const byId = opened(t, `https://id.example/link#${LINK}`);
-    const load = async (name) => {
-        byId.unload();
-        await import(`../script/link.ts?${name}`);
-        await new Promise(setImmediate);
-    };
-    await load('first');
-    byId.follow('#main');
-    await load('second');
-    assert.deepEqual([seen.sent.length, byId('main').dataset.view, byId('whose').slot.textContent], [1, 'passkey', 'ada']);
+    const { load, follow, seen: tab } = opened(t, `https://id.example/link#${LINK}`);
+    await load(link.linked);
+    follow('#main');
+    const second = await load(link.linked);
+    assert.deepEqual([seen.sent.length, second.seen.view, second.seen.whose], [1, 'passkey', 'ada']);
+    second.presses.password('correct horse battery');
+    await settled();
+    assert.deepEqual([seen.sent.at(-1)[0], second.seen.view, second.seen.whose], [OFFER, 'over', 'ada']);
 
-    byId('password').value = 'correct horse battery';
-    byId('pair').listeners.submit({ preventDefault: () => {} });
-    await new Promise(setImmediate);
-    assert.deepEqual([seen.sent.at(-1)[0], byId('main').dataset.view, byId('whose').slot.textContent], [OFFER, 'over', 'ada']);
-
-    byId.follow(`#${LINK}`);
+    follow(`#${LINK}`);
     assert.equal(history.state, null);
+    second.presses.open(location.href);
+    assert.equal(tab.loads, 1);
     username = 'eve';
-    await load('third');
-    assert.deepEqual([byId('main').dataset.view, byId('whose').slot.textContent], ['passkey', 'eve']);
+    const third = await load(link.linked);
+    assert.deepEqual([third.seen.view, third.seen.whose], ['passkey', 'eve']);
 });
 
 test('a link page loaded again keeps the choice for its account, and another account is asked anew', async (t) => {
     let username = 'ada';
     over(t, { [REDEEM]: () => json({ username, recovery: true })() });
-    const byId = opened(t, `https://id.example/link#${LINK}`);
-    const load = async (name) => {
-        byId.unload();
-        byId('remove').checked = true;
-        await import(`../script/link.ts?${name}`);
-        await new Promise(setImmediate);
-        return byId('remove').checked;
-    };
-    assert.equal(await load('asks'), true);
-    byId('remove').checked = false;
-    byId('remove').listeners.change();
-    assert.equal(await load('asks-again'), false);
+    const { load } = opened(t, `https://id.example/link#${LINK}`);
+    const first = await load(link.linked);
+    assert.equal(first.seen.keep, false);
+    first.presses.keep(true);
+    assert.equal((await load(link.linked)).seen.keep, true);
     username = 'eve';
-    assert.equal(await load('asks-another'), true);
+    assert.equal((await load(link.linked)).seen.keep, false);
 });
 
 test('a mail that is asked for has one answer', async (t) => {
@@ -489,13 +394,20 @@ test('a link is an id, a dot and a secret, and the whole fragment', () => {
     for (const rest of ['', '#', `#token=${LINK}`, `#${LINK}A`, `#${LINK.slice(1)}`, `#${LINK.replace('.', '')}`, `?${LINK}`]) assert.equal(link.linkOf(at + rest), null, rest);
 });
 
-for (const [name, first, { VIEWS }] of [['setup', 'names', setup], ['link', 'ready', link], ['recover', 'ready', recover]]) {
-    test(`the ${name} page has a text for each state but those that only open a part, and a part for each view`, async () => {
-        const text = ['pages/' + name, 'parts/enrolment', 'parts/key', 'parts/codes'].map((file) => readFileSync(join(import.meta.dirname, '..', `${file}.html`), 'utf8')).join('');
+const PARTS = { passkey: /<button[^>]*>Make a passkey</, key: />Add this key to your authenticator app</, codes: />Keep your recovery codes</, over: /href="\/login[^"]*"[^>]*>Sign in</, start: />Use this code</, mailed: /role="status">/, names: />Create my/ };
+for (const [name, first, acts, { VIEWS }] of [['setup', 'names', setup.settingUp, setup], ['link', 'ready', link.linked, link], ['recover', 'ready', recover.recovering, recover]]) {
+    test(`the ${name} page says each state but those that only open a part, and shows the part of each view`, async (t) => {
         const { fixtures } = await import(`../fixtures/${name}.ts`);
-        const found = (pattern) => [...text.matchAll(pattern)].map((m) => m[1]).sort();
+        const all = await states(t, name, acts, { ...fixtures, ...Object.fromEntries(['failed', 'lost'].map((state) => [state, { reference: 'abcdefghijkl' }])) });
         const silent = [first, 'founded', 'key', ...(name === 'recover' ? ['mailed'] : [])];
-        assert.deepEqual([...silent, ...found(/<template id="say-([a-z-]+)">/g)].sort(), Object.keys(fixtures).sort());
-        assert.deepEqual([...found(/ data-part="([a-z]+)"/g), 'none'].sort(), [...new Set(Object.values(VIEWS))].sort());
+        for (const [state, said] of Object.entries(saysOf(all))) assert.equal(said === '', silent.includes(state), `${state}: ${said}`);
+        for (const [state, one] of Object.entries(all)) {
+            const html = inSight(one.html);
+            const view = VIEWS[state];
+            for (const [part, has] of Object.entries(PARTS)) if (!['over', 'mailed'].includes(part)) assert.equal(has.test(html), view === undefined ? has.test(html) : part === view, `${state} ${part}`);
+            if (view === 'over') assert.match(html, PARTS.over, state);
+            assert.doesNotMatch(html, /<style|<script/, state);
+        }
+        for (const state of ['failed', 'lost']) assert.match(saysOf(all)[state], /Reference: abcdefghijkl$/, state);
     });
 }

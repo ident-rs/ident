@@ -24,8 +24,8 @@ ident_crate(
         "//homelab:DEPLOY.md",
         "//homelab:RECOVERY.md",
         "//homelab/ui:components/reminders.tsx",
-        "//homelab/ui:pages/setup.html",
         "//homelab/ui:screens/account.tsx",
+        "//homelab/ui:screens/setup.tsx",
     ],
     deps = DEPS,
 )

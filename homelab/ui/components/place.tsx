@@ -1,11 +1,8 @@
 /** @jsxImportSource react */
 import { useEffect, useRef } from 'react';
 import type { ReactNode } from 'react';
-import { Box } from './box.tsx';
+import { Box, COMES } from './box.tsx';
 import { Choice } from './button.tsx';
-
-/** What the heading of a place has, which takes the focus of whoever comes there. */
-export const COMES = { id: 'comes', tabIndex: -1 } as const;
 
 /** A place of the page that a link of it leads to. The focus goes along once somebody has `moved`: to the heading of the place, or on the way back to the link of the tile that they went by. There is none where `at` is null. */
 export const Places = ({ at, moved, children }: { at: string | null; moved: boolean; children: ReactNode }) => {

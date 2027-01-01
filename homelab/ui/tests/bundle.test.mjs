@@ -43,12 +43,22 @@ test('the same files come from another folder, and the second time', async () =>
     assert.deepEqual(sums({ files: filesIn(out) }), sums(all));
 });
 
-test('a plain page is the same bytes without the screens, and loads nothing of them', async () => {
-    const plain = await built('plain');
-    assert.ok(plain.files.has('/login') && !plain.files.has('/groups'));
-    assert.deepEqual(sums(all).filter((sum) => sums(plain).includes(sum)), sums(plain));
-    const theirs = [...all.files.keys()].filter((path) => !plain.files.has(path) && path.startsWith('/ui/')).map((path) => path.split('/').pop()).sort();
-    for (const [path, { text }] of plain.files) for (const name of theirs) assert.ok(!text.includes(`/${name}`), `${path} names ${name}`);
+const ONE = ['/consent', '/device', '/link', '/login', '/recover', '/setup', '/sign-out'];
+
+test('a page has its first words and its button before a script runs, without a style', () => {
+    const first = {
+        '/login': /<p>Use your account at <strong data-service>this service<\/strong>\.<\/p><button[^>]*>Sign in with a passkey<.*>Use a password instead</,
+        '/link': /Set up your sign-in to <strong data-service>this service<\/strong>\..*<button[^>]*>Make a passkey</,
+        '/recover': /This is for a lost device.*<button[^>]*>Use this code</,
+        '/setup': /You become the first administrator.*<button[^>]*>Create my/,
+    };
+    for (const [page, want] of Object.entries(first)) assert.match(all.files.get(page).text, want, page);
+    for (const page of ONE) {
+        const { text } = all.files.get(page);
+        const ids = [...text.matchAll(/ id="([^"]+)"/g)].map((one) => one[1]);
+        assert.deepEqual(ids.filter((id, n) => ids.indexOf(id) !== n), [], `${page}: no id stands twice`);
+        assert.doesNotMatch(text, / style=|<style/, page);
+    }
 });
 
 test('the editor is a script of its own, which no page loads and the scripts ask for only by name', () => {
@@ -65,7 +75,7 @@ test('a page that is not the administrators\' loads neither their parts nor the 
     const holds = (text) => [...all.files].filter(([path, file]) => path.endsWith('.js') && file.text.includes(text)).map(([path]) => path);
     const [[react, ...more], theirs] = [holds('react.transitional.element'), holds('List of people')];
     assert.deepEqual([more, theirs.length > 0], [[], true]);
-    for (const page of ['/', '/account']) {
+    for (const page of ['/', '/account', ...ONE]) {
         assert.ok(scripts(page).includes(react), page);
         for (const path of scripts(page)) assert.ok(!/\/(?:admins|editor)\.js$/.test(path) && !theirs.includes(path), `${page} loads ${path}`);
     }
@@ -87,7 +97,7 @@ test('the lock has the versions that package.json asks for', () => {
 });
 
 const screen = (body, head = '') => `${head}\nimport { List } from '../components/list.tsx';\nexport const page = ({ rows }) => ${body};\n`;
-const check = (source) => strict('a.tsx', source, parseAst, (name) => (name === 'say' ? name : undefined));
+const check = (source) => strict('a.tsx', source, parseAst, (name) => (name === 'page' ? name : undefined));
 
 test('a screen holds our parts and words, and nothing else', () => {
     check(screen('<><List rows={rows} /><p>{rows.length} <strong>people</strong></p><ul>{rows.map((one) => <li key={one.id}>{one.name}</li>)}</ul></>'));
@@ -110,17 +120,18 @@ test('a screen holds our parts and words, and nothing else', () => {
         'a tag that is given': '(({ Tag }) => <Tag />)({ Tag: "table" })',
     };
     for (const [what, body] of Object.entries(refused)) assert.throws(() => check(screen(body)), /a\.tsx:\d+: has /, what);
-    for (const head of ["import { createElement } from 'react';", "import { Dialog } from '@base-ui/react/dialog';", "import { byId } from '../script/say.ts';", "import './own.css';"]) assert.throws(() => check(screen('<p />', head)), /a\.tsx:\d+: imports from /, head);
+    for (const head of ["import { createElement } from 'react';", "import { Dialog } from '@base-ui/react/dialog';", "import { byId } from '../script/page.ts';", "import './own.css';"]) assert.throws(() => check(screen('<p />', head)), /a\.tsx:\d+: imports from /, head);
     assert.throws(() => check(screen('<p />', '/** @jsxImportSource react */')), /@jsxImportSource/);
 });
 
 test('a screen gets nothing that works on the page through another script', async () => {
     const other = join(scratch, 'through');
     cpSync(ui, other, { recursive: true, dereference: true, filter: (path) => !path.includes('node_modules') });
-    writeFileSync(join(other, 'script/rows.ts'), "import { byId } from './say.ts';\nexport const rows = (): void => byId('admin').append('a row');\n");
+    writeFileSync(join(other, 'script/rows.ts'), "import { byId } from './near.ts';\nexport const rows = (): void => byId('admin').append('a row');\n");
+    writeFileSync(join(other, 'script/near.ts'), "export const byId = (id: string) => document.getElementById(id)!;\n");
     const groups = join(other, 'screens/groups.tsx');
     writeFileSync(groups, `import { rows } from '../script/rows.ts';\n${readFileSync(groups, 'utf8')}`);
-    await assert.rejects(build(other, join(scratch, 'refused'), packages), /groups\.tsx:1: imports from \.\.\/script\/rows\.ts, and say\.ts works on the page/);
+    await assert.rejects(build(other, join(scratch, 'refused'), packages), /groups\.tsx:1: imports from \.\.\/script\/rows\.ts, and near\.ts works on the page/);
 });
 
 test('the page Groups says its state under any question', async () => {
@@ -365,29 +376,26 @@ test('services move only while they stand as arranged', async () => {
 });
 
 test('a table, a dialog and an input each come from one part', () => {
-    const owners = { 'list.tsx': /<table\b/, 'dialog.tsx': /<dialog\b|@base-ui\/react\/(?:alert-)?dialog'/, 'field.tsx': /<(?:input|select|textarea)\b|@base-ui\/react\/(?:field|input|checkbox|radio)'/ };
+    const owners = { 'list.tsx': /<table\b/, 'dialog.tsx': /<dialog\b|@base-ui\/react\/(?:alert-)?dialog'/, 'field.tsx': /<(?:input|select|textarea)\b|@base-ui\/react\/(?:field|input|checkbox)'/, 'either.tsx': /@base-ui\/react\/radio'/ };
     for (const file of readdirSync(join(ui, 'components')).filter((name) => name.endsWith('.tsx'))) {
         const source = readFileSync(join(ui, 'components', file), 'utf8');
         for (const [owner, what] of Object.entries(owners)) assert.equal(what.test(source), file === owner, `${file} ${what}`);
     }
 });
 
-/** The pages that are not screens yet, and only these. One that becomes a screen leaves this list, and the strict check has it from then on. */
-const PLAIN = ['consent', 'device', 'link', 'login', 'recover', 'setup', 'sign-out'];
-
-test('every page is a screen but those that are named here', () => {
+test('every page is a screen', () => {
     const [pages, screens] = [['pages', '.html'], ['screens', '.tsx']].map(([folder, type]) => readdirSync(join(ui, folder)).filter((file) => file.endsWith(type)).map((file) => file.slice(0, -type.length)));
-    assert.deepEqual(pages.filter((name) => !screens.includes(name)), PLAIN);
+    assert.deepEqual(pages, screens);
 });
 
 test('the page of a screen is its frame', () => {
     for (const name of readdirSync(join(ui, 'screens')).filter((file) => file.endsWith('.tsx'))) {
         const page = name.replace('.tsx', '.html');
-        assert.match(readFileSync(join(ui, 'pages', page), 'utf8'), /^<title>[^<]+<\/title>\n\{\{bar\}\}\n(?:<link rel="preload" as="fetch" href="[^"]+" crossorigin>\n)*<div id="(?:admin|home|own)" data-screen><\/div>\n$/, page);
+        assert.match(readFileSync(join(ui, 'pages', page), 'utf8'), /^<title>[^<]+<\/title>\n(?:\{\{bar\}\}\n)?(?:<link rel="preload" as="fetch" href="[^"]+" crossorigin>\n)*<div id="(?:admin|home|own|single)" data-screen><\/div>\n$/, page);
     }
 });
 
 test('no part writes a style, and those of Base UI are off', () => {
     for (const file of readdirSync(join(ui, 'components')).filter((name) => name.endsWith('.tsx'))) assert.doesNotMatch(readFileSync(join(ui, 'components', file), 'utf8'), /<style|\bstyle=/, file);
-    assert.match(readFileSync(join(ui, 'components/start.tsx'), 'utf8'), /<CSPProvider disableStyleElements>/);
+    assert.match(readFileSync(join(ui, 'components/begin.tsx'), 'utf8'), /<CSPProvider disableStyleElements>/);
 });

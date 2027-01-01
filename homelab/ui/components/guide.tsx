@@ -4,7 +4,7 @@ import { deviceOf, DEVICES, logoAt, logoOf, pictureAt } from '../script/tiles.ts
 import type { App, Device, Guide as One } from '../script/tiles.ts';
 import { Fold } from './box.tsx';
 import { Across, Mark } from './mark.tsx';
-import { COMES } from './place.tsx';
+import { COMES } from './box.tsx';
 import { blocks, Description } from './prose.tsx';
 
 const NAMES: Record<Device, string> = { iphone: 'iPhone and iPad', android: 'Android', mac: 'Mac', windows: 'Windows', linux: 'Linux' };

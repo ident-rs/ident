@@ -266,7 +266,7 @@ const Services = ({ shown, presses }: Given) => (
         {shown.proof === null && <Asked shown={shown} presses={presses} />}
         {shown.many !== null && shown.proof === null && <Regroup one="service" more="services" many={shown.many} options={options(shown)} follow={manyFollow(shown, shown.many)} busy={shown.working} presses={presses} close={presses.close} />}
         <Leave holds={isUnsaved(shown) ? 'typed' : null} asked={shown.asks?.act === 'leave'} stay={presses.close} go={() => void presses.act()} />
-        {shown.proof !== null && shown.me !== null && <Proof me={shown.me} says={shown.proof} prove={(typed) => void presses.prove(typed)} no={presses.no} />}
+        {shown.proof !== null && shown.me !== null && <Proof within={Dialog} me={shown.me} says={shown.proof} prove={(typed) => void presses.prove(typed)} no={presses.no} />}
         <Said said={shown.said} again={() => void presses.load()} />
     </>
 );

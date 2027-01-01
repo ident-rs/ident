@@ -1,5 +1,5 @@
 import type { State } from '../script/redeem.ts';
-import type { Fields } from '../script/steps.ts';
+import type { Fields } from '../script/saying.ts';
 
 export const fixtures = {
     ready: {},

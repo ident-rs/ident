@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import { Names } from '../components/box.tsx';
 import { Button } from '../components/button.tsx';
+import { Dialog } from '../components/dialog.tsx';
 import { Find, Note } from '../components/field.tsx';
 import { Guide } from '../components/guide.tsx';
 import { Link } from '../components/link.tsx';
@@ -56,7 +57,7 @@ const Home = ({ seen, presses }: { seen: Seen; presses: Presses }) => {
             {view === 'guide' && guide !== null && <Guide key={guide.id} of={guide} />}
             {view === 'as' && as !== null && <Eyes as={as} />}
             {view === 'again' && <Place><Only><Button does={presses.again}>Read again</Button></Only></Place>}
-            {prover !== null && <Proof me={prover} says={told} busy={going} wrong={wrong} keeps={keeps} prove={presses.prove} no={presses.no} />}
+            {prover !== null && <Proof within={Dialog} me={prover} says={told} busy={going} wrong={wrong} keeps={keeps} prove={presses.prove} no={presses.no} />}
         </Places>
     );
 };

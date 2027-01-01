@@ -7,9 +7,10 @@ import { Passwords } from '../components/mails.tsx';
 import { Codes, Handed, Key } from '../components/once.tsx';
 import { Place } from '../components/place.tsx';
 import { Proof } from '../components/proof.tsx';
-import { Here, Tell } from '../components/said.tsx';
+import { Tell } from '../components/said.tsx';
 import type { Page } from '../components/start.tsx';
 import { State } from '../components/state.tsx';
+import { Here } from '../components/words.tsx';
 import { calledOf, clock, day, lastOf, openedBy, usedHere } from '../script/own.ts';
 import type { Action, Opened, Own } from '../script/own.ts';
 import { owning } from '../script/owned.ts';
@@ -187,10 +188,10 @@ const Account = ({ seen, presses }: { seen: Seen; presses: Presses }) => {
             {under === 'account' && own !== null && <Everything seen={seen} own={own} presses={presses} />}
             {under === 'again' && <Place><Section rests title="Your account cannot be shown"><Button busy={going} does={() => void presses.load()}>Read again</Button></Section></Place>}
             {view === 'ask' && asked !== null && <Ask seen={seen} presses={presses} of={asked} />}
-            {view === 'proof' && <Proof me={{ passkey: (own?.passkeys.length ?? 0) > 0, pair: own?.pair ?? false }} says={told} busy={going} wrong={wrong === 'own-password' ? 'password' : wrong === 'own-code' ? 'code' : undefined} keeps={keeps} prove={(typed) => void presses.prove(typed)} no={no} />}
-            {view === 'key' && <Key secret={once} told={told} busy={going} wrong={wrong === 'otp'} keeps={keeps} copy={() => presses.copy('key', once.key)} send={(code) => void presses.confirm(code)} no={no} />}
-            {view === 'device' && <Handed link={once.link} told={told} busy={going} copy={(address) => presses.copy('link', address)} done={() => void presses.load()} no={no} />}
-            {view === 'codes' && <Codes codes={once.codes} username={own?.username ?? ''} told={told} busy={going} copy={(text) => presses.copy('codes', text)} kept={() => void presses.load()} />}
+            {view === 'proof' && <Proof within={Dialog} me={{ passkey: (own?.passkeys.length ?? 0) > 0, pair: own?.pair ?? false }} says={told} busy={going} wrong={wrong === 'own-password' ? 'password' : wrong === 'own-code' ? 'code' : undefined} keeps={keeps} prove={(typed) => void presses.prove(typed)} no={no} />}
+            {view === 'key' && <Key within={Dialog} secret={once} told={told} busy={going} wrong={wrong === 'otp'} keeps={keeps} copy={(key) => presses.copy('key', key)} send={(code) => void presses.confirm(code)} no={no} />}
+            {view === 'device' && <Handed within={Dialog} link={once.link} told={told} busy={going} copy={(address) => presses.copy('link', address)} done={() => void presses.load()} no={no} />}
+            {view === 'codes' && <Codes within={Dialog} codes={once.codes} username={own?.username ?? ''} told={told} busy={going} copy={(text) => presses.copy('codes', text)} kept={() => void presses.load()} />}
         </>
     );
 };

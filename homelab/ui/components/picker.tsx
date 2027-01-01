@@ -7,7 +7,8 @@ import { found } from '../script/listed.ts';
 import { counted } from '../script/told.ts';
 import { Fold } from './box.tsx';
 import { Button } from './button.tsx';
-import { Either, Field, Find, Note, Whether, Wrong } from './field.tsx';
+import { Either } from './either.tsx';
+import { Field, Find, Note, Whether, Wrong } from './field.tsx';
 
 const few = (names: readonly string[]): string => (names.length > 12 ? `${names.slice(0, 12).join(', ')} and ${names.length - 12} more` : names.join(', '));
 

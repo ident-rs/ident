@@ -7,8 +7,8 @@ package(default_visibility = ["//homelab:__subpackages__"])
 exports_files([
     "components/reminders.tsx",
     "package-lock.json",
-    "pages/setup.html",
     "screens/account.tsx",
+    "screens/setup.tsx",
 ])
 
 node_modules(
@@ -23,7 +23,6 @@ pages(
         "font/*",
         "icon/*",
         "pages/*",
-        "parts/*",
         "screens/*",
         "script/*",
         "style/*",

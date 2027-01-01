@@ -2,9 +2,9 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { test } from 'node:test';
-import { post } from '../script/api.ts';
-import { deciding, described, questionOf } from '../script/decision.ts';
+import { consenting, deciding, described, questionOf } from '../script/decision.ts';
 import { called } from '../script/resume.ts';
+import { drawing, opened, post, saysOf, states, wordsOf } from './single.mjs';
 
 const read = (file) => readFileSync(join(import.meta.dirname, '..', file), 'utf8');
 const TICKET = 'Az09-_'.repeat(8).slice(0, 43);
@@ -121,12 +121,27 @@ test('the scopes begin with who the person is and end with the access that stays
     ]);
 });
 
-test('the page has a text for each state but ready and closed, a box that is off and buttons that differ in name alone', () => {
-    const html = read('pages/consent.html');
-    const states = [.../export type State =([^;]*);/.exec(read('script/decision.ts'))[1].matchAll(/'([a-z-]+)'/g)].map((m) => m[1]);
-    const texts = [...html.matchAll(/<template id="say-([a-z-]+)">/g)].map((m) => m[1]);
-    assert.equal(states.length, 12);
-    assert.deepEqual(['ready', 'closed', ...texts].sort(), states.sort());
-    assert.deepEqual([...html.matchAll(/<input[^>]*>/g)].map((m) => m[0]), ['<input id="remember" type="checkbox" autocomplete="off">']);
-    assert.deepEqual([...html.matchAll(/<button[^>]*>/g)].map((m) => m[0]), ['<button id="back" class="plain" type="button">', '<button id="deny" class="plain" type="button">', '<button id="allow" class="plain" type="button">']);
+test('the page says each state but ready, with a box that is off and two buttons that differ in name alone', async (t) => {
+    const { fixtures } = await import('../fixtures/consent.ts');
+    const all = await states(t, 'consent', consenting, fixtures);
+    for (const [state, said] of Object.entries(saysOf(all))) assert.equal(said === '', ['ready', 'closed'].includes(state), `${state}: ${said}`);
+    const { html } = all.ready;
+    assert.match(html, /role="checkbox"[^>]*aria-checked="false"/);
+    const buttons = [...html.matchAll(/<button([^>]*)>([^<]*)</g)];
+    assert.deepEqual(buttons.map((one) => one[2]), ['Do not allow', 'Allow']);
+    assert.equal(buttons[0][1], buttons[1][1]);
+    assert.match(all.closed.html, />Go back</);
+    assert.doesNotMatch(all.closed.html, />Allow</);
+});
+
+test('the page asks who is signed in, and is opened anew for another question', async (t) => {
+    t.mock.method(globalThis, 'fetch', json({ username: 'ben' }));
+    const { load, seen } = opened(t, HELD);
+    const { draw } = await drawing('consent');
+    const one = await load(consenting);
+    assert.match(wordsOf(draw(one.seen)), /You are signed in as ben\./);
+    one.presses.open(`${PAGE}#main`);
+    assert.equal(seen.loads, 0);
+    one.presses.open(HELD.replace(TICKET, TICKET.replace('A', 'B')));
+    assert.equal(seen.loads, 1);
 });

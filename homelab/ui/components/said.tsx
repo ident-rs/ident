@@ -3,15 +3,7 @@ import { Toast } from '@base-ui/react/toast';
 import { useEffect, useRef } from 'react';
 import type { ReactNode } from 'react';
 import type { Said as What, Told } from '../script/told.ts';
-import { Link } from './link.tsx';
-
-/** What is said, with the way on and the reference that the log of the host has too. */
-export const Words = ({ of: { text, link, reference } }: { of: Told }) => (
-    <>
-        <p>{text}{link !== undefined && <> <Link to={link.to}>{link.name}</Link></>}</p>
-        {reference !== undefined && <p>Reference: <strong>{reference}</strong></p>}
-    </>
-);
+import { Words } from './words.tsx';
 
 /** One that is `bare` has no button and stays until the next act. What went wrong `takes` the focus there. */
 type More = { bare: true; takes: boolean };
@@ -53,5 +45,3 @@ export const Tell = ({ told, field = false }: { told: Told | null; field?: boole
     }, [told]);
     return null;
 };
-/** The same in what lies over the page, where the focus stays. */
-export const Here = ({ told }: { told: Told | null }) => <div className="note" aria-live="polite" data-late={told?.is === 'working' || undefined}>{told !== null && <Words of={told} />}</div>;
