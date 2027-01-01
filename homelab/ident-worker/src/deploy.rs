@@ -1043,12 +1043,18 @@ fn deploy_to(
             let tag = match mail::create_subdomain(machine, account, zone, domain) {
                 Ok(tag) => tag,
                 Err(why) => {
-                    if matches!(why, Failed::Refused { .. }) && !*pending {
+                    let refused = matches!(why, Failed::Refused { .. });
+                    let mut err = mail::create_failed(domain, why);
+                    if refused {
                         mail::write_marks(&mut prep_vars, &prep_marks);
                         main.own.variables = prep_vars;
-                        let _ = upload(machine, account, &main, None);
+                        if let Err(revert_why) = upload(machine, account, &main, None) {
+                            err.push_str(&format!(
+                                "\n\nThe pending mark for {domain} could not be removed either: {revert_why}"
+                            ));
+                        }
                     }
-                    return Err(mail::create_failed(domain, why));
+                    return Err(err);
                 }
             };
             let what = format!("Setting up DNS records for the mail domain {domain}");
@@ -1075,7 +1081,8 @@ fn deploy_to(
         mail::Make::None
         | mail::Make::AlreadyThere(_)
         | mail::Make::NoRight(_)
-        | mail::Make::NoZone(_) => {}
+        | mail::Make::NoZone(_)
+        | mail::Make::Unread { .. } => {}
     }
 
     let mut serving_vars = all.clone();

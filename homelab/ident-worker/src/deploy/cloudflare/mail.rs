@@ -289,6 +289,11 @@ pub(in crate::deploy) enum Make {
     },
     NoRight(String),
     NoZone(String),
+    /// An unchanged sender could not be checked, so this update leaves it alone.
+    Unread {
+        domain: String,
+        why: String,
+    },
 }
 
 pub(in crate::deploy) struct Removal {
@@ -308,8 +313,14 @@ pub(in crate::deploy) struct MailPlan {
     pub(in crate::deploy) old_marks: Vec<Mark>,
 }
 
+enum Listed {
+    Ok(Vec<Subdomain>),
+    Denied,
+    Failed(String),
+}
+
 struct Cached {
-    zones: BTreeMap<String, Result<Vec<Subdomain>, bool>>,
+    zones: BTreeMap<String, Listed>,
 }
 
 impl Cached {
@@ -319,30 +330,31 @@ impl Cached {
         }
     }
 
+    fn fetch(&mut self, machine: &mut impl Machine, account: &Account, zone: &str) -> &Listed {
+        if !self.zones.contains_key(zone) {
+            let entry = match list_subdomains(machine, account, zone) {
+                Ok(all) => Listed::Ok(all),
+                Err(why) if why.denied() => Listed::Denied,
+                Err(why) => Listed::Failed(String::from(why)),
+            };
+            self.zones.insert(zone.to_owned(), entry);
+        }
+        self.zones.get(zone).unwrap_or(&Listed::Denied)
+    }
+
     fn list(
         &mut self,
         machine: &mut impl Machine,
         account: &Account,
         zone: &str,
     ) -> Result<Option<&[Subdomain]>, String> {
-        if !self.zones.contains_key(zone) {
-            let entry = match list_subdomains(machine, account, zone) {
-                Ok(all) => Ok(all),
-                Err(why) if why.denied() => Err(true),
-                Err(why) => {
-                    return Err(format!(
-                        "The mail domains in Cloudflare Email Sending could not be read. Nothing was changed.\n\n{}",
-                        String::from(why)
-                    ));
-                }
-            };
-            self.zones.insert(zone.to_owned(), entry);
+        match self.fetch(machine, account, zone) {
+            Listed::Ok(all) => Ok(Some(all.as_slice())),
+            Listed::Denied => Ok(None),
+            Listed::Failed(why) => Err(format!(
+                "The mail domains in Cloudflare Email Sending could not be read. Nothing was changed.\n\n{why}"
+            )),
         }
-        Ok(self
-            .zones
-            .get(zone)
-            .and_then(|res| res.as_ref().ok())
-            .map(Vec::as_slice))
     }
 }
 
@@ -356,16 +368,32 @@ impl MailPlan {
         let before_marks = before.map(parse_marks).unwrap_or_default();
         let before_sender = before.and_then(sender_domain);
         let wanted = sender_domain(all);
+        let unchanged = before_sender.is_some()
+            && wanted == before_sender
+            && !before_marks.iter().any(|mark| mark.id.is_none());
         let mut plan = Self::default();
         let mut cache = Cached::new();
 
         if let Some(domain) = &wanted {
             let own = before_marks.iter().find(|mark| mark.domain == *domain);
-            plan.inspect_wanted(machine, account, domain, own, &mut cache)?;
+            plan.inspect_wanted(machine, account, domain, own, unchanged, &mut cache)?;
         }
 
+        // Only remove an old owned domain when the new sender is known to work (or mail is turned off).
+        let new_ready = !matches!(
+            plan.make,
+            Make::NoRight(_) | Make::NoZone(_) | Make::Unread { .. }
+        );
         for mark in &before_marks {
             if wanted.as_deref() == Some(mark.domain.as_str()) {
+                continue;
+            }
+            if !new_ready {
+                plan.keep_marks.push(mark.clone());
+                plan.kept.push(format!(
+                    "The mail domain {} stays with its mark, since the new mail domain is not known to be set up yet. A later run with {RIGHT} and access to its zone removes it.",
+                    mark.domain
+                ));
                 continue;
             }
             match cache.list(machine, account, &mark.zone)? {
@@ -418,6 +446,7 @@ impl MailPlan {
         account: &Account,
         domain: &str,
         own: Option<&Mark>,
+        unchanged: bool,
         cache: &mut Cached,
     ) -> Result<(), String> {
         let zone = match zone_for(machine, account, domain) {
@@ -436,6 +465,16 @@ impl MailPlan {
                 self.make = Make::NoRight(domain.to_owned());
                 return Ok(());
             }
+            Err(why) if unchanged => {
+                if let Some(mark) = own {
+                    self.keep_marks.push(mark.clone());
+                }
+                self.make = Make::Unread {
+                    domain: domain.to_owned(),
+                    why: String::from(why),
+                };
+                return Ok(());
+            }
             Err(why) => {
                 return Err(format!(
                     "The Cloudflare zone for the mail domain {domain} could not be read. Nothing was changed.\n\n{}",
@@ -443,12 +482,30 @@ impl MailPlan {
                 ));
             }
         };
-        let Some(list) = cache.list(machine, account, &zone.id)? else {
-            if let Some(mark) = own {
-                self.keep_marks.push(mark.clone());
+        let list = match cache.fetch(machine, account, &zone.id) {
+            Listed::Ok(all) => all.clone(),
+            Listed::Denied => {
+                if let Some(mark) = own {
+                    self.keep_marks.push(mark.clone());
+                }
+                self.make = Make::NoRight(domain.to_owned());
+                return Ok(());
             }
-            self.make = Make::NoRight(domain.to_owned());
-            return Ok(());
+            Listed::Failed(why) if unchanged => {
+                if let Some(mark) = own {
+                    self.keep_marks.push(mark.clone());
+                }
+                self.make = Make::Unread {
+                    domain: domain.to_owned(),
+                    why: why.clone(),
+                };
+                return Ok(());
+            }
+            Listed::Failed(why) => {
+                return Err(format!(
+                    "The mail domains in Cloudflare Email Sending could not be read. Nothing was changed.\n\n{why}"
+                ));
+            }
         };
         let found = list
             .iter()
@@ -484,6 +541,16 @@ impl MailPlan {
                     self.keep_marks.push(mark.clone());
                 }
                 self.make = Make::NoRight(domain.to_owned());
+                return Ok(());
+            }
+            Err(why) if unchanged => {
+                if let Some(mark) = own {
+                    self.keep_marks.push(mark.clone());
+                }
+                self.make = Make::Unread {
+                    domain: domain.to_owned(),
+                    why: String::from(why),
+                };
                 return Ok(());
             }
             Err(why) => {
@@ -575,6 +642,11 @@ impl MailPlan {
             Make::NoZone(domain) => {
                 out.push(format!(
                     "This token sees no zone for the mail domain {domain}. Onboard it in the dashboard under {DASHBOARD}, or give the token access to its zone."
+                ));
+            }
+            Make::Unread { domain, why } => {
+                out.push(format!(
+                    "Whether the mail domain {domain} is set up could not be checked ({why}); this update leaves it as it is."
                 ));
             }
         }
@@ -731,4 +803,23 @@ pub(in crate::deploy) fn create_failed(domain: &str, why: Failed) -> String {
             String::from(why)
         )
     }
+}
+
+/// For `restore`: a note when the sender's mail domain is missing in Cloudflare Email Sending.
+pub(in crate::deploy) fn restored_note(
+    machine: &mut impl Machine,
+    account: &Account,
+    all: &Variables,
+) -> Option<String> {
+    let domain = sender_domain(all)?;
+    let zone = zone_for(machine, account, &domain).ok()??;
+    let list = list_subdomains(machine, account, &zone.id).ok()?;
+    let there = list
+        .iter()
+        .any(|one| one.name.eq_ignore_ascii_case(&domain) && one.enabled);
+    (!there).then(|| {
+        format!(
+            "\nThe mail domain {domain} is not set up in Cloudflare Email Sending, so mails will fail until it is. Run `ident cloudflare deploy` to set it up, or onboard it in the dashboard under {DASHBOARD}."
+        )
+    })
 }

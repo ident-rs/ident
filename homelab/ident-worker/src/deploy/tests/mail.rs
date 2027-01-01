@@ -1,13 +1,15 @@
 use std::collections::BTreeMap;
 
+use ident_host::RestoreStage;
 use serde::Deserialize;
 use serde_json::from_str;
 
 use super::requests::{NO_RIGHT, good, missing};
+use super::restoring::{lost, restored};
 use super::stating::typed;
 use super::{
-    Answer, DIGEST, FIRST, Fake, MAIN, Stop, answer, asked, deploy, founded, listed, run, sent,
-    settled,
+    Answer, DIGEST, FIRST, Fake, MAIN, Stop, answer, asked, backed_up, deploy, founded, listed,
+    run, sent, settled,
 };
 use crate::deploy::cloudflare::mail::MAIL_DOMAIN;
 
@@ -859,5 +861,237 @@ fn disabled_subdomains_other_conflicts_and_unowned_take_away_are_handled() -> Ch
 
     // MAIL_DOMAIN is ignored by Worker config parsing (no IDENT_ prefix).
     assert_eq!(crate::config::variable(MAIL_DOMAIN), Ok(None));
+    Ok(())
+}
+
+#[test]
+fn a_refused_create_on_a_retry_clears_the_pending_mark_and_reports_a_failed_clear() -> Check {
+    // 1. Simulate an earlier run that stopped right before POST, leaving a pending mark.
+    let mut machine = with_mail_zone(settled()?);
+    machine.dns = Some(true);
+    machine
+        .workers
+        .get_mut(MAIN)
+        .ok_or("no main")?
+        .variables
+        .insert(MAIL_DOMAIN.to_owned(), "id.example.org z1".to_owned());
+
+    // 2. Retry with a read-only token: POST is refused, so the pending mark must be removed.
+    machine.mail.read_only = true;
+    let why = run(&mut machine, "--yes --mail-from signin@id.example.org")
+        .err()
+        .unwrap_or_default();
+    assert!(why.contains("Account, Email Sending: Edit"), "{why}");
+    assert_eq!(mail_mark(&machine), None);
+
+    // 3. Operator onboards in the dashboard; next deploy must NOT claim it, and undo leaves it alone.
+    machine.mail.read_only = false;
+    machine.mail.subdomains.insert(
+        ("z1".to_owned(), "id.example.org".to_owned()),
+        MailDomain {
+            tag: "manual-dashboard".to_owned(),
+            enabled: true,
+            dns_fixed: true,
+        },
+    );
+    run(&mut machine, "--yes --mail-from signin@id.example.org")?;
+    assert_eq!(mail_mark(&machine), None);
+    run(&mut machine, "--yes --mail-from none")?;
+    assert!(
+        machine
+            .mail
+            .subdomains
+            .contains_key(&("z1".to_owned(), "id.example.org".to_owned()))
+    );
+
+    // 4. If removing the pending mark also fails, its error is reported rather than dropped.
+    let mut broken = with_mail_zone(settled()?);
+    broken.dns = Some(true);
+    broken
+        .workers
+        .get_mut(MAIN)
+        .ok_or("no main")?
+        .variables
+        .insert(MAIL_DOMAIN.to_owned(), "id.example.org z1".to_owned());
+    broken.mail.read_only = true;
+    broken.broken = (1, "workers/scripts/ident?bindings_inherit=strict", "\n500");
+    let why = run(&mut broken, "--yes --mail-from signin@id.example.org")
+        .err()
+        .unwrap_or_default();
+    assert!(
+        why.contains("The pending mark for id.example.org could not be removed either"),
+        "{why}"
+    );
+    Ok(())
+}
+
+#[test]
+fn switching_to_a_domain_without_zone_or_permission_keeps_the_old_domain_and_its_mark() -> Check {
+    for with_denied_zone in [false, true] {
+        let mut machine = with_mail_zone(settled()?);
+        machine.dns = Some(true);
+        run(&mut machine, "--yes --mail-from signin@a.example.org")?;
+        assert_eq!(
+            mail_mark(&machine).as_deref(),
+            Some("a.example.org z1 sub1")
+        );
+
+        if with_denied_zone {
+            machine
+                .mail
+                .zones
+                .insert("z2".to_owned(), "other.org".to_owned());
+            machine.broken = (1, "zones/z2/email/sending/subdomains", NO_RIGHT);
+        }
+        machine.changes.clear();
+        machine.said.clear();
+        run(&mut machine, "--yes --mail-from signin@b.other.org")?;
+        assert!(
+            machine
+                .mail
+                .subdomains
+                .contains_key(&("z1".to_owned(), "a.example.org".to_owned())),
+            "denied_zone={with_denied_zone}"
+        );
+        assert_eq!(
+            mail_mark(&machine).as_deref(),
+            Some("a.example.org z1 sub1"),
+            "denied_zone={with_denied_zone}"
+        );
+        assert!(
+            machine
+                .said
+                .contains("a.example.org stays with its mark, since the new mail domain is not known to be set up yet"),
+            "denied_zone={with_denied_zone}:\n{}",
+            machine.said
+        );
+        assert!(!machine.changes.iter().any(|c| c.contains("email/sending")));
+    }
+    Ok(())
+}
+
+#[test]
+fn an_update_that_does_not_change_mail_goes_on_when_cloudflare_mail_checks_fail() -> Check {
+    const FAULT: &str = "{\"success\":false,\"errors\":[{\"code\":9999,\"message\":\"entitlement or outage\"}],\"messages\":[],\"result\":null}\n500";
+    for (part, owned) in [
+        ("zones/z1/email/sending/subdomains", false),
+        ("zones/z1/email/sending/subdomains", true),
+        ("zones?account.id=a1", false),
+    ] {
+        let mut machine = with_mail_zone(settled()?);
+        machine.dns = Some(true);
+        if owned {
+            run(&mut machine, "--yes --mail-from signin@id.example.org")?;
+        } else {
+            machine
+                .workers
+                .get_mut(MAIN)
+                .ok_or("no main")?
+                .variables
+                .insert(
+                    "IDENT_MAIL_FROM".to_owned(),
+                    "signin@id.example.org".to_owned(),
+                );
+        }
+        machine.broken = (1, part, FAULT);
+        machine.said.clear();
+        run(&mut machine, "--yes --name Hearth-2")?;
+        assert!(
+            machine
+                .said
+                .contains("Whether the mail domain id.example.org is set up could not be checked"),
+            "{part} owned={owned}:\n{}",
+            machine.said
+        );
+        assert_eq!(
+            sent(&machine)
+                .variables
+                .get("IDENT_SERVICE_NAME")
+                .map(String::as_str),
+            Some("Hearth-2")
+        );
+        assert_eq!(
+            mail_mark(&machine).as_deref(),
+            owned.then_some("id.example.org z1 sub1")
+        );
+    }
+
+    // Changing the sender domain still fails closed on the same Cloudflare fault.
+    let mut changing = with_mail_zone(settled()?);
+    changing.dns = Some(true);
+    changing.broken = (1, "zones/z1/email/sending/subdomains", FAULT);
+    changing.changes.clear();
+    let why = run(&mut changing, "--yes --mail-from signin@new.example.org")
+        .err()
+        .unwrap_or_default();
+    assert!(
+        why.contains("could not be read. Nothing was changed."),
+        "{why}"
+    );
+    assert!(changing.changes.is_empty());
+    Ok(())
+}
+
+#[test]
+fn a_restore_warns_when_the_senders_mail_domain_is_missing_and_deploy_sets_it_up() -> Check {
+    const SETTINGS: &str = "h/ident-backup/id.example.org/settings-as-deployed.json";
+    let mut old = with_mail_zone(backed_up()?);
+    run(&mut old, "--yes --mail-from signin@id.example.org")?;
+    typed(&mut old, "cloudflare backup")?;
+    let saved = old.files.get(SETTINGS).ok_or("no settings")?.clone();
+
+    // take-away deletes the mail domain while the saved settings still name the sender.
+    old.answers = vec!["id.example.org"];
+    typed(&mut old, "cloudflare take-away --without-backup")?;
+    assert!(old.mail.subdomains.is_empty());
+
+    // Restore into a clean account where the mail domain is missing.
+    let mut fresh = with_mail_zone(lost("id.example.org", 1));
+    fresh.notes = vec![Some(RestoreStage::Done { untold: 0 })];
+    fresh.files.insert(SETTINGS.to_owned(), saved);
+    restored(
+        &mut fresh,
+        &format!("--from backup.age --settings {SETTINGS} --yes"),
+    )?;
+    for word in [
+        "The mail domain id.example.org is not set up in Cloudflare Email Sending",
+        "Run `ident cloudflare deploy` to set it up",
+    ] {
+        assert!(fresh.said.contains(word), "{word}:\n{}", fresh.said);
+    }
+
+    // Running `deploy` sets up the missing mail domain.
+    fresh.dns = Some(true);
+    run(&mut fresh, "--yes")?;
+    assert_eq!(mail_mark(&fresh).as_deref(), Some("id.example.org z1 sub1"));
+    assert!(
+        fresh
+            .mail
+            .subdomains
+            .contains_key(&("z1".to_owned(), "id.example.org".to_owned()))
+    );
+
+    // When the mail domain is already enabled, restore prints no missing-domain warning.
+    let mut present = with_mail_zone(lost("id.example.org", 1));
+    present.notes = vec![Some(RestoreStage::Done { untold: 0 })];
+    present.mail.subdomains.insert(
+        ("z1".to_owned(), "id.example.org".to_owned()),
+        MailDomain {
+            tag: "already".to_owned(),
+            enabled: true,
+            dns_fixed: true,
+        },
+    );
+    restored(
+        &mut present,
+        "--from backup.age --address id.example.org --near enam --mail-from signin@id.example.org --yes",
+    )?;
+    assert!(
+        !present
+            .said
+            .contains("is not set up in Cloudflare Email Sending"),
+        "{}",
+        present.said
+    );
     Ok(())
 }
