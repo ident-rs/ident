@@ -1,16 +1,8 @@
 import assert from 'node:assert/strict';
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
 import { test } from 'node:test';
-import { build } from '../tools/build.mjs';
-import { drawnIn, opened } from './dom.mjs';
-
-const out = mkdtempSync(join(tmpdir(), 'ui-login.'));
-await build(join(import.meta.dirname, '..'), out);
-const html = (name) => readFileSync(join(out, `pages/${name}.html`), 'utf8');
-const pages = Object.fromEntries(['login', 'setup', 'consent', 'device', 'link', 'recover', 'sign-out', 'account', 'home'].map((name) => [name, html(name)]));
-rmSync(out, { recursive: true, force: true });
+import { fixtures } from '../fixtures/login.ts';
+import { entering, FIRST } from '../script/sign-in.ts';
+import { drawing, opened, saysOf, settled, states, wordsOf } from './single.mjs';
 
 const ASKED = '/api/v1/login/application';
 const START = '/api/v1/login/passkey/start';
@@ -19,115 +11,128 @@ const PAIR = '/api/v1/login/pair';
 const RESUME = '/login/resume';
 const TICKET = 'Az09-_'.repeat(8).slice(0, 43);
 const ONLY = { client_name: 'Notes', passkey_only: true };
+const TYPED = { identifier: 'ada', password: 'twelve chars', code: '123456' };
 const json = (body, status = 200, headers = {}) => () => new Response(JSON.stringify(body), { status, headers });
 const problem = (slug, status, more = {}, headers = {}) => json({ type: `https://ident.rs/problem/${slug}`, title: 'A title', status, ...more }, status, headers);
-const settled = () => new Promise((done) => setTimeout(done, 20));
-const at = (id) => document.getElementById(id);
-const seen = (id) => at(id).checkVisibility();
-/** What is in sight of a part. */
-const read = (one) => (one.hidden ? '' : one.children.length === 0 ? one.textContent : one.childNodes.map((node) => node.data ?? read(node)).join('')).replace(/\s+/g, ' ').trim();
-const greeting = () => read(at('login').querySelector('p'));
+const { draw } = await drawing('login');
 
-let nth = 0;
-const login = async (answers, { hash = `#ticket=${TICKET}`, able = true } = {}) => {
-    const went = [];
+const login = async (t, answers, { at = `#ticket=${TICKET}`, way = 'ready' } = {}) => {
     const sent = [];
-    class PublicKeyCredential {
-        static parseRequestOptionsFromJSON(options) { return options; }
-        toJSON() { return { made: 'assertion' }; }
-    }
-    Object.defineProperty(globalThis, 'navigator', { configurable: true, value: { userAgent: 'Safari/', cookieEnabled: true, credentials: { get: async () => new PublicKeyCredential() } } });
-    Object.assign(globalThis, {
-        PublicKeyCredential: able ? PublicKeyCredential : undefined,
-        addEventListener() {},
-        history: { state: null, replaceState() {} },
-        location: Object.assign(new URL(`https://sign-in.example/login${hash}`), { assign: (to) => went.push(to), replace() {} }),
-        fetch: async (path, { body }) => {
-            sent.push([path, body]);
-            return (answers[path] ?? problem('anonymous', 403))();
-        },
+    t.mock.method(globalThis, 'fetch', async (path, { body }) => {
+        sent.push([path, body]);
+        return (answers[path] ?? problem('anonymous', 403))();
     });
-    opened(pages.login).documentElement.dataset.passwords = '';
-    await import(`../script/login.ts?${nth++}`);
-    await settled();
-    return { went, sent, paths: () => sent.map(([path]) => path) };
+    const tab = opened(t, `https://sign-in.example/login${at}`);
+    const page = await tab.load(entering, { way });
+    return {
+        ...tab.seen,
+        tab,
+        sent,
+        paths: () => sent.map(([path]) => path),
+        state: () => page.seen.said.state,
+        seen: () => page.seen,
+        html: () => draw(page.seen),
+        words: () => wordsOf(draw(page.seen)),
+        press: async (typed) => { await page.presses.press(typed); await settled(); },
+    };
 };
-const typed = async () => {
-    for (const [id, value] of [['identifier', 'ada'], ['password', 'twelve chars'], ['code', '123456']]) at(id).value = value;
-    at('enter').click();
-    await settled();
-};
+const PASSWORD = /Use a password instead/;
+const BUTTON = /Sign in with a passkey/;
 
-test('the application behind a ticket is asked for once and named, its name as text and without what turns the writing around', async () => {
-    const { sent } = await login({ [ASKED]: json({ client_name: '\u202E<b>Notes</b>' }) });
-    assert.deepEqual(sent, [[ASKED, `{"ticket":"${TICKET}"}`]]);
-    assert.equal(greeting(), 'Sign in to <b>Notes</b> with your account at this service.');
-    assert.match(drawnIn(at('login').querySelector('p')), /<bdi><strong data-field="client">&lt;b&gt;Notes&lt;\/b&gt;<\/strong><\/bdi>/);
-    assert.deepEqual(['only', 'none-yet', 'by-password'].map(seen), [false, false, true]);
+test('the application behind a ticket is asked for once and named, its name as text and without what turns the writing around', async (t) => {
+    const page = await login(t, { [ASKED]: json({ client_name: '\u202E<b>Notes</b>' }) });
+    assert.deepEqual(page.sent, [[ASKED, `{"ticket":"${TICKET}"}`]]);
+    assert.match(page.words(), /^Sign in to <b>Notes<\/b> with your account at this service\./);
+    assert.match(page.html(), /<bdi><strong>&lt;b&gt;Notes&lt;\/b&gt;<\/strong><\/bdi>/);
+    assert.match(page.html(), PASSWORD);
+    assert.doesNotMatch(page.words(), /takes a passkey only|No passkey yet/);
 });
 
-test('without a name, an answer or a ticket the page reads as ever', async () => {
+test('without a name, an answer or a ticket the page reads as ever', async (t) => {
     for (const answer of [json({}), json({ client_name: 'a\nb' }), json({ client_name: '\u202E' }), json(null), problem('limited', 429), () => Promise.reject(new TypeError('no network'))]) {
-        await login({ [ASKED]: answer });
-        assert.equal(greeting(), 'Use your account at this service.');
-        assert.deepEqual([seen('by-password'), at('alert').childNodes.length], [true, 0]);
+        const page = await login(t, { [ASKED]: answer });
+        assert.match(page.words(), /^Use your account at this service\./);
+        assert.deepEqual([PASSWORD.test(page.html()), page.state()], [true, 'ready']);
     }
-    const { paths } = await login({}, { hash: '' });
-    assert.deepEqual([paths(), greeting()], [['/api/v1/account'], 'Use your account at this service.']);
+    const page = await login(t, {}, { at: '' });
+    assert.deepEqual(page.paths(), ['/api/v1/account']);
+    assert.match(page.words(), /^Use your account at this service\./);
 });
 
-test('a sign-in does not wait for the name', async () => {
-    const { went, paths } = await login({ [ASKED]: () => new Promise(() => {}), [START]: json({}), [FINISH]: json({}), [RESUME]: json({ location: 'https://app.example/cb' }) });
-    at('start').click();
-    await settled();
-    assert.deepEqual([paths(), went], [[ASKED, START, FINISH, RESUME], ['https://app.example/cb']]);
+test('a sign-in does not wait for the name', async (t) => {
+    const answers = { [ASKED]: () => new Promise(() => {}), [START]: json({}), [FINISH]: json({}), [RESUME]: json({ location: 'https://app.example/cb' }) };
+    const sent = [];
+    t.mock.method(globalThis, 'fetch', (path) => (sent.push(path), answers[path]()));
+    const { seen, load } = opened(t, `https://sign-in.example/login#ticket=${TICKET}`);
+    void load((browser) => {
+        const presses = entering(browser);
+        setTimeout(() => void presses.press(), 1);
+        return presses;
+    });
+    await new Promise((done) => setTimeout(done, 20));
+    assert.deepEqual([sent, seen.led], [[ASKED, START, FINISH, RESUME], ['https://app.example/cb']]);
 });
 
-test('for an application that takes a passkey only no password is offered, and the page says why and what to do without one', async () => {
-    await login({ [ASKED]: json(ONLY) });
-    assert.deepEqual([seen('by-password'), seen('start'), at('start').getAttribute('aria-describedby'), read(at('only')), seen('none-yet')], [false, true, 'only', 'Notes takes a passkey only.', true]);
-    await login({ [ASKED]: json({ passkey_only: true }) });
-    assert.equal(read(at('only')), 'This application takes a passkey only.');
-    await login({ [ASKED]: json(ONLY) }, { able: false });
-    assert.deepEqual([at('alert').dataset.say, seen('by-password')], ['unsupported', false], 'a browser without passkeys is not sent to a password');
+test('for an application that takes a passkey only no password is offered, and the page says why and what to do without one', async (t) => {
+    const page = await login(t, { [ASKED]: json(ONLY) });
+    assert.deepEqual([PASSWORD.test(page.html()), BUTTON.test(page.html())], [false, true]);
+    const [, by, why] = /<p id="([^"]+)">(.*?)<\/p><button[^>]*/.exec(page.html());
+    assert.match(page.html(), new RegExp(`<button[^>]*aria-describedby="${by}"[^>]*>Sign in with a passkey`));
+    assert.equal(wordsOf(why), 'Notes takes a passkey only.');
+    assert.match(page.words(), /No passkey yet\?/);
+    assert.match((await login(t, { [ASKED]: json({ passkey_only: true }) })).words(), /This application takes a passkey only\./);
+    const bare = await login(t, { [ASKED]: json(ONLY) }, { way: 'password-only' });
+    assert.deepEqual([bare.state(), PASSWORD.test(bare.html())], ['unsupported', false], 'a browser without passkeys is not sent to a password');
 });
 
-test('whoever signed in by password before that was known is asked for the passkey and goes on with the same ticket', async () => {
+test('whoever signed in by password before that was known is asked for the passkey and goes on with the same ticket', async (t) => {
     const resumes = [problem('step-up', 403, { reason: 'passkey', detail: 'Words.' }), json({ location: 'https://app.example/cb' })];
-    const { went, sent } = await login({ [PAIR]: json({}), [START]: json({}), [FINISH]: json({}), [RESUME]: () => resumes.shift()() });
-    await typed();
-    assert.deepEqual([at('status').dataset.say, seen('by-password'), document.activeElement.id, went], ['passkey', false, 'start', []]);
-    at('start').click();
-    await settled();
-    assert.deepEqual(sent.filter(([path]) => path === RESUME).map(([, body]) => body), Array(2).fill(`{"ticket":"${TICKET}"}`));
-    assert.deepEqual(went, ['https://app.example/cb']);
+    const page = await login(t, { [PAIR]: json({}), [START]: json({}), [FINISH]: json({}), [RESUME]: () => resumes.shift()() });
+    await page.press(TYPED);
+    assert.deepEqual([page.state(), PASSWORD.test(page.html()), /data-rests="true"[^>]*>Sign in with a passkey/.test(page.html()), page.led], ['passkey', false, true, []]);
+    await page.press();
+    assert.deepEqual(page.sent.filter(([path]) => path === RESUME).map(([, body]) => body), Array(2).fill(`{"ticket":"${TICKET}"}`));
+    assert.deepEqual(page.led, ['https://app.example/cb']);
 });
 
-test('a browser without passkeys is told to use another one, also after the password', async () => {
-    await login({ [PAIR]: json({}), [RESUME]: problem('step-up', 403, { reason: 'passkey', detail: 'Words.' }) }, { able: false });
-    assert.deepEqual([at('alert').dataset.say, seen('by-password')], ['password-only', true]);
-    await typed();
-    assert.deepEqual([at('alert').dataset.say, seen('by-password'), seen('start')], ['unsupported', false, false]);
+test('a browser without passkeys is told to use another one, also after the password', async (t) => {
+    const page = await login(t, { [PAIR]: json({}), [RESUME]: problem('step-up', 403, { reason: 'passkey', detail: 'Words.' }) }, { way: 'password-only' });
+    assert.deepEqual([page.state(), /aria-expanded="true"[^>]*>Use a password instead/.test(page.html())], ['password-only', true]);
+    await page.press(TYPED);
+    assert.deepEqual([page.state(), PASSWORD.test(page.html()), BUTTON.test(page.html())], ['unsupported', false, false]);
 });
 
-test('a failure shows the reference of its answer, and no place for one without it', async () => {
-    const reference = () => at('alert').querySelector('[data-reference]');
-    for (const [answer, want] of [[problem('server', 500, {}, { 'Ident-Request': 'abcdefghijkl' }), 'Reference: abcdefghijkl'], [problem('server', 500), ''], [problem('server', 500, {}, { 'Ident-Request': '<b>' }), '']]) {
-        await login({ [START]: answer });
-        at('start').click();
-        await settled();
-        assert.deepEqual([at('alert').dataset.say, read(reference())], ['failed', want]);
+test('a password that was refused stays in its field, and its code does not', async (t) => {
+    const answers = { [PAIR]: problem('rejected', 400) };
+    const page = await login(t, answers);
+    await page.press(TYPED);
+    assert.deepEqual([page.state(), page.seen().drops, page.seen().next], ['unmatched', 'code', 'code']);
+    answers[PAIR] = problem('busy', 503);
+    await page.press(TYPED);
+    assert.deepEqual([page.state(), page.seen().drops, page.seen().next], ['busy', 'both', 'password']);
+    assert.doesNotMatch(JSON.stringify(page.seen()), /twelve chars|123456/);
+});
+
+test('the page says once that somebody signed out, and goes on for whoever is signed in when it is loaded again', async (t) => {
+    const page = await login(t, { '/api/v1/account': json({}) }, { at: '?out' });
+    assert.deepEqual([page.state(), location.href, page.paths(), page.went], ['out', 'https://sign-in.example/login', [], []]);
+    await page.tab.load(entering);
+    assert.deepEqual([page.paths(), page.went], [['/api/v1/account'], ['/']]);
+    const bare = await login(t, {}, { at: '?out', way: 'password-only' });
+    assert.deepEqual([bare.state(), bare.seen().able, bare.seen().open], ['out', false, true]);
+});
+
+test('a failure shows the reference of its answer, and nothing in its place without one', async (t) => {
+    for (const [answer, want] of [[problem('server', 500, {}, { 'Ident-Request': 'abcdefghijkl' }), 'abcdefghijkl'], [problem('server', 500)], [problem('server', 500, {}, { 'Ident-Request': '<b>' })]]) {
+        const page = await login(t, { [START]: answer });
+        await page.press();
+        assert.equal(page.state(), 'failed');
+        assert.equal(/Reference: ([^ ]*)/.exec(page.words())?.[1], want);
     }
 });
 
-test('each plain page has a place for the reference where it says that something went wrong', () => {
-    for (const [name, page] of Object.entries(pages)) {
-        opened(page);
-        assert.equal(at('say-failed').content.querySelectorAll('[data-reference] [data-field="reference"]').length, 1, name);
-    }
-});
-
-test('the setup page says how to get a new link wherever it asks for one', () => {
-    opened(pages.setup);
-    for (const state of ['cookieless', 'gone', 'ended', 'unkept', 'unseen', 'replaced']) assert.match(at(`say-${state}`).content.textContent, /new .*: run ident cloudflare deploy --new-link, or ask the person who gave you the link\.$/, state);
+test('the page says each state but ready', async (t) => {
+    const all = await states(t, 'login', entering, fixtures);
+    for (const [state, said] of Object.entries(saysOf(all))) assert.equal(said === '', state === 'ready', `${state}: ${said}`);
+    assert.match(wordsOf(draw(FIRST)), /^Use your account at this service\. Sign in with a passkey/, 'and the same words before its script has run');
 });

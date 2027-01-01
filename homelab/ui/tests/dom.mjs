@@ -222,11 +222,3 @@ export const opened = (html) => {
     });
     return document;
 };
-
-/** Types over what is chosen, as a person does. */
-export const type = (field, text) => {
-    field.focus();
-    field.value = text;
-    field.setSelectionRange(text.length, text.length);
-    field.dispatchEvent({ type: 'input' });
-};

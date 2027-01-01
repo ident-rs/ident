@@ -4,7 +4,8 @@ import { join } from 'node:path';
 import { test } from 'node:test';
 import { fixtures } from '../fixtures/device.ts';
 import { send } from '../script/api.ts';
-import { codeOf, minutes, questionOf, typing } from '../script/user-code.ts';
+import { allowing, codeOf, minutes, questionOf, typing } from '../script/user-code.ts';
+import { saysOf, states, wordsOf } from './single.mjs';
 
 const read = (file) => readFileSync(join(import.meta.dirname, '..', file), 'utf8');
 const ACCOUNT = 'GET /api/v1/account';
@@ -53,9 +54,8 @@ test('a code is read however it is typed, and nothing else is one', () => {
 });
 
 test('the page reads its own address nowhere, and fills in no code', () => {
-    const own = read('script/device.ts') + read('script/user-code.ts');
-    assert.doesNotMatch(own, /\b(?:href|search|hash|URL|taken|localStorage|sessionStorage)\b|location\.(?!replace\(|reload\()/);
-    assert.deepEqual(own.match(/\.value = .*/g), [".value = '';"]);
+    assert.doesNotMatch(read('script/user-code.ts') + read('screens/device.tsx'), /\b(?:href|search|hash|URL|taken|localStorage|sessionStorage)\b|\blocation\b/);
+    assert.match(read('screens/device.tsx'), /\[code, set\] = useState\(''\)/);
 });
 
 test('before a press the page only reads who is signed in, and somebody signed out signs in first', async (t) => {
@@ -186,7 +186,9 @@ test('the age of a code is in whole minutes, and a wrong clock makes it no nonse
     for (const [now, want] of [[1000, 0], [1059, 0], [1060, 1], [1599, 9], [0, 0], [99_999, 10]]) assert.equal(minutes(questionOf(ASKED), now), want, String(now));
 });
 
-test('the page has a text for each state but those that only open a part', () => {
-    const texts = [...(read('pages/device.html') + read('parts/proof.html')).matchAll(/<template id="say-([a-z-]+)">/g)].map((m) => m[1]);
-    assert.deepEqual(['ready', 'question', 'prove', ...texts].sort(), Object.keys(fixtures).sort());
+test('the page says each state but those that only open a part', async (t) => {
+    const all = await states(t, 'device', allowing, fixtures);
+    for (const [state, said] of Object.entries(saysOf(all))) assert.equal(said === '', ['ready', 'question', 'prove'].includes(state), `${state}: ${said}`);
+    assert.match(wordsOf(all.forbidden.html), /^This application is not open to ada\./);
+    assert.match(wordsOf(all.question.html), /Sign in a device as ada\?.*The device asked 2 minutes ago, to:.*No Yes, sign it in$/);
 });

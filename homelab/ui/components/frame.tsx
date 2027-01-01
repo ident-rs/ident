@@ -2,10 +2,10 @@
 import { useEffect, useRef, useState } from 'react';
 import type { ReactNode } from 'react';
 import { Button } from './button.tsx';
-import { Mark } from './pictures.tsx';
+import { Mark } from './mark.tsx';
 
-/** Gives the focus to the heading of what is open, or to the page. */
-export const headed = (): void => (document.getElementById('opened') ?? document.getElementById('main'))?.focus();
+/** Gives the focus to the heading of what is open, to what it `rests` on, or to the page. */
+export const headed = (): void => (document.getElementById('opened') ?? document.querySelector<HTMLElement>('[data-rests]') ?? document.getElementById('main'))?.focus();
 /** The same once something is no longer `on`, and its button that had the focus is gone with it. */
 export const useHeaded = (on: boolean): void => {
     const was = useRef(on);

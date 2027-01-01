@@ -329,7 +329,7 @@ The notice: [vectors/acvp/LICENSE](vectors/acvp/LICENSE).
   - licence: MIT, in [vectors/webauthn-recorded/LICENSE.simplewebauthn](vectors/webauthn-recorded/LICENSE.simplewebauthn)
   - copied to `vectors/webauthn-recorded/simplewebauthn.json`; changes: made once (2026-12-27): the responses written as cases of this crate, their octets unchanged as hexadecimal; `source` names the file each is in
 
-The scripts of the administrators' pages hold the packages below, which `homelab/ui/package-lock.json` names with their versions. Their licence has the words of [LICENSE](LICENSE) under these notices; changes: bundled and made smaller.
+The scripts of the pages hold the packages below, which `homelab/ui/package-lock.json` names with their versions. Their licence has the words of [LICENSE](LICENSE) under these notices; changes: bundled and made smaller.
 
 - **React**, the packages `react`, `react-dom`, `scheduler` and `use-sync-external-store`: <https://github.com/facebook/react>
   - notice: Copyright (c) Meta Platforms, Inc. and affiliates.

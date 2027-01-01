@@ -1,4 +1,5 @@
-import type { Fields, State } from '../script/decision.ts';
+import type { State } from '../script/decision.ts';
+import type { Fields } from '../script/saying.ts';
 
 export const asked = { username: 'ben', client: 'notes-app', name: 'The family notes', scope: 'openid profile email groups offline_access notes.read', resource: 'https://notes.example/api' };
 

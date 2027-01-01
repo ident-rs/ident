@@ -1,12 +1,14 @@
-import { Box, Facts, Fold, Line, Missing, Past, Value } from '../components/box.tsx';
+import { Box, Facts, Fold, Line, Missing, Value } from '../components/box.tsx';
 import { Button } from '../components/button.tsx';
 import { Conflict, Kept } from '../components/conflict.tsx';
-import { Question } from '../components/dialog.tsx';
-import { Either, Field, Form, Group, Select, Whether } from '../components/field.tsx';
+import { Dialog, Question } from '../components/dialog.tsx';
+import { Either } from '../components/either.tsx';
+import { Field, Form, Group, Select, Whether } from '../components/field.tsx';
 import { Frame } from '../components/frame.tsx';
 import { Groups, Link } from '../components/link.tsx';
 import { List } from '../components/list.tsx';
 import { Chosen, Regroup } from '../components/many.tsx';
+import { Past } from '../components/past.tsx';
 import { Partly, People, Untold } from '../components/people.tsx';
 import { Picker } from '../components/picker.tsx';
 import { Proof } from '../components/proof.tsx';
@@ -242,7 +244,7 @@ const Applications = ({ shown, presses }: Given) => (
         {shown.proof === null && <Asked shown={shown} presses={presses} />}
         {shown.many !== null && shown.proof === null && <Regroup one="application" more="applications" many={shown.many} options={options(shown)} follow={manyFollow(shown, shown.many)} busy={shown.working} presses={presses} close={presses.close} />}
         <Leave holds={holdsSecret(shown) ? 'secret' : isTyped(shown) ? 'typed' : null} asked={shown.asks === 'leave'} stay={presses.close} go={() => void presses.act()} />
-        {shown.proof !== null && shown.me !== null && <Proof me={shown.me} says={shown.proof} prove={(typed) => void presses.prove(typed)} no={presses.no} />}
+        {shown.proof !== null && shown.me !== null && <Proof within={Dialog} me={shown.me} says={shown.proof} prove={(typed) => void presses.prove(typed)} no={presses.no} />}
         <Said said={shown.said} again={() => void presses.load()} />
     </>
 );

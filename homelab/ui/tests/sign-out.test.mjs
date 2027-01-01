@@ -2,8 +2,8 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { test } from 'node:test';
-import { post } from '../script/api.ts';
-import { leaveOf, leaving } from '../script/leaving.ts';
+import { askedOut, leaveOf, leaving } from '../script/leaving.ts';
+import { post, saysOf, states } from './single.mjs';
 
 const read = (file) => readFileSync(join(import.meta.dirname, '..', file), 'utf8');
 const PAGE = 'https://id.example/sign-out';
@@ -104,13 +104,13 @@ test('a fragment that is missing or broken anywhere is no request', () => {
     for (const hash of broken) assert.equal(leaveOf(PAGE + hash), null, hash);
 });
 
-test('the page has a text for each state but ready, and two buttons that differ in name alone', () => {
-    const html = read('pages/sign-out.html');
-    const states = [.../export type State =([^;]*);/.exec(read('script/leaving.ts'))[1].matchAll(/'([a-z-]+)'/g)].map((m) => m[1]);
-    const texts = [...html.matchAll(/<template id="say-([a-z-]+)"[ >]/g)].map((m) => m[1]);
-    assert.equal(states.length, 11);
-    assert.deepEqual(['ready', ...texts].sort(), states.sort());
-    const headed = [...html.matchAll(/id="say-([a-z-]+)" data-heading="([^"]+)"/g)].map(([, state, heading]) => `${state}: ${heading}`);
+test('the page says each state but ready, and has two buttons that differ in name alone', async (t) => {
+    const { fixtures } = await import('../fixtures/sign-out.ts');
+    const all = await states(t, 'sign-out', askedOut, fixtures);
+    for (const [state, said] of Object.entries(saysOf(all))) assert.equal(said === '', state === 'ready', `${state}: ${said}`);
+    const headed = Object.entries(all).filter(([, { heading }]) => heading !== undefined).map(([state, { heading }]) => `${state}: ${heading}`);
     assert.deepEqual(headed, ['leaving: Signed out', 'signed-out: Signed out', 'kept: Not signed out', 'missing: Not signed out', 'refused: Not signed out']);
-    assert.deepEqual([...html.matchAll(/<button[^>]*>/g)].map((m) => m[0]), ['<button id="stay" class="plain" type="button">', '<button id="leave" class="plain" type="button">']);
+    const buttons = [...all.ready.html.matchAll(/<button([^>]*)>([^<]*)</g)];
+    assert.deepEqual(buttons.map((one) => one[2]), ['Do not sign out', 'Sign out']);
+    assert.equal(buttons[0][1], buttons[1][1]);
 });

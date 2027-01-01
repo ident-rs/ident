@@ -7,7 +7,7 @@ import { Fold } from './box.tsx';
 import { Button, Choice } from './button.tsx';
 import { headed } from './frame.tsx';
 import { Versions } from './list.tsx';
-import { Mark } from './pictures.tsx';
+import { Mark } from './mark.tsx';
 
 type At = (picture: string) => string;
 const Lines = ({ all, whose, at }: { all: readonly Line[]; whose: string; at: At }) =>

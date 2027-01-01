@@ -49,3 +49,23 @@ export const useDrag = (sections: readonly (readonly [heading: string, ids: read
         }),
     };
 };
+
+type Dropped = globalThis.DragEvent;
+/** Lets a place take the files that are dropped on it. */
+export const dropping = (place: HTMLElement, take: (files: FileList, event: Dropped) => void): void => {
+    const has = ({ dataTransfer }: Dropped): boolean => dataTransfer?.types.includes('Files') === true;
+    place.addEventListener('dragover', (event) => {
+        if (!has(event)) return;
+        event.preventDefault();
+        place.dataset['over'] = '';
+    });
+    place.addEventListener('dragleave', ({ relatedTarget }) => {
+        if (!(relatedTarget instanceof Node && place.contains(relatedTarget))) delete place.dataset['over'];
+    });
+    place.addEventListener('drop', (event) => {
+        delete place.dataset['over'];
+        if (!has(event) || event.dataTransfer === null) return;
+        event.preventDefault();
+        take(event.dataTransfer.files, event);
+    });
+};

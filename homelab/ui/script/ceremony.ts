@@ -1,4 +1,4 @@
-import { member, referred, refused, unclear } from './api.ts';
+import { member, referred, refused, unclear } from './answer.ts';
 import type { Answer, Refusal } from './api.ts';
 
 export type Ports = {
@@ -11,12 +11,12 @@ type Fields = Readonly<Record<string, string>>;
 type Enrolled = 'ended' | 'cancelled' | 'known' | 'rejected' | 'codes' | 'done' | 'lost' | 'busy' | 'limited' | 'unreachable' | 'failed';
 
 /** WebAuthn Level 3, 5.1.8 and 5.1.9. */
-export const supported = (type: unknown): boolean => typeof type === 'function' && 'parseCreationOptionsFromJSON' in type && 'toJSON' in type.prototype;
+export const supported = (type: unknown): boolean => typeof type === 'function' && 'parseCreationOptionsFromJSON' in type && 'parseRequestOptionsFromJSON' in type && 'toJSON' in type.prototype;
 
-export const passwords = (): boolean => document.documentElement.dataset['passwords'] !== undefined;
+export type Way = 'ready' | 'cookieless' | 'inside' | 'password-only' | 'unsupported';
 
 /** `inside` is another app's own browser, which seldom has passkeys. */
-export const standing = (able: boolean, passwords: boolean, { userAgent, standalone, cookieEnabled }: { userAgent: string; standalone?: boolean; cookieEnabled?: boolean }): 'ready' | 'cookieless' | 'inside' | 'password-only' | 'unsupported' => {
+export const standing = (able: boolean, passwords: boolean, { userAgent, standalone, cookieEnabled }: { userAgent: string; standalone?: boolean; cookieEnabled?: boolean }): Way => {
     if (cookieEnabled === false) return 'cookieless';
     if (!able) return passwords ? 'password-only' : 'unsupported';
     return /; wv\)/.test(userAgent) || (/\((?:iPhone|iPad)/.test(userAgent) && !userAgent.includes('Safari/') && standalone !== true) ? 'inside' : 'ready';

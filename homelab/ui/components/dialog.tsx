@@ -8,37 +8,38 @@ import { Button, Choice } from './button.tsx';
 
 let shut: (() => void) | null = null;
 const entry = asking(() => shut?.());
-/** The browser's Back closes what is open, as Escape does, and the focus goes back to where it was. */
-const useTurn = (open: boolean, close: () => void): void => {
+/** The browser's Back closes what is open, as Escape does, and the focus goes back to where it was. Without `close` it has no entry for Back. */
+const useTurn = (open: boolean, close: (() => void) | undefined): void => {
     const now = useRef(close);
     now.current = close;
     useEffect(() => {
         if (!open) return undefined;
-        const own = (): void => now.current();
+        const own = (): void => now.current?.();
         const opener = document.activeElement;
         shut = own;
-        entry(true);
+        if (close !== undefined) entry(true);
         return () => {
             // before what the page does next, which may know a better place
             if (opener instanceof HTMLElement && opener.isConnected) opener.focus();
             if (shut !== own) return;
             shut = null;
             // the act may have taken the opener away
-            setTimeout(() => { if (shut === null && document.activeElement === document.body) (document.querySelector<HTMLElement>('.all input[type="search"]') ?? document.getElementById('main'))?.focus(); });
+            setTimeout(() => { if (shut === null && document.activeElement === document.body) (document.querySelector<HTMLElement>('.all input[type="search"], [data-rests]') ?? document.getElementById('main'))?.focus(); });
             // one that opens in the place of another takes over its entry
             queueMicrotask(() => { if (shut === null) entry(false); });
         };
     }, [open]);
 };
 
-/** A form or a text over the page. A click beside it does nothing, since that would lose what is typed. */
-export const Dialog = ({ title, open = true, close, children }: { title: string; open?: boolean; close: () => void; children: ReactNode }) => {
+/** A form or a text over the page. A click beside it does nothing, since that would lose what is typed. One that is `held` shows what is never shown again: Escape does not close it, its heading takes the focus, and without `close` only what it holds does. */
+export const Dialog = ({ title, open = true, held = false, close, children }: { title: ReactNode; open?: boolean; held?: boolean; close?: () => void; children: ReactNode }) => {
+    const name = useRef<HTMLHeadingElement>(null);
     useTurn(open, close);
     return (
-        <Base.Root open={open} onOpenChange={(to) => { if (!to) close(); }} disablePointerDismissal>
+        <Base.Root open={open} onOpenChange={(to) => { if (!to && !held) close?.(); }} disablePointerDismissal>
             <Base.Portal>
                 <Base.Backdrop className="veil" />
-                <Base.Popup className="ask" finalFocus={false}><Base.Title>{title}</Base.Title>{children}</Base.Popup>
+                <Base.Popup className="ask" initialFocus={held ? name : true} finalFocus={false}><Base.Title ref={name} tabIndex={held ? -1 : undefined}>{title}</Base.Title>{children}</Base.Popup>
             </Base.Portal>
         </Base.Root>
     );
@@ -61,8 +62,18 @@ export const Large = ({ title, until, close, children }: { title: string; until:
     );
 };
 
-/** Asks before something that cannot be undone. Only the button `act` does it. */
-export const Question = ({ title, act, no = 'Cancel', does, close, children }: { title: string; act: string; no?: string; does: () => void; close: () => void; children: ReactNode }) => {
+/** A picture over the whole page, which a press anywhere closes. */
+export const Whole = ({ title, close, children }: { title: string; close: () => void; children: ReactNode }) => {
+    useTurn(true, close);
+    return (
+        <Base.Root open onOpenChange={(to) => { if (!to) close(); }}>
+            <Base.Portal><Base.Popup className="enlarged" aria-label={title} finalFocus={false} onClick={close}><Button does={close}>Close</Button><div>{children}</div></Base.Popup></Base.Portal>
+        </Base.Root>
+    );
+};
+
+/** Asks before something is done. Only the button `act` does it, which is red unless the `look` is another. */
+export const Question = ({ title, act, no = 'Cancel', look = 'away', busy = false, does, close, children }: { title: ReactNode; act: string; no?: string; look?: 'away' | 'main'; busy?: boolean; does: () => void; close: () => void; children: ReactNode }) => {
     const name = useRef<HTMLHeadingElement>(null);
     useTurn(true, close);
     return (
@@ -72,7 +83,7 @@ export const Question = ({ title, act, no = 'Cancel', does, close, children }: {
                 <AlertDialog.Popup className="ask" initialFocus={name} finalFocus={false}>
                     <AlertDialog.Title ref={name} tabIndex={-1}>{title}</AlertDialog.Title>
                     <AlertDialog.Description render={<div />}>{children}</AlertDialog.Description>
-                    <Choice><Button does={close}>{no}</Button><Button look="away" does={does}>{act}</Button></Choice>
+                    <Choice><Button busy={busy} does={close}>{no}</Button><Button look={look} busy={busy} does={does}>{act}</Button></Choice>
                 </AlertDialog.Popup>
             </AlertDialog.Portal>
         </AlertDialog.Root>

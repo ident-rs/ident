@@ -5,10 +5,10 @@ load("//.bazel:defs.bzl", "NODE", "PRESERVE", "node_modules", "pages")
 package(default_visibility = ["//homelab:__subpackages__"])
 
 exports_files([
+    "components/reminders.tsx",
     "package-lock.json",
-    "pages/account.html",
-    "pages/setup.html",
-    "parts/reminders.html",
+    "screens/account.tsx",
+    "screens/setup.tsx",
 ])
 
 node_modules(
@@ -23,7 +23,6 @@ pages(
         "font/*",
         "icon/*",
         "pages/*",
-        "parts/*",
         "screens/*",
         "script/*",
         "style/*",
@@ -107,5 +106,10 @@ sh_test(
         "//homelab/ident-host:tests/people.json",
         "//homelab/ident-host:tests/services.json",
     ],
-    env = {"NODE_OPTIONS": PRESERVE},
+    # the tests run side by side, and the bundler in each would start a thread for every core, twice
+    env = {
+        "NODE_OPTIONS": PRESERVE,
+        "RAYON_NUM_THREADS": "1",
+        "TOKIO_WORKER_THREADS": "1",
+    },
 ) for test in glob(["tests/*.test.mjs"])]

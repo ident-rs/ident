@@ -150,3 +150,9 @@ export const symbolOf = (text: string): string[] | null => {
     }
     return null;
 };
+
+/** What is drawn of a symbol, with four light modules around it (ISO/IEC 18004, 6.3.8) and each module a whole number of pixels. */
+export const tracedOf = (rows: readonly string[]): { size: number; width: number; path: string } => {
+    const size = rows.length + 8;
+    return { size, width: size * Math.ceil(200 / size), path: rows.flatMap((row, y) => Array.from(row.matchAll(/1+/g), ({ 0: run, index }) => `M${index + 4} ${y + 4}h${run.length}v1h-${run.length}z`)).join('') };
+};

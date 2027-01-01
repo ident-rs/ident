@@ -8,7 +8,8 @@ import type { Many, Regrouping } from '../script/regroup.ts';
 import { counted } from '../script/told.ts';
 import { Button, Choice, Send } from './button.tsx';
 import { Dialog } from './dialog.tsx';
-import { Either, Form, Note } from './field.tsx';
+import { Either } from './either.tsx';
+import { Form, Note } from './field.tsx';
 import { Picker } from './picker.tsx';
 
 /** What can be done with all that is chosen in a list. */

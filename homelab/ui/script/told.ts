@@ -40,3 +40,14 @@ export const UNCONFIRMED: Readonly<Record<string, string>> = {
     unreachable: 'There was no answer. Check your connection, then try again.',
     failed: 'Something went wrong here. Try again.',
 };
+
+/** What a page says of a state: a text in which `{seconds}` is a field of the state, and where to go from there. One that `refers` shows the reference, if an answer came. */
+export type Says = string | { text: string; link?: { name: string; to: string }; refers?: boolean };
+export type Told = { is: Said['is']; text: string; link?: { name: string; to: string }; reference?: string };
+export const toldOf = (says: Says, is: Told['is'], fields: Readonly<Record<string, string>>): Told => {
+    const { text, link, refers = false } = typeof says === 'string' ? { text: says } : says;
+    const { reference = '' } = fields;
+    return { is, text: text.replace(/\{(\w+)\}/g, (_, name: string) => fields[name] ?? ''), ...(link && { link }), ...(refers && reference !== '' && { reference }) };
+};
+/** The field of a confirmation that is wrong. */
+export const provedBy = (at: string | undefined): 'password' | 'code' | undefined => (at === 'own-password' ? 'password' : at === 'own-code' ? 'code' : undefined);

@@ -1,14 +1,16 @@
 import { useState } from 'react';
-import { Box, Facts, Line, Missing, Names, Past, Value } from '../components/box.tsx';
+import { Box, Facts, Line, Missing, Names, Value } from '../components/box.tsx';
 import { Button, Choice, Send } from '../components/button.tsx';
 import { Conflict, Kept } from '../components/conflict.tsx';
 import { Dialog, Question } from '../components/dialog.tsx';
-import { Day, Either, Field, Form, Pair, Whether } from '../components/field.tsx';
+import { Either } from '../components/either.tsx';
+import { Day, Field, Form, Pair, Whether } from '../components/field.tsx';
 import { Frame } from '../components/frame.tsx';
 import { Groups, Link } from '../components/link.tsx';
 import { List, More } from '../components/list.tsx';
 import { Mails } from '../components/mails.tsx';
 import { Acting, Chosen } from '../components/many.tsx';
+import { Past } from '../components/past.tsx';
 import { Partly, Standing } from '../components/people.tsx';
 import { Picker, PickOne } from '../components/picker.tsx';
 import { Proof } from '../components/proof.tsx';
@@ -388,7 +390,7 @@ const People = ({ shown, presses }: Given) => (
         {shown.proof === null && <Asked shown={shown} presses={presses} />}
         {shown.proof === null && <Many key={shown.many === null ? '' : shown.many.act} shown={shown} presses={presses} />}
         <Leave holds={isTyped(shown) ? 'typed' : shown.link !== '' ? 'link' : null} asked={shown.asks?.act === 'leave'} stay={presses.close} go={() => void presses.act()} />
-        {shown.proof !== null && shown.me !== null && <Proof me={shown.me} says={shown.proof} strict={shown.strict} prove={(typed) => void presses.prove(typed)} no={presses.no} />}
+        {shown.proof !== null && shown.me !== null && <Proof within={Dialog} me={shown.me} says={shown.proof} strict={shown.strict} prove={(typed) => void presses.prove(typed)} no={presses.no} />}
         <Said said={shown.said} again={() => void presses.load()} />
     </>
 );

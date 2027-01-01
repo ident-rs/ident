@@ -1,4 +1,4 @@
-// The pages of the administrators: screens/<name>.tsx for each, drawn by React with the parts of components/.
+// The pages, drawn by React: screens/<name>.tsx for each, with the parts of components/.
 import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { join, relative } from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -10,8 +10,6 @@ const WORDS = new Set(['br', 'code', 'dd', 'dl', 'dt', 'h3', 'li', 'ol', 'p', 's
 const GIVEN = new Set(['Array', 'Map', 'Math', 'Number', 'Object', 'Set', 'String', 'undefined']);
 const HOOKS = new Set(['useState']);
 const NEVER = new Set(['className', 'dangerouslySetInnerHTML', 'ref', 'style']);
-/** What only the editor needs, which is asked for once there is a text to edit. */
-const EDITOR = ['lexical/', '@lexical/', '@preact/', '@base-ui/react/toolbar/'];
 const DRAWS = /\b(?:document|globalThis|window|self|HTML\w*Element)\b/;
 
 const under = (node) => Object.values(node).flat().filter((one) => typeof one?.type === 'string');
@@ -70,13 +68,38 @@ export const strict = (file, source, parse, drawing) => {
     see(program);
 };
 
-/** Gives the files of the screens, and for each screen those that it loads. `at` is where the scripts of script/ are, and `brings` gives one of them with all that it imports. */
+const AS = { platform: 'browser', tsconfig: false, transform: { jsx: { runtime: 'automatic', importSource: 'react' }, define: { 'process.env.NODE_ENV': '"production"' } } };
+// "use client" is for a server that draws, and there is none
+const onLog = (level, { code, message }) => { if (level !== 'debug' && code !== 'MODULE_LEVEL_DIRECTIVE') throw new Fault(message); };
+
+/** What stands in the pages from the first byte, without a script: the bar before anybody is known, and what a screen without one shows `first`. */
+const before = async (src, packages, rolldown, single) => {
+    const text = `import { createElement } from 'react';
+import { renderToStaticMarkup } from 'react-dom/server.edge';
+import { Links } from ${JSON.stringify(join(src, 'components/bar.tsx'))};
+${single.map((name, n) => `import { page as page${n} } from ${JSON.stringify(join(src, 'screens', `${name}.tsx`))};\n`).join('')}
+const first = ({ first, draw }) => (first === undefined ? '' : renderToStaticMarkup(draw(first, {})));
+export const bar = renderToStaticMarkup(createElement(Links, { me: null, here: '', home: false, mine: [] }));
+export const firsts = [${single.map((name, n) => `[${JSON.stringify(name)}, first(page${n})]`).join(', ')}];
+`;
+    const bundle = await rolldown({ ...AS, input: 'before', cwd: src, resolve: { modules: [packages], symlinks: false }, plugins: [{ name: 'before', resolveId: (source) => (source === 'before' ? source : null), load: (id) => (id === 'before' ? text : null) }], onLog });
+    const { output: [{ code }] } = await bundle.generate({ format: 'es' });
+    await bundle.close();
+    const { bar, firsts } = await import(`data:text/javascript;base64,${Buffer.from(code).toString('base64')}`);
+    // as homelab/ident-host/src/bundle.rs looks for it, and without the styles of Base UI, which the policy forbids in a page and a script sets
+    return { bar, first: new Map(firsts.map(([name, html]) => [name, html.replaceAll(' data-service=""', ' data-service').replaceAll(/ style="[^"]*"/g, '')])) };
+};
+
+/** Gives the files of the screens, for each screen those that it loads, and what stands in each before its script runs. `at` is where the scripts of script/ are, and `brings` gives one of them with all that it imports. */
 export const screens = async (src, packages, at, brings) => {
     const names = readdirSync(join(src, 'screens')).filter((file) => file.endsWith('.tsx')).map((file) => file.slice(0, -4)).sort();
     const from = (path) => import(pathToFileURL(join(packages, 'rolldown/dist', path)));
     const [{ rolldown }, { parseAst }] = await Promise.all([from('index.mjs'), from('parse-ast-index.mjs')]);
     const drawing = (script) => brings(script).find(([, code]) => DRAWS.test(code))?.[0];
     for (const name of names) strict(`homelab/ui/screens/${name}.tsx`, readFileSync(join(src, 'screens', `${name}.tsx`), 'utf8'), parseAst, drawing);
+    const within = (id) => names.filter((name) => readFileSync(join(src, 'pages', `${name}.html`), 'utf8').includes(`<div id="${id}"`));
+    const single = within('single');
+    const [forAdmins, alone] = [within('admin'), single].map((some) => new Set(some.map((name) => `start:${name}`)));
 
     const ours = {
         name: 'ours',
@@ -87,28 +110,36 @@ export const screens = async (src, packages, at, brings) => {
             if (!existsSync(join(src, 'script', `${name}.ts`))) throw new Fault(`${source} is not in homelab/ui/script/`);
             return { id: `${at}/${name}.js`, external: true };
         },
-        load: (id) => (id.startsWith('start:') ? `import { start } from ${JSON.stringify(join(src, 'components/start.tsx'))};\nimport { page } from ${JSON.stringify(join(src, 'screens', `${id.slice(6)}.tsx`))};\nexport const show = start(page);\n` : null),
+        load: (id) => (id.startsWith('start:') ? `import { start } from ${JSON.stringify(join(src, 'components', alone.has(id) ? 'single.tsx' : 'start.tsx'))};\nimport { page } from ${JSON.stringify(join(src, 'screens', `${id.slice(6)}.tsx`))};\nexport const show = start(page);\n` : null),
     };
-    const isEditors = (id) => [...EDITOR.map((one) => join(packages, one)), join(src, 'components/writer.ts'), join(src, 'components/editor.tsx')].some((one) => id.startsWith(one));
     const bundle = await rolldown({
+        ...AS,
         input: Object.fromEntries(names.map((name) => [name, `start:${name}`])),
+        preserveEntrySignatures: 'allow-extension',
         cwd: src,
         // or the paths to script/ would tell how deep the folder is that this is built in
         makeAbsoluteExternalsRelative: false,
-        tsconfig: false,
-        platform: 'browser',
         resolve: { modules: [packages], symlinks: false },
-        transform: { jsx: { runtime: 'automatic', importSource: 'react' }, define: { 'process.env.NODE_ENV': '"production"' } },
         plugins: [ours],
-        // "use client" is for a server that draws, and there is none
-        onLog: (level, { code, message }) => { if (level !== 'debug' && code !== 'MODULE_LEVEL_DIRECTIVE') throw new Fault(message); },
+        onLog,
     });
+    // what loads a module: pages, and a part that is asked for only once it is needed, such as the editor
+    const roots = (id, graph, seen = new Set([id])) => {
+        for (const one of graph.getModuleInfo(id).importers) if (!seen.has(one)) roots(one, graph, seen.add(one));
+        return [...seen].filter((one) => one.startsWith('start:') || graph.getModuleInfo(one).dynamicImporters.length > 0);
+    };
+    // what the sign-in needs, what another page without a bar can need too, what only those of somebody who is signed in do, and what only the administrators' do: nobody else loads that. What has one root alone stays with it
+    const chunkOf = (id, graph) => {
+        const by = id.startsWith('start:') ? [] : roots(id, graph);
+        const pages = by.filter((one) => one.startsWith('start:'));
+        return by.length < 2 || pages.length === 0 ? null : pages.every((one) => forAdmins.has(one)) ? 'admins' : by.includes('start:login') ? 'parts' : pages.some((one) => alone.has(one)) ? 'more' : 'signed-in';
+    };
     const { output } = await bundle.generate({
         format: 'es',
         minify: true,
         entryFileNames: '[name].js',
         chunkFileNames: '[name].js',
-        codeSplitting: { groups: [{ name: 'parts', test: (id) => !isEditors(id) && (id.startsWith(packages) || id.startsWith(join(src, 'components'))) }] },
+        codeSplitting: { includeDependenciesRecursively: false, groups: [{ name: chunkOf, debugName: 'parts' }] },
     });
     await bundle.close();
     const chunks = new Map(output.map((one) => [one.fileName, one]));
@@ -118,6 +149,7 @@ export const screens = async (src, packages, at, brings) => {
     };
     return {
         scripts: output.map(({ fileName, code }) => [fileName, code]),
+        ...(await before(src, packages, rolldown, single)),
         style: readFileSync(join(src, 'components/screens.css'), 'utf8'),
         loads: new Map(names.map((name) => [name, [...loads(`${name}.js`)]])),
         packages: [...new Set(output.flatMap(({ modules }) => Object.keys(modules)).flatMap((id) => (id.startsWith('\0rolldown/') ? 'rolldown' : id.startsWith(packages) ? /^(?:@[^/]+\/)?[^/]+/.exec(relative(packages, id)) : [])))].sort(),

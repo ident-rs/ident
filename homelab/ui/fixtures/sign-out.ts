@@ -1,4 +1,5 @@
-import type { Fields, State } from '../script/leaving.ts';
+import type { State } from '../script/leaving.ts';
+import type { Fields } from '../script/saying.ts';
 
 export const asked = { client: 'notes-app', name: 'The family notes' };
 

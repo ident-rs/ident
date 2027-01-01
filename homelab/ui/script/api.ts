@@ -1,5 +1,4 @@
 import { member } from './answer.ts';
-export { member, referred, refused, unclear } from './answer.ts';
 
 export type Refusal = { reason: 'rejected' | 'cookieless' | 'anonymous' | 'step-up' | 'forbidden' | 'taken' | 'last-admin' | 'last-method' | 'missing' | 'changed' | 'full' | 'spent' | 'gone' | 'malformed' | 'breached' | 'unavailable' | 'busy' | 'limited' | 'unreachable' | 'failed' | 'application' | 'group' | 'too-large'; seconds: string; why?: Why; reference?: string };
 
@@ -90,9 +89,4 @@ export const send = (...request: Parameters<typeof asked>): Promise<Answer> => {
     if (ready === undefined) early.clear();
     else early.delete(path);
     return ready ?? asked(...request);
-};
-
-export const post = async (path: string, body: unknown): Promise<Answer> => {
-    const answer = await send('POST', path, body);
-    return 'body' in answer && answer.body === null ? { refusal: { reason: 'failed', seconds: '' } } : answer;
 };

@@ -1,10 +1,8 @@
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
-import { join } from 'node:path';
 import { test } from 'node:test';
-import { post } from '../script/api.ts';
 import { taken } from '../script/resume.ts';
-import { signIn, supported, ticketOf } from '../script/sign-in.ts';
+import { signIn, ticketOf } from '../script/sign-in.ts';
+import { post } from './single.mjs';
 
 const START = '/api/v1/login/passkey/start';
 const FINISH = '/api/v1/login/passkey';
@@ -166,15 +164,3 @@ test('the fragment is out of the address and of the history once it is read', ()
     assert.equal(replaced.length, 1, 'an address without a fragment stays as it is');
 });
 
-test('a browser without the JSON forms is not supported', () => {
-    const whole = class { static parseRequestOptionsFromJSON() {} toJSON() {} };
-    assert.deepEqual([whole, undefined, class { toJSON() {} }, class { static parseRequestOptionsFromJSON() {} }].map(supported), [true, false, false, false]);
-});
-
-test('the page has a text for each state but ready', () => {
-    const read = (file) => readFileSync(join(import.meta.dirname, '..', file), 'utf8');
-    const states = [.../export type State =([^;]*);/.exec(read('script/sign-in.ts'))[1].matchAll(/'([a-z-]+)'/g)].map((m) => m[1]);
-    const texts = [...read('pages/login.html').matchAll(/<template id="say-([a-z-]+)">/g)].map((m) => m[1]);
-    assert.equal(states.length, 21);
-    assert.deepEqual(['ready', ...texts].sort(), states.sort());
-});

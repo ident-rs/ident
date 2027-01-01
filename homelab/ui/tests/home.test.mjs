@@ -1,14 +1,11 @@
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
-import { join } from 'node:path';
 import { test } from 'node:test';
-import { fixtures, guide, message, pictured, texts, tiles } from '../fixtures/home.ts';
+import { guide, message, pictured, texts, tiles } from '../fixtures/home.ts';
 import { send } from '../script/api.ts';
 import { blocksOf } from '../script/prose.ts';
 import { plain, sizeOf } from '../script/picture.ts';
 import { deviceOf, logoAt, logoOf, pictureAt, placeOf, sectionsOf, visiting } from '../script/tiles.ts';
 
-const read = (file) => readFileSync(join(import.meta.dirname, '..', file), 'utf8');
 const ME = 'GET /api/v1/account';
 const LIST = 'GET /api/v1/services';
 const [PHOTOS, BOOKS] = tiles;
@@ -266,12 +263,6 @@ test('a write-up of 8,000 characters is read at once, whatever is in it', () => 
     const began = performance.now();
     for (const of of [slow, `https://a${'.'.repeat(7000)}(`, 'https://a.b('.repeat(660), `https://a${'('.repeat(7900)}`, '**a'.repeat(2600)]) assert.equal(blocksOf(of).length, 1);
     assert.ok(performance.now() - began < 2000);
-});
-
-test('the page has a text for each state that is not its content, and no script writes HTML', () => {
-    const texts = [...(read('pages/home.html') + read('parts/proof.html')).matchAll(/<template id="say-([a-z-]+)">/g)].map((m) => m[1]);
-    assert.deepEqual(['list', 'empty', 'guide', 'as', 'seen', 'prove', ...texts].sort(), Object.keys(fixtures).sort());
-    for (const name of ['home', 'prose', 'tiles', 'say', 'large', 'reminders', 'seeing']) assert.doesNotMatch(read(`script/${name}.ts`), /innerHTML|outerHTML|insertAdjacentHTML|DOMParser|document\.write/);
 });
 
 const DISMISS = `DELETE /api/v1/reminders/${message.id}`;

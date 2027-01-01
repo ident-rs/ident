@@ -1,28 +1,16 @@
 /** @jsxImportSource react */
-import { useEffect, useLayoutEffect, useRef } from 'react';
+import { useEffect, useRef } from 'react';
 import type { ReactNode } from 'react';
 import { drawn } from '../script/logo.ts';
 import type { Drawn } from '../script/logo.ts';
 import { badge, pictured } from '../script/picture.ts';
 import type { Made } from '../script/picture.ts';
 import type { Picture } from '../script/prose.ts';
-import { across, dropping, marked } from '../script/say.ts';
 import { Choice } from './button.tsx';
+import { dropping } from './drag.tsx';
 import { Choose, Wrong } from './field.tsx';
+import { Across, Mark } from './mark.tsx';
 
-/** A logo, or else the first letters of the name. */
-export const Mark = ({ name, at = '', round = false }: { name: string; at?: string; round?: boolean }) => {
-    const place = useRef<HTMLSpanElement>(null);
-    useLayoutEffect(() => marked(place.current, name, at), [name, at]);
-    return <span className={round ? 'mark' : 'mark logo'} aria-hidden="true" ref={place} />;
-};
-export const Marked = ({ name, at, children }: { name: string; at: string; children: ReactNode }) => <div className="named"><Mark name={name} at={at} /><div>{children}</div></div>;
-/** In the width that the home page gives it. */
-const Across = ({ banner }: { banner: Picture }) => {
-    const place = useRef<HTMLDivElement>(null);
-    useLayoutEffect(() => { if (place.current !== null) across(place.current, banner); }, [banner.at]);
-    return <div className="banner-look" ref={place} />;
-};
 /** A file can be dropped on it too. */
 const Drops = ({ take, children }: { take: (file: File) => void; children: ReactNode }) => {
     const place = useRef<HTMLDivElement>(null);

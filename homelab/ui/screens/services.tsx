@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { Box, Fold, Line, Missing, Past } from '../components/box.tsx';
+import { Box, Fold, Line, Missing } from '../components/box.tsx';
 import { Button, Choice, Send } from '../components/button.tsx';
 import { Cards } from '../components/cards.tsx';
 import { Conflict, Kept } from '../components/conflict.tsx';
@@ -9,10 +9,12 @@ import { Frame } from '../components/frame.tsx';
 import { Groups, Link } from '../components/link.tsx';
 import { List } from '../components/list.tsx';
 import { Chosen, Regroup } from '../components/many.tsx';
+import { Marked } from '../components/mark.tsx';
 import { Menu, returning } from '../components/menu.tsx';
+import { Past } from '../components/past.tsx';
 import { Partly } from '../components/people.tsx';
 import { Picker } from '../components/picker.tsx';
-import { Badge, Banner, Logo, Marked } from '../components/pictures.tsx';
+import { Badge, Banner, Logo } from '../components/pictures.tsx';
 import { Proof } from '../components/proof.tsx';
 import { Said } from '../components/said.tsx';
 import { Leave, Save } from '../components/save.tsx';
@@ -264,7 +266,7 @@ const Services = ({ shown, presses }: Given) => (
         {shown.proof === null && <Asked shown={shown} presses={presses} />}
         {shown.many !== null && shown.proof === null && <Regroup one="service" more="services" many={shown.many} options={options(shown)} follow={manyFollow(shown, shown.many)} busy={shown.working} presses={presses} close={presses.close} />}
         <Leave holds={isUnsaved(shown) ? 'typed' : null} asked={shown.asks?.act === 'leave'} stay={presses.close} go={() => void presses.act()} />
-        {shown.proof !== null && shown.me !== null && <Proof me={shown.me} says={shown.proof} prove={(typed) => void presses.prove(typed)} no={presses.no} />}
+        {shown.proof !== null && shown.me !== null && <Proof within={Dialog} me={shown.me} says={shown.proof} prove={(typed) => void presses.prove(typed)} no={presses.no} />}
         <Said said={shown.said} again={() => void presses.load()} />
     </>
 );

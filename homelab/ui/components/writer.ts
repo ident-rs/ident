@@ -10,7 +10,7 @@ import {
 import type { ElementNode, LexicalEditor, LexicalNode, NodeKey, PointType, RangeSelection } from 'lexical';
 import { lineOf, misread, written } from '../script/marks.ts';
 import { blocksIn } from '../script/pasted.ts';
-import { blocksOf, piecesOf, prose } from '../script/prose.ts';
+import { blocksOf, piecesOf } from '../script/prose.ts';
 import type { Block, Heading, Piece } from '../script/prose.ts';
 
 export type Kind = 'heading' | 'list' | 'steps' | 'strong' | 'code';
@@ -48,6 +48,28 @@ const OWN = 'application/x-ident-text';
 const STARTS = /^(##|-|\d{1,3}\.) /;
 const MAIN = /Mac|iP(?:hone|ad)/.test(navigator.userAgent) ? 'metaKey' : 'ctrlKey';
 const OURS = IS_BOLD | IS_CODE;
+/** As another program takes what is copied. */
+const lookOf = (blocks: readonly Block[]): HTMLElement[] => {
+    const made = (tag: string, line: readonly Piece[]): HTMLElement => {
+        const one = document.createElement(tag);
+        one.append(...line.map(({ kind, text }) => {
+            if (kind === 'text') return text;
+            const piece = document.createElement(kind);
+            piece.textContent = text;
+            if (kind === 'a') piece.setAttribute('href', text);
+            return piece;
+        }));
+        return one;
+    };
+    return blocks.map((of) => {
+        if (of.kind === 'img') return made('p', [{ kind: 'text', text: of.says }]);
+        if (of.kind === 'h2' || of.kind === 'p') return made(of.kind, of.items.flat());
+        const list = made(of.kind, []);
+        if (of.kind === 'ol') list.setAttribute('start', `${of.start}`);
+        list.append(...of.items.map((line) => made('li', line)));
+        return list;
+    });
+};
 const QUIET = [HISTORY_MERGE_TAG, SKIP_DOM_SELECTION_TAG, SKIP_SCROLL_INTO_VIEW_TAG];
 
 /** A picture has no more in the text than its place, in which components/editor.tsx draws it. */
@@ -389,7 +411,7 @@ export const writing = (form: Form, heading: Heading, { changed, seen, linking, 
         if (!to || blocks.length === 0) return;
         const marks = written(blocks);
         const look = document.createElement('div');
-        look.append(...prose(marks, {}));
+        look.append(...lookOf(blocksOf(marks)));
         to.setData(OWN, marks);
         to.setData('text/plain', marks);
         to.setData('text/html', look.innerHTML);

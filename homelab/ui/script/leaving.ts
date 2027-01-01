@@ -1,11 +1,11 @@
-import { member, refused } from './api.ts';
+import { member, posting, refused } from './answer.ts';
 import type { Refusal } from './api.ts';
-import { decoded, isName, onward } from './resume.ts';
+import { called, decoded, isName, onward, taken } from './resume.ts';
 import type { ResumePorts } from './resume.ts';
+import { sayingOf } from './saying.ts';
+import type { Browser, Fields, Saying } from './saying.ts';
 
 export type State = 'ready' | 'sending' | 'leaving' | 'signed-out' | 'kept' | 'missing' | 'refused' | 'busy' | 'limited' | 'unreachable' | 'failed';
-
-export type Fields = Readonly<Record<string, string>>;
 
 /** The page hands `request` back unread. */
 export type Leave = { request: string; client: string; name: string };
@@ -41,5 +41,39 @@ export const leaving = (asked: string, { request, here, go, show }: ResumePorts 
         } catch {
             show('signed-out');
         }
+    };
+};
+
+/** What the page shows. An application without a name or an id is not known. */
+export type Seen = { said: Saying<State>; of: { client: string; beside: string }; view: 'question' | 'over'; moved: boolean; going: boolean };
+const DONE: readonly State[] = ['leaving', 'signed-out', 'kept'];
+const OVER: readonly State[] = [...DONE, 'missing', 'refused'];
+
+export const seenOf = (before: Seen | null, state: State, fields: Fields = {}): Seen => {
+    const { client, name = '' } = fields;
+    return {
+        said: sayingOf(state, fields, ['sending', ...DONE], ['ready']),
+        of: client === undefined ? (before?.of ?? { client: '', beside: '' }) : called(client, name),
+        view: OVER.includes(state) ? 'over' : 'question',
+        moved: DONE.includes(state),
+        going: state === 'sending',
+    };
+};
+/** The heading and the title, once there is no question any more. */
+export const headingOf = ({ said: { state }, view }: Seen): string | undefined => (view === 'question' ? undefined : state === 'leaving' || state === 'signed-out' ? 'Signed out' : 'Not signed out');
+
+export type Presses = { load: () => Promise<void>; open: (address: string) => void; show: (state: State, fields?: Fields) => void; press: (confirm: boolean) => void };
+
+export const askedOut = ({ draw, request, go }: Browser<Seen>): Presses => {
+    const leave = leaveOf(taken(location, history));
+    let seen: Seen | null = null;
+    const show = (state: State, fields?: Fields): void => draw((seen = seenOf(seen, state, fields)));
+    const press = leave === null ? null : leaving(leave.request, { request: posting(request), here: () => location.href, go, show });
+    return {
+        show,
+        load: async () => (leave === null ? show('missing') : show('ready', { client: leave.client, name: leave.name })),
+        // a new request for a tab that has the page open changes the fragment and loads nothing
+        open: (address) => { if (leaveOf(address) !== null) location.reload(); },
+        press: (confirm) => void press?.(confirm),
     };
 };

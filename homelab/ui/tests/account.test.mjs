@@ -1,8 +1,6 @@
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
-import { join } from 'node:path';
 import { test } from 'node:test';
-import { fixtures, own } from '../fixtures/account.ts';
+import { own } from '../fixtures/account.ts';
 import { send } from '../script/api.ts';
 import { changing } from '../script/change.ts';
 import { calledOf, day, lastOf, openedBy, ownOf, usedHere, viewOf } from '../script/own.ts';
@@ -466,10 +464,4 @@ test('a failure keeps the reference of its answer, also where new codes are lost
         if (seen.last.asked !== null) await yes('');
         assert.equal(seen.shown.at(-1), want);
     }
-});
-
-test('the page has a text for each state but those that only open a part', () => {
-    const html = ['pages/account', 'parts/key', 'parts/codes', 'parts/proof'].map((file) => readFileSync(join(import.meta.dirname, '..', `${file}.html`), 'utf8')).join('');
-    const said = [...html.matchAll(/<template id="say-([a-z-]+)">/g)].map((m) => m[1]);
-    assert.deepEqual(said.sort(), Object.keys(fixtures).filter((state) => !['ready', 'ask', 'prove', 'key', 'codes', 'device'].includes(state)).sort());
 });

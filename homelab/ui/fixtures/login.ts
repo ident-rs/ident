@@ -1,4 +1,5 @@
-import type { Fields, State } from '../script/sign-in.ts';
+import type { Fields } from '../script/saying.ts';
+import type { State } from '../script/sign-in.ts';
 
 export const fixtures = {
     ready: { client: 'The family notes' },

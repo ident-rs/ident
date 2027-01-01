@@ -1,4 +1,4 @@
-import { referred, refused } from './api.ts';
+import { referred, refused } from './answer.ts';
 import type { Answer, Refusal } from './api.ts';
 import { confirming, reasonOf, wantsPasskey } from './confirm.ts';
 import type { Confirmation, Ports as Proving, State as Proof } from './confirm.ts';
@@ -6,18 +6,19 @@ import { count, text } from './own.ts';
 import { meOf } from './people.ts';
 import type { Me } from './people.ts';
 import { isName } from './resume.ts';
+import { sayingOf } from './saying.ts';
+import type { Browser, Fields, Saying } from './saying.ts';
+import { provedBy } from './told.ts';
 
 export type Question = { ticket: string; client: string; name: string; scope: string; resource: string; started: number; expires: number };
 
 export type State = Proof | 'passkey' | 'no-passkey' | 'loading' | 'unread' | 'ready' | 'sending' | 'question' | 'allowed' | 'denied' | 'mistyped' | 'missing' | 'forbidden' | 'over' | 'lost' | 'stranger' | 'signed-out';
 
-export type Fields = Readonly<Record<string, string>>;
-
 export type Shown = { me: Me | null; question: Question | null; proving: boolean; passkey: boolean; fields: Fields };
 
 export type Ports = Pick<Proving, 'request' | 'asserted'> & { show: (state: State, shown: Shown) => void; go: (to: string) => void };
 
-export type Presses = Pick<Confirmation, 'prove' | 'no'> & { load: () => Promise<void>; type: (typed: string) => Promise<void>; answer: (allow: boolean) => Promise<void> };
+type Typing = Pick<Confirmation, 'prove' | 'no'> & { load: () => Promise<void>; type: (typed: string) => Promise<void>; answer: (allow: boolean) => Promise<void> };
 
 type End = [State, Fields?];
 
@@ -47,7 +48,7 @@ export const questionOf = (json: unknown): Question | null => {
 export const minutes = ({ started, expires }: Question, now: number): number => Math.floor(Math.max(0, Math.min(now, expires) - started) / 60);
 
 /** A yes or a no goes with the values of the question that is in sight. */
-export const typing = ({ request, asserted, show, go }: Ports): Presses => {
+export const typing = ({ request, asserted, show, go }: Ports): Typing => {
     let me: Me | null = null;
     let question: Question | null = null;
     let working = false;
@@ -97,4 +98,51 @@ export const typing = ({ request, asserted, show, go }: Ports): Presses => {
                 return [allow ? 'allowed' : 'denied'];
             }),
     };
+};
+
+/** What the page shows: nothing but what is said, the field for a code, the question of the device, or the one whether it is still you. */
+export type Seen = {
+    said: Saying<State>;
+    view: 'none' | 'code' | 'question' | 'proof';
+    moved: boolean;
+    me: Me | null;
+    question: Question | null;
+    /** How long ago the device asked. */
+    ago: number;
+    passkey: boolean;
+    /** The field that is wrong. */
+    wrong: 'password' | 'code' | undefined;
+    going: boolean;
+    /** Whether a password or a code that is typed for a confirmation stays. */
+    keeps: boolean;
+};
+const SILENT: readonly State[] = ['ready', 'question', 'prove'];
+const GOING: readonly State[] = ['sending', 'waiting', 'checking'];
+const ENDED: readonly State[] = ['allowed', 'denied'];
+const CALM: readonly State[] = [...GOING, ...ENDED, 'passkey'];
+
+export const seenOf = (before: Seen | null, state: State, { me, question, proving, passkey, fields }: Shown): Seen => {
+    const said = sayingOf(state, fields, CALM, SILENT);
+    const view = ENDED.includes(state) || me === null ? 'none' : proving ? 'proof' : question !== null ? 'question' : 'code';
+    const going = GOING.includes(state);
+    return {
+        said,
+        view,
+        moved: said.is !== 'wrong' && before !== null && before.said.state !== 'loading' && view !== before.view,
+        me,
+        question,
+        ago: question === null ? 0 : minutes(question, Date.now() / 1000),
+        passkey,
+        wrong: state === 'mistyped' ? 'code' : state === 'check' ? provedBy(fields['at']) : undefined,
+        going,
+        keeps: going || state === 'check',
+    };
+};
+
+export type Presses = Typing & { show: (state: State, shown: Shown) => void; forget: () => void };
+
+export const allowing = ({ draw, request, asserted, go }: Browser<Seen>): Presses => {
+    let seen: Seen | null = null;
+    const show = (state: State, shown: Shown): void => draw((seen = seenOf(seen, state, shown)));
+    return { ...typing({ request, asserted, show, go }), show, forget: () => { if (seen !== null) draw((seen = { ...seen, keeps: false })); } };
 };
