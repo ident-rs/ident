@@ -106,5 +106,10 @@ sh_test(
         "//homelab/ident-host:tests/people.json",
         "//homelab/ident-host:tests/services.json",
     ],
-    env = {"NODE_OPTIONS": PRESERVE},
+    # the tests run side by side, and the bundler in each would start a thread for every core, twice
+    env = {
+        "NODE_OPTIONS": PRESERVE,
+        "RAYON_NUM_THREADS": "1",
+        "TOKIO_WORKER_THREADS": "1",
+    },
 ) for test in glob(["tests/*.test.mjs"])]
