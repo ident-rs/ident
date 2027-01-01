@@ -20,19 +20,26 @@ const APART: &str = "What was set in the dashboard alone is not in it.";
 
 /// After a backup was copied, so a failure is told and stops nothing.
 pub(super) fn keep(machine: &mut impl Machine, account: &Account, host: &str) {
-    let Ok(Place { folder, .. }) = Place::of(machine, host) else {
+    let Ok(place) = Place::of(machine, host) else {
         return;
     };
-    let path = format!("{folder}/{FILE}");
+    let path = format!("{}/{FILE}", place.folder);
     let own = format!("https://{host}");
     let saved = account.deployed(machine).and_then(|all| {
         if all.get(Variable::Issuer.name()) != Some(&own) {
             return Err(format!("The Worker {MAIN} is not at {own}."));
         }
+        if !place.is_of(machine, all.get(Variable::ExportTo.name())) {
+            return Err(format!(
+                "The folder {} is not that of the Worker {MAIN}.",
+                place.folder
+            ));
+        }
         if all.contains_key(Variable::Restore.name()) {
             return Err("A restore into this deployment is not over, and what it set may not be what was set before.".to_owned());
         }
-        written(machine, &folder, &all).map_err(|e| format!("{folder} cannot be written: {e}."))
+        written(machine, &place.folder, &all)
+            .map_err(|e| format!("{} cannot be written: {e}.", place.folder))
     });
     let said = match saved {
         Ok(()) => format!(
