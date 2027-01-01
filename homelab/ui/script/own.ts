@@ -97,7 +97,6 @@ export const viewOf = (state: State, { own, asked }: Pick<Shown, 'own' | 'asked'
 export const GOING: readonly State[] = ['loading', 'working', 'waiting', 'checking', 'left'];
 
 export const CALM: readonly State[] = [...GOING, 'added', 'key-copied', 'link-copied', 'paired', 'named', 'renamed', 'removed', 'unpaired', 'ended', 'revoked', 'copied'];
-export const SILENT: readonly State[] = ['ready', 'ask', 'prove', 'key', 'codes', 'device'];
 
 export const day = (seconds: number, now = new Date()): string => {
     const [at, before] = [new Date(seconds * 1000), new Date(now)];
