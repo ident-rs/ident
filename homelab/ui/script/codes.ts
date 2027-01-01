@@ -1,10 +1,12 @@
 import { all, byId, filled } from './say.ts';
+import { sheetOf } from './when.ts';
 
 // the codes are in the page's text alone, and a tab that would drop them asks first
 const keep = (event: Event): void => event.preventDefault();
 
 export const list = (codes: string, username: string): void => {
-    filled(byId('sheet'), { page: new URL('/recover', location.href).href, username, day: new Date().toLocaleDateString([], { dateStyle: 'long' }) });
+    const [page = '', , day = ''] = sheetOf(location.href, username);
+    filled(byId('sheet'), { page, username, day });
     const line = byId('code');
     if (!(line instanceof HTMLTemplateElement)) throw new Error('code is no template');
     const lines = codes.split(' ').map((code) => {

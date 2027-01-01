@@ -1,6 +1,7 @@
-import { passwords, standing, supported } from './ceremony.ts';
+import { standing, supported } from './ceremony.ts';
 import { regaining, VIEWS } from './regain.ts';
 import type { State } from './regain.ts';
+import { passwords } from './say.ts';
 import { driven, entered, sent, showing, without, world } from './steps.ts';
 
 export const show = showing<State>(VIEWS);

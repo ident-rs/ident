@@ -1,9 +1,9 @@
 import { post, send } from './api.ts';
-import { passwords, standing } from './ceremony.ts';
+import { standing } from './ceremony.ts';
 import { neverKept } from './kept.ts';
 import { asserted } from './proof.ts';
 import { taken } from './resume.ts';
-import { byId, emptied, filled, hush, only, say } from './say.ts';
+import { byId, emptied, filled, hush, only, passwords, say } from './say.ts';
 import { askedBy, signIn, supported, ticketOf } from './sign-in.ts';
 import type { Fields, State } from './sign-in.ts';
 

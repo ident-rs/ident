@@ -1,6 +1,7 @@
-import { passwords, standing, supported } from './ceremony.ts';
+import { standing, supported } from './ceremony.ts';
 import { linkOf, redeeming, VIEWS } from './redeem.ts';
 import type { State } from './redeem.ts';
+import { passwords } from './say.ts';
 import { driven, showing, without, world } from './steps.ts';
 import type { Fields } from './steps.ts';
 

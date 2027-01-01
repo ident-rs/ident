@@ -1,11 +1,12 @@
 import { useState } from 'react';
-import { Box, Line, Names, Past } from '../components/box.tsx';
+import { Box, Line, Names } from '../components/box.tsx';
 import { Button, Choice, Send } from '../components/button.tsx';
 import { Dialog, Question } from '../components/dialog.tsx';
 import { Field, Form, Note } from '../components/field.tsx';
 import { Frame } from '../components/frame.tsx';
 import { Link } from '../components/link.tsx';
 import { List } from '../components/list.tsx';
+import { Past } from '../components/past.tsx';
 import { People } from '../components/people.tsx';
 import { Proof } from '../components/proof.tsx';
 import { Said } from '../components/said.tsx';

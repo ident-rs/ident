@@ -1,4 +1,4 @@
-import { member, refused, unclear } from './api.ts';
+import { member, refused, unclear } from './answer.ts';
 import type { Answer, Refusal } from './api.ts';
 import { completed } from './ceremony.ts';
 

@@ -1,13 +1,12 @@
-import { symbolOf } from './qr.ts';
+import { symbolOf, tracedOf } from './qr.ts';
 import { all, byId, emptied, revealed } from './say.ts';
 
-// four light modules around it (ISO/IEC 18004, 6.3.8), and each module a whole number of pixels
 const drawn = (rows: readonly string[]): SVGSVGElement => {
-    const size = rows.length + 8;
+    const { size, width, path } = tracedOf(rows);
     const [image, dark] = (['svg', 'path'] as const).map((name) => document.createElementNS('http://www.w3.org/2000/svg', name)) as [SVGSVGElement, SVGPathElement];
     image.setAttribute('viewBox', `0 0 ${size} ${size}`);
-    image.setAttribute('width', String(size * Math.ceil(200 / size)));
-    dark.setAttribute('d', rows.flatMap((row, y) => Array.from(row.matchAll(/1+/g), ({ 0: run, index }) => `M${index + 4} ${y + 4}h${run.length}v1h-${run.length}z`)).join(''));
+    image.setAttribute('width', String(width));
+    dark.setAttribute('d', path);
     image.ariaHidden = 'true';
     image.append(dark);
     return image;

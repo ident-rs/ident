@@ -1,4 +1,4 @@
-import { member } from './api.ts';
+import { member } from './answer.ts';
 import type { Answer, Refusal } from './api.ts';
 
 export type ResumePorts = { request: (path: string, body: unknown) => Promise<Answer>; here: () => string; go: (to: string) => void };

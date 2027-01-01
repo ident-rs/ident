@@ -1,4 +1,4 @@
-import { Box, Facts, Fold, Line, Missing, Past, Value } from '../components/box.tsx';
+import { Box, Facts, Fold, Line, Missing, Value } from '../components/box.tsx';
 import { Button } from '../components/button.tsx';
 import { Conflict, Kept } from '../components/conflict.tsx';
 import { Question } from '../components/dialog.tsx';
@@ -7,6 +7,7 @@ import { Frame } from '../components/frame.tsx';
 import { Groups, Link } from '../components/link.tsx';
 import { List } from '../components/list.tsx';
 import { Chosen, Regroup } from '../components/many.tsx';
+import { Past } from '../components/past.tsx';
 import { Partly, People, Untold } from '../components/people.tsx';
 import { Picker } from '../components/picker.tsx';
 import { Proof } from '../components/proof.tsx';

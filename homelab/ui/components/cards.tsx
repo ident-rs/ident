@@ -3,7 +3,7 @@ import type { ReactNode } from 'react';
 import { useEffect, useRef } from 'react';
 import { Button } from './button.tsx';
 import { useDrag } from './drag.tsx';
-import { Mark } from './pictures.tsx';
+import { Mark } from './mark.tsx';
 
 export type Card = { id: number; name: string; at: string; children: ReactNode };
 

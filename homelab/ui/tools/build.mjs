@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // usage: build.mjs <out> <node_modules>; <out> is replaced. The bytes depend on the files beside this folder and on the packages, and on nothing else.
-// The pages of the administrators in screens/ have scripts of their own, under a digest of their own: the other pages are the same bytes without them.
+// The pages in screens/ have scripts of their own, under a digest of their own: the other pages are the same bytes without them.
 // Comments go only where they have their lines to themselves, and a template literal of several lines would lose its blanks.
 import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
@@ -49,6 +49,9 @@ const loaded = (scripts, files, at, their) => {
     return [...files.filter((file) => !file.startsWith(at)).map((file) => `${their}/${file}`), ...[...new Set(ours.flatMap((name) => [name, ...reach(scripts, name)]))].map((name) => `${at}/${name}.js`)];
 };
 
+/** The bar of a page, and what it and nearly every page read. */
+const barOf = (links) => `<link rel="preload" as="fetch" href="/api/v1/account" crossorigin>\n<link rel="preload" as="fetch" href="/api/v1/services" crossorigin>\n<nav class="top" aria-label="Pages">${links}</nav>`;
+
 const fill = (layout, slots) => {
     const used = new Set();
     const text = layout.replace(/\{\{(.*?)\}\}/g, (slot, name) => {
@@ -86,7 +89,7 @@ export async function build(src, out, packages) {
         if (isScreen(name) && drawn === null) continue;
         const page = /^<title>([^<]+)<\/title>\n(\{\{bar\}\}\n)?(.*\S)\s*$/s.exec(read('pages', `${name}.html`));
         if (!page) throw new Error(`homelab/ui/pages/${name}.html: does not start with a line \`<title>...</title>\` and go on with its content`);
-        const bar = page[2] ? read('parts', 'bar.html').trimEnd() : '';
+        const bar = page[2] ? barOf(drawn.bar) : '';
         const content = page[3].replace(/^\{\{([a-z-]+)\}\}$/gm, (_, part) => read('parts', `${part}.html`).trimEnd());
         if ((page[1] + bar + content).includes('{{')) throw new Error(`homelab/ui/pages/${name}.html: a slot is a line of its own, and a part has none`);
         if (scripts.has(name) === isScreen(name)) throw new Error(`homelab/ui/pages/${name}.html: needs one of homelab/ui/script/${name}.ts and homelab/ui/screens/${name}.tsx`);
@@ -95,7 +98,7 @@ export async function build(src, out, packages) {
         const tags = wants.sort().map((path) => `<link rel="modulepreload" href="${path}">`);
         if (isScreen(name)) tags.unshift(`<link rel="stylesheet" href="${their}/screens.css">`);
         tags.push(`<script type="module" src="${own}/${name}.js"></script>`);
-        files.push({ path: name === 'home' ? '/' : `/${name}`, file: `pages/${name}.html`, body: fill(layout, { title: page[1], assets: at, scripts: tags.join('\n'), bar, content }) });
+        files.push({ path: name === 'home' ? '/' : `/${name}`, file: `pages/${name}.html`, body: fill(layout, { title: page[1], assets: at, scripts: tags.join('\n'), bar, says: isScreen(name) ? '' : read('parts', 'says.html').trimEnd(), content }) });
     }
 
     rmSync(out, { recursive: true, force: true });

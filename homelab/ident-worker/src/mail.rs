@@ -125,13 +125,14 @@ mod tests {
             assert_eq!(utc(UnixTime::new(secs)), told);
         }
         let when = UnixTime::new(1_798_362_359);
-        let page = include_str!("../../ui/pages/account.html");
+        let page = include_str!("../../ui/screens/account.tsx");
         for template in [MailTemplate::NewBrowser, MailTemplate::DeviceAdded] {
             let (_, body) = words(template, "Hearth", "ada", AT, when).unwrap_or_default();
             assert!(body.contains("2026-12-27 at 09:05 UTC"), "{body}");
             assert!(body.contains("https://id.example.org/account"), "{body}");
             for named in body.split('"').skip(1).step_by(2) {
-                assert!(page.contains(&format!(">{named}<")), "{named}");
+                let drawn = [format!(">{named}<"), format!("=\"{named}\"")];
+                assert!(drawn.iter().any(|one| page.contains(one)), "{named}");
             }
         }
     }

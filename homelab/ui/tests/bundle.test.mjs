@@ -5,19 +5,23 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, test } from 'node:test';
 import { pathToFileURL } from 'node:url';
+import { fixtures as accounts, own } from '../fixtures/account.ts';
 import { fixtures as people } from '../fixtures/admin.ts';
 import { fixtures as applications } from '../fixtures/applications.ts';
 import { fixtures as groups } from '../fixtures/groups.ts';
 import { fixtures as history } from '../fixtures/history.ts';
+import { fixtures as homes } from '../fixtures/home.ts';
 import { fixtures as services } from '../fixtures/services.ts';
+import { seenOf as ownSeen } from '../script/owned.ts';
+import { seenOf as homeSeen } from '../script/visited.ts';
 import { build } from '../tools/build.mjs';
 import { strict } from '../tools/screens.mjs';
+import { drawn } from './drawn.mjs';
 
 const ui = join(import.meta.dirname, '..');
 const packages = join(ui, 'node_modules');
 const from = (path) => import(pathToFileURL(join(packages, 'rolldown/dist', path)));
 const { parseAst } = await from('parse-ast-index.mjs');
-const { rolldown } = await from('index.mjs');
 const scratch = mkdtempSync(join(tmpdir(), 'ui-screens.'));
 after(() => rmSync(scratch, { recursive: true, force: true }));
 
@@ -52,12 +56,27 @@ test('the editor is a script of its own, which no page loads and the scripts ask
     const holds = scripts.filter(([, { text }]) => text.includes('application/x-ident-text')).map(([path]) => path.split('/').pop());
     assert.deepEqual(holds, ['editor.js']);
     const named = [...all.files].filter(([, { text }]) => text.includes('/editor.js')).map(([path, { text }]) => [path.split('/').pop(), text.match(/.{7}.\.?\/editor\.js/g)]);
-    assert.deepEqual(named, [['parts.js', ['import(`./editor.js']]]);
+    assert.deepEqual(named, [['admins.js', ['import(`./editor.js']]]);
     for (const [path, { text }] of all.files) if (!path.endsWith('editor.js')) assert.ok(!/createEditor|LexicalEditor|COPY_COMMAND/.test(text), path);
 });
 
+test('a page that is not the administrators\' loads neither their parts nor the editor, and all screens share one React', () => {
+    const scripts = (page) => [...all.files.get(page).text.matchAll(/(?:href|src)="([^"]+\.js)"/g)].map(([, path]) => path);
+    const holds = (text) => [...all.files].filter(([path, file]) => path.endsWith('.js') && file.text.includes(text)).map(([path]) => path);
+    const [[react, ...more], theirs] = [holds('react.transitional.element'), holds('List of people')];
+    assert.deepEqual([more, theirs.length > 0], [[], true]);
+    for (const page of ['/', '/account']) {
+        assert.ok(scripts(page).includes(react), page);
+        for (const path of scripts(page)) assert.ok(!/\/(?:admins|editor)\.js$/.test(path) && !theirs.includes(path), `${page} loads ${path}`);
+    }
+});
+
+test('the bar stands in the page of a screen before a script runs, as its part draws it', () => {
+    for (const page of ['/', '/account', '/admin']) assert.match(all.files.get(page).text, /<nav class="top" aria-label="Pages"><a href="\/">Services<\/a>.*<a href="\/account">Your account<\/a><\/div><\/nav>/, page);
+});
+
 test('NOTICES.md names every package that is shipped, and no other', () => {
-    const [, said] = /The scripts of the administrators' pages hold(.*?)\n## /s.exec(readFileSync(join(ui, '../../NOTICES.md'), 'utf8'));
+    const [, said] = /The scripts of the pages hold(.*?)\n## /s.exec(readFileSync(join(ui, '../../NOTICES.md'), 'utf8'));
     const named = [...said.matchAll(/^- .*$/gm)].flatMap(([line]) => [...line.matchAll(/`([^`]+)`/g)].map((one) => one[1]));
     assert.deepEqual(named.sort(), all.names);
 });
@@ -103,30 +122,6 @@ test('a screen gets nothing that works on the page through another script', asyn
     writeFileSync(groups, `import { rows } from '../script/rows.ts';\n${readFileSync(groups, 'utf8')}`);
     await assert.rejects(build(other, join(scratch, 'refused'), packages), /groups\.tsx:1: imports from \.\.\/script\/rows\.ts, and say\.ts works on the page/);
 });
-
-/** A screen as React draws it before any effect; what lies over the page, such as a question, is not in it. */
-const drawn = async (name, fixtures, hash = '') => {
-    const bundle = await rolldown({
-        input: name,
-        cwd: ui,
-        platform: 'node',
-        tsconfig: false,
-        resolve: { modules: [packages] },
-        transform: { jsx: { runtime: 'automatic', importSource: 'react' } },
-        onLog: () => {},
-        plugins: [{
-            name,
-            resolveId: (id) => (id === name ? id : null),
-            load: (id) => (id === name ? `export { page } from '${ui}/screens/${name}.tsx'; export { Telling } from '${ui}/components/said.tsx'; export { createElement } from 'react'; export { renderToStaticMarkup } from 'react-dom/server';` : null),
-        }],
-    });
-    await bundle.write({ dir: join(scratch, 'drawn'), format: 'es', entryFileNames: `${name}.mjs` });
-    await bundle.close();
-    globalThis.addEventListener = () => {};
-    globalThis.location = { hash };
-    const { page, Telling, createElement, renderToStaticMarkup } = await import(pathToFileURL(join(scratch, `drawn/${name}.mjs`)));
-    return Object.fromEntries(Object.entries(fixtures).map(([state, shown]) => [state, renderToStaticMarkup(createElement(Telling, null, page.draw(shown, {})))]));
-};
 
 test('the page Groups says its state under any question', async () => {
     const html = await drawn('groups', groups);
@@ -293,6 +288,64 @@ test('the page People says its state under any question', async () => {
     for (const [state, text] of Object.entries(html)) assert.doesNotMatch(text, /<style|<script/, state);
 });
 
+const seen = (seenOf, fixtures) => Object.fromEntries(Object.entries(fixtures).map(([state, shown]) => [state, seenOf(null, state, shown)]));
+
+test('the page Services for everybody says its state', async () => {
+    const line = '<b>bold</b> <img src=x onerror=alert(1)> http://a.example https://a.example/x **strong** `code` **open';
+    const [tile] = homes.list.tiles;
+    const html = await drawn('home', seen(homeSeen, { ...homes, marked: { ...homes.list, tiles: [{ ...tile, description: line }] } }), { over: true });
+    const says = {
+        list: />Find a service<.*>See it as somebody else<.*<h2>Library<.*href="https:\/\/[^"]+">Photos<.*Guide<span class="unseen"> to Photos<.*<h2>Household<.*<h2>Other services</s,
+        empty: /Add a second.*No services for you yet\..*>Edit services</s,
+        guide: /href="#">All services<.*<h1 id="comes"[^>]*>Photos<.*>Open Photos<.*>Apps<.*For (?:iPhone|Android|Mac)/s,
+        loading: /role="status">Reading\./,
+        busy: />Read again</,
+        as: /See it as somebody else<.*Find a person or a group<.*href="#group=family">family<\/a><small>Group<.*href="#person=id-ada">Ada Lovelace<\/a><small><code>ada<.*>Back to yours</s,
+        seen: /As <strong>Grace Hopper<\/strong> sees it<small>Without guides and reminders\.<.*>Somebody else<.*>Back to yours</s,
+        prove: /<dialog><h2>Confirm that it is you<.*>Password<.*>Code from your authenticator app<.*>Use my password and code<.*>Cancel</s,
+        check: /aria-invalid="true"[^>]*value=""\/>.*Six digits\./s,
+        marked: /<p>&lt;b&gt;bold&lt;\/b&gt; &lt;img src=x onerror=alert\(1\)&gt; http:\/\/a\.example https:\/\/a\.example\/x <strong>strong<\/strong> <code>code<\/code> \*\*open<\/p>/,
+    };
+    for (const [state, want] of Object.entries(says)) assert.match(html[state], want, state);
+    assert.doesNotMatch(html.seen, /href="#[\w-]{22}"/, 'the guide of a service opens for those alone who see it');
+    assert.doesNotMatch(html.marked, />Find a service</, 'so few are not looked through');
+    for (const [state, text] of Object.entries(html)) assert.doesNotMatch(text, /<style|<script/, state);
+});
+
+test('the page Your account says its state', async () => {
+    const asked = (action) => ({ ...accounts.ask, asked: { action, proof: false } });
+    const more = {
+        'ask-unpair': asked({ does: 'unpair' }), 'ask-codes': asked({ does: 'codes' }), 'ask-others': asked({ does: 'others' }), 'ask-all': asked({ does: 'all' }),
+        'ask-end': asked({ does: 'end', id: 'dHdv', label: 'Safari on iPhone', since: 'today' }),
+        'ask-revoke': asked({ does: 'revoke', id: 'bm90ZXM', client: 'The family notes', beside: '(notes-app)' }),
+        'ask-here': asked({ does: 'remove', id: own.passkeys[1].id, label: 'Key in the drawer' }),
+    };
+    const html = await drawn('account', { ...seen(ownSeen, accounts), ...Object.fromEntries(Object.entries(more).map(([name, shown]) => [name, ownSeen(null, 'ask', shown)])) }, { over: true });
+    const says = {
+        loading: /role="status">Reading\./,
+        unreachable: />Your account cannot be shown<.*>Read again</,
+        ready: />Name<.*Ada Lovelace<button[^>]*>Change<span class="unseen"> your name<.*Last day of access<.*>Passkeys<.*Key in the drawer, used here<.*>Set up another device<.*>Add a passkey<.*Where you are signed in<.*Firefox on Linux, this one<.*with the passkey Key in the drawer<.*with a password, last used .*with a passkey, last used .*with a passkey you removed, .*>End all others<.*>End all, here too<.*8 left, made .*<bdi>The family notes<\/bdi><span class="beside"> \(notes-app\)<.*forum-app<\/bdi> for https:\/\/forum\.example\/api<.*What administrators see</s,
+        ask: /<dialog><h2>Remove the passkey <strong>Phone<\/strong>\?<.*<button class="away">Remove</,
+        'ask-here': /This is the one you signed in with here\./,
+        'ask-unpair': /Remove the password\?.*<button class="away">Remove</,
+        'ask-codes': /Make new recovery codes\?.*The codes you have now stop working\..*<button class="main">Make new codes</,
+        'ask-others': /End all other sessions\?.*<strong>End all, here too<\/strong> stops them\./,
+        'ask-all': /End all sessions\?.*You are signed out here too/,
+        'ask-end': /End the session in <strong>Safari on iPhone<\/strong>, signed in today\?/,
+        'ask-revoke': /Withdraw what you allowed <bdi><strong>The family notes<\/strong><\/bdi><span class="beside"> \(notes-app\)<\/span>\?.*up to 30 days/,
+        check: /Rename the passkey <strong>Phone<.*Change the marked field\..*>New name<.*aria-invalid="true".*1 to 64 characters\..*>Rename</s,
+        prove: /<dialog><h2>Confirm that it is you</,
+        key: /Add this key to your authenticator app<.*aria-label="QR code of the key"><svg.*JBSW Y3DP.*href="otpauth:.*>Copy the key<.*>Code from the app<.*Six digits\./s,
+        device: /Open this on your other device<.*Show it to nobody\..*aria-label="QR code of the link"><svg.*<p class="shown-once">https:\/\/id\.example\/link#/s,
+        codes: /Keep your recovery codes<.*<span>https:\/\/id\.example\/recover<\/span><span>ada<\/span>.*Each code works once\.<.*<li>AAAAAA/s,
+        unpaired: /<h2[^>]*>Password<\/h2>(?!.*>Remove<span class="unseen"> the password<)/s,
+        revoked: /Recovery codes<(?!.*Applications you allowed)/s,
+        ended: /Where you are signed in<(?!.*End all others)/s,
+    };
+    for (const [state, want] of Object.entries(says)) assert.match(html[state], want, state);
+    for (const [state, text] of Object.entries(html)) assert.doesNotMatch(text, /<style|<script/, state);
+});
+
 test('a person, a group, an application and a service lead to their own history', async () => {
     for (const [name, { open, declared }, want] of [
         ['groups', groups, /href="\/history#history&amp;kind=group&amp;thing=(?:household|network-keepers)"/],
@@ -304,7 +357,7 @@ test('a person, a group, an application and a service lead to their own history'
 
 test('services move only while they stand as arranged', async () => {
     const moves = async (hash) => {
-        const { ready } = await drawn('services', { ready: services.ready }, hash);
+        const { ready } = await drawn('services', { ready: services.ready }, { hash });
         return [/draggable="true"/.test(ready), />Move Photos</.test(ready), /To move services, clear the search and the sorting\./.test(ready)];
     };
     assert.deepEqual(await moves('#services'), [true, true, false]);
@@ -319,10 +372,18 @@ test('a table, a dialog and an input each come from one part', () => {
     }
 });
 
+/** The pages that are not screens yet, and only these. One that becomes a screen leaves this list, and the strict check has it from then on. */
+const PLAIN = ['consent', 'device', 'link', 'login', 'recover', 'setup', 'sign-out'];
+
+test('every page is a screen but those that are named here', () => {
+    const [pages, screens] = [['pages', '.html'], ['screens', '.tsx']].map(([folder, type]) => readdirSync(join(ui, folder)).filter((file) => file.endsWith(type)).map((file) => file.slice(0, -type.length)));
+    assert.deepEqual(pages.filter((name) => !screens.includes(name)), PLAIN);
+});
+
 test('the page of a screen is its frame', () => {
     for (const name of readdirSync(join(ui, 'screens')).filter((file) => file.endsWith('.tsx'))) {
         const page = name.replace('.tsx', '.html');
-        assert.match(readFileSync(join(ui, 'pages', page), 'utf8'), /^<title>[^<]+<\/title>\n\{\{bar\}\}\n(?:<link rel="preload" as="fetch" href="[^"]+" crossorigin>\n)*<div id="admin"><\/div>\n(?:\{\{[a-z-]+\}\}\n)*$/, page);
+        assert.match(readFileSync(join(ui, 'pages', page), 'utf8'), /^<title>[^<]+<\/title>\n\{\{bar\}\}\n(?:<link rel="preload" as="fetch" href="[^"]+" crossorigin>\n)*<div id="(?:admin|home|own)" data-screen><\/div>\n$/, page);
     }
 });
 

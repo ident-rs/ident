@@ -5,10 +5,10 @@ load("//.bazel:defs.bzl", "NODE", "PRESERVE", "node_modules", "pages")
 package(default_visibility = ["//homelab:__subpackages__"])
 
 exports_files([
+    "components/reminders.tsx",
     "package-lock.json",
-    "pages/account.html",
     "pages/setup.html",
-    "parts/reminders.html",
+    "screens/account.tsx",
 ])
 
 node_modules(

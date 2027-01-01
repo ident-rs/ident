@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { Box, Facts, Line, Missing, Names, Past, Value } from '../components/box.tsx';
+import { Box, Facts, Line, Missing, Names, Value } from '../components/box.tsx';
 import { Button, Choice, Send } from '../components/button.tsx';
 import { Conflict, Kept } from '../components/conflict.tsx';
 import { Dialog, Question } from '../components/dialog.tsx';
@@ -9,6 +9,7 @@ import { Groups, Link } from '../components/link.tsx';
 import { List, More } from '../components/list.tsx';
 import { Mails } from '../components/mails.tsx';
 import { Acting, Chosen } from '../components/many.tsx';
+import { Past } from '../components/past.tsx';
 import { Partly, Standing } from '../components/people.tsx';
 import { Picker, PickOne } from '../components/picker.tsx';
 import { Proof } from '../components/proof.tsx';

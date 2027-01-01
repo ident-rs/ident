@@ -9,7 +9,7 @@ import { drawnIn, opened } from './dom.mjs';
 const out = mkdtempSync(join(tmpdir(), 'ui-login.'));
 await build(join(import.meta.dirname, '..'), out);
 const html = (name) => readFileSync(join(out, `pages/${name}.html`), 'utf8');
-const pages = Object.fromEntries(['login', 'setup', 'consent', 'device', 'link', 'recover', 'sign-out', 'account', 'home'].map((name) => [name, html(name)]));
+const pages = Object.fromEntries(['login', 'setup', 'consent', 'device', 'link', 'recover', 'sign-out'].map((name) => [name, html(name)]));
 rmSync(out, { recursive: true, force: true });
 
 const ASKED = '/api/v1/login/application';

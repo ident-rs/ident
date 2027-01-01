@@ -8,7 +8,7 @@ const DEPLOY: &str = include_str!("../../../../DEPLOY.md");
 const RECOVERY: &str = include_str!("../../../../RECOVERY.md");
 const APPLICATIONS: &str = include_str!("../../../../APPLICATIONS.md");
 const SETUP: &str = include_str!("../../../../ui/pages/setup.html");
-const REMINDERS: &str = include_str!("../../../../ui/parts/reminders.html");
+const REMINDERS: &str = include_str!("../../../../ui/components/reminders.tsx");
 
 /// What follows `./ident` in a guide, as a shell would hand it over.
 fn commands(guide: &str) -> Vec<Vec<String>> {

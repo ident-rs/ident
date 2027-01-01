@@ -2,7 +2,7 @@
 import { useEffect, useRef, useState } from 'react';
 import type { ReactNode } from 'react';
 import { Button } from './button.tsx';
-import { Mark } from './pictures.tsx';
+import { Mark } from './mark.tsx';
 
 /** Gives the focus to the heading of what is open, or to the page. */
 export const headed = (): void => (document.getElementById('opened') ?? document.getElementById('main'))?.focus();
