@@ -163,6 +163,7 @@ fn attempt(
         .clone();
     let (ctx, rq, role) = (ctx.clone(), rq.clone(), client.role_claim().cloned());
     let (sub, generation) = (token.sub.clone(), token.generation);
+    let last = client.rotates().then_some(Key::Access(token.access));
     Ok(Next::Subject(SubjectWait::new(
         sub,
         move |state| match state.filter(|state| state.admits(generation)) {
@@ -189,7 +190,7 @@ fn attempt(
                     )
                 })
             }
-            None => Step::Load(refused(&ctx, &rq)),
+            None => Step::Load(refused(&ctx, &rq, last)),
         },
     )))
 }
@@ -255,9 +256,11 @@ fn sign(
     })
 }
 
-fn refused(ctx: &Ctx, rq: &Rotation) -> Load {
+fn refused(ctx: &Ctx, rq: &Rotation, last: Option<Key>) -> Load {
     let (ctx, rq) = (ctx.clone(), rq.clone());
-    Load::new(ending(&rq), move |rows, mut e| {
+    let mut keys = ending(&rq);
+    keys.extend(last);
+    Load::new(keys, move |rows, mut e| {
         refusal(&ctx, &rq, rows, &mut e).unwrap_or_else(|next| next)
     })
 }
