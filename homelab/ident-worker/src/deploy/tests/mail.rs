@@ -1095,3 +1095,125 @@ fn a_restore_warns_when_the_senders_mail_domain_is_missing_and_deploy_sets_it_up
     );
     Ok(())
 }
+
+#[test]
+fn an_unchanged_sender_with_conflict_unlisted_apex_or_unreadable_old_mark_lets_the_update_go_on()
+-> Check {
+    const FAULT: &str = "{\"success\":false,\"errors\":[{\"code\":9999,\"message\":\"outage\"}],\"messages\":[],\"result\":null}\n500";
+
+    // 1. Unchanged sender with a DNS conflict in preview: leaves mail alone and updates.
+    let mut conflict = with_mail_zone(settled()?);
+    conflict.dns = Some(true);
+    conflict
+        .workers
+        .get_mut(MAIN)
+        .ok_or("no main")?
+        .variables
+        .insert(
+            "IDENT_MAIL_FROM".to_owned(),
+            "signin@id.example.org".to_owned(),
+        );
+    conflict.mail.conflicts.insert(
+        "id.example.org".to_owned(),
+        r#"{"code":"mx.foreign","existing":{"type":"MX","name":"cf-bounce.id.example.org","content":"mail.other.example","priority":20}}"#.to_owned(),
+    );
+    conflict.changes.clear();
+    conflict.said.clear();
+    run(&mut conflict, "--yes --name Hearth-2")?;
+    assert!(
+        conflict
+            .said
+            .contains("has conflicting DNS records (MX cf-bounce.id.example.org 20 mail.other.example (mx.foreign)); this update leaves it as it is."),
+        "{}",
+        conflict.said
+    );
+    assert!(!conflict.changes.iter().any(|c| c.contains("email/sending")));
+    assert_eq!(
+        sent(&conflict)
+            .variables
+            .get("IDENT_SERVICE_NAME")
+            .map(String::as_str),
+        Some("Hearth-2")
+    );
+
+    // 2. Unchanged apex sender not in subdomains list: unattended --yes still updates and leaves it alone.
+    let mut apex = with_mail_zone(settled()?);
+    apex.dns = Some(true);
+    apex.alone = true;
+    apex.workers
+        .get_mut(MAIN)
+        .ok_or("no main")?
+        .variables
+        .insert(
+            "IDENT_MAIL_FROM".to_owned(),
+            "signin@example.org".to_owned(),
+        );
+    apex.changes.clear();
+    apex.said.clear();
+    run(&mut apex, "--yes --name Hearth-2")?;
+    for word in [
+        "The apex mail domain example.org is not listed under Email Sending subdomains, so this update leaves it as it is.",
+        "Give --mail-from with a new sender",
+        "Compute, Email Service, Email Sending",
+    ] {
+        assert!(apex.said.contains(word), "{word}:\n{}", apex.said);
+    }
+    assert!(apex.mail.subdomains.is_empty());
+    assert!(!apex.changes.iter().any(|c| c.contains("email/sending")));
+    assert_eq!(
+        sent(&apex)
+            .variables
+            .get("IDENT_SERVICE_NAME")
+            .map(String::as_str),
+        Some("Hearth-2")
+    );
+
+    // 3. Unchanged sender with an old mark whose zone cannot be read: keeps the mark and updates.
+    let mut old_mark = with_mail_zone(settled()?);
+    old_mark.dns = Some(true);
+    old_mark
+        .mail
+        .zones
+        .insert("z2".to_owned(), "other.org".to_owned());
+    old_mark.mail.subdomains.insert(
+        ("z1".to_owned(), "id.example.org".to_owned()),
+        MailDomain {
+            tag: "sub1".to_owned(),
+            enabled: true,
+            dns_fixed: true,
+        },
+    );
+    let vars = &mut old_mark.workers.get_mut(MAIN).ok_or("no main")?.variables;
+    vars.insert(
+        "IDENT_MAIL_FROM".to_owned(),
+        "signin@id.example.org".to_owned(),
+    );
+    vars.insert(
+        MAIL_DOMAIN.to_owned(),
+        "old.other.org z2 old1;id.example.org z1 sub1".to_owned(),
+    );
+    old_mark.broken = (1, "zones/z2/email/sending/subdomains", FAULT);
+    old_mark.changes.clear();
+    old_mark.said.clear();
+    run(&mut old_mark, "--yes --name Hearth-2")?;
+    assert!(
+        old_mark.said.contains(
+            "old.other.org stays with its mark: Cloudflare Email Sending could not be read"
+        ),
+        "{}",
+        old_mark.said
+    );
+    assert_eq!(
+        mail_mark(&old_mark).as_deref(),
+        Some("id.example.org z1 sub1;old.other.org z2 old1")
+    );
+    assert!(!old_mark.changes.iter().any(|c| c.contains("email/sending")));
+    assert_eq!(
+        sent(&old_mark)
+            .variables
+            .get("IDENT_SERVICE_NAME")
+            .map(String::as_str),
+        Some("Hearth-2")
+    );
+    Ok(())
+}

@@ -289,11 +289,8 @@ pub(in crate::deploy) enum Make {
     },
     NoRight(String),
     NoZone(String),
-    /// An unchanged sender could not be checked, so this update leaves it alone.
-    Unread {
-        domain: String,
-        why: String,
-    },
+    /// An unchanged sender was left as it is, with one line for the plan.
+    LeftAlone(String),
 }
 
 pub(in crate::deploy) struct Removal {
@@ -382,7 +379,7 @@ impl MailPlan {
         // Only remove an old owned domain when the new sender is known to work (or mail is turned off).
         let new_ready = !matches!(
             plan.make,
-            Make::NoRight(_) | Make::NoZone(_) | Make::Unread { .. }
+            Make::NoRight(_) | Make::NoZone(_) | Make::LeftAlone(_)
         );
         for mark in &before_marks {
             if wanted.as_deref() == Some(mark.domain.as_str()) {
@@ -396,15 +393,27 @@ impl MailPlan {
                 ));
                 continue;
             }
-            match cache.list(machine, account, &mark.zone)? {
-                None => {
+            match cache.fetch(machine, account, &mark.zone) {
+                Listed::Denied => {
                     plan.keep_marks.push(mark.clone());
                     plan.kept.push(format!(
                         "The mail domain {} stays: this token lacks {RIGHT}. Remove it in the dashboard under {DASHBOARD}, or run this again with that right.",
                         mark.domain
                     ));
                 }
-                Some(list) => {
+                Listed::Failed(why) if unchanged => {
+                    plan.keep_marks.push(mark.clone());
+                    plan.kept.push(format!(
+                        "The mail domain {} stays with its mark: Cloudflare Email Sending could not be read ({why}).",
+                        mark.domain
+                    ));
+                }
+                Listed::Failed(why) => {
+                    return Err(format!(
+                        "The mail domains in Cloudflare Email Sending could not be read. Nothing was changed.\n\n{why}"
+                    ));
+                }
+                Listed::Ok(list) => {
                     let found = list
                         .iter()
                         .find(|one| one.name.eq_ignore_ascii_case(&mark.domain) && one.enabled);
@@ -469,10 +478,10 @@ impl MailPlan {
                 if let Some(mark) = own {
                     self.keep_marks.push(mark.clone());
                 }
-                self.make = Make::Unread {
-                    domain: domain.to_owned(),
-                    why: String::from(why),
-                };
+                self.make = Make::LeftAlone(format!(
+                    "Whether the mail domain {domain} is set up could not be checked ({}); this update leaves it as it is.",
+                    String::from(why)
+                ));
                 return Ok(());
             }
             Err(why) => {
@@ -495,10 +504,9 @@ impl MailPlan {
                 if let Some(mark) = own {
                     self.keep_marks.push(mark.clone());
                 }
-                self.make = Make::Unread {
-                    domain: domain.to_owned(),
-                    why: why.clone(),
-                };
+                self.make = Make::LeftAlone(format!(
+                    "Whether the mail domain {domain} is set up could not be checked ({why}); this update leaves it as it is."
+                ));
                 return Ok(());
             }
             Listed::Failed(why) => {
@@ -534,6 +542,17 @@ impl MailPlan {
             return Ok(());
         }
 
+        let apex = domain.eq_ignore_ascii_case(&zone.name);
+        if unchanged && apex {
+            if let Some(mark) = own {
+                self.keep_marks.push(mark.clone());
+            }
+            self.make = Make::LeftAlone(format!(
+                "The apex mail domain {domain} is not listed under Email Sending subdomains, so this update leaves it as it is. Give --mail-from with a new sender to set one up, or onboard {domain} in the dashboard under {DASHBOARD}."
+            ));
+            return Ok(());
+        }
+
         let preview = match preview_subdomain(machine, account, &zone.id, domain) {
             Ok(preview) => preview,
             Err(why) if why.denied() => {
@@ -547,10 +566,10 @@ impl MailPlan {
                 if let Some(mark) = own {
                     self.keep_marks.push(mark.clone());
                 }
-                self.make = Make::Unread {
-                    domain: domain.to_owned(),
-                    why: String::from(why),
-                };
+                self.make = Make::LeftAlone(format!(
+                    "Whether the mail domain {domain} is set up could not be checked ({}); this update leaves it as it is.",
+                    String::from(why)
+                ));
                 return Ok(());
             }
             Err(why) => {
@@ -567,6 +586,16 @@ impl MailPlan {
             .flat_map(Issue::conflict_lines)
             .collect();
         if !conflicts.is_empty() {
+            if unchanged {
+                if let Some(mark) = own {
+                    self.keep_marks.push(mark.clone());
+                }
+                self.make = Make::LeftAlone(format!(
+                    "The mail domain {domain} has conflicting DNS records ({}); this update leaves it as it is.",
+                    conflicts.join("; ")
+                ));
+                return Ok(());
+            }
             return Err(format!(
                 "The mail domain {domain} conflicts with DNS records that are there already:\n  {}\nThis command never replaces or merges existing mail records. Fix them yourself or choose another sender domain. Nothing was changed.",
                 conflicts.join("\n  ")
@@ -582,7 +611,6 @@ impl MailPlan {
         } else {
             missing
         };
-        let apex = domain.eq_ignore_ascii_case(&zone.name);
         let pending = own.is_some_and(|mark| mark.zone == zone.id && mark.id.is_none());
         self.make = Make::Create {
             domain: domain.to_owned(),
@@ -644,10 +672,8 @@ impl MailPlan {
                     "This token sees no zone for the mail domain {domain}. Onboard it in the dashboard under {DASHBOARD}, or give the token access to its zone."
                 ));
             }
-            Make::Unread { domain, why } => {
-                out.push(format!(
-                    "Whether the mail domain {domain} is set up could not be checked ({why}); this update leaves it as it is."
-                ));
+            Make::LeftAlone(line) => {
+                out.push(line.clone());
             }
         }
         for one in &self.remove {

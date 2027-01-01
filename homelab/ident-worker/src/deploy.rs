@@ -1082,7 +1082,7 @@ fn deploy_to(
         | mail::Make::AlreadyThere(_)
         | mail::Make::NoRight(_)
         | mail::Make::NoZone(_)
-        | mail::Make::Unread { .. } => {}
+        | mail::Make::LeftAlone(_) => {}
     }
 
     let mut serving_vars = all.clone();
