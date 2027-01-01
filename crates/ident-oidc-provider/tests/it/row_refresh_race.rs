@@ -8,7 +8,7 @@ use ident_base::{Failure, Store};
 use ident_oidc_provider::{Key, Outcome, Record, drive};
 use ident_testkit::{Decide, race, seeded};
 use refresh_rig::{DEADLINE, LATER, RC, Refreshing, refresh_key, rotation};
-use token_rig::{commit_on, committing, error_of};
+use token_rig::{commit_on, committing, error_of, secret_digest};
 
 #[test]
 fn refresh_race() -> Result {
@@ -34,7 +34,9 @@ fn refresh_race() -> Result {
 fn the_second_rotation_is_a_replay_that_ends_the_family_the_first_continued() -> Result {
     for order in [[1u64, 2], [2, 1]] {
         let mut r = Refreshing::public()?;
-        let token = r.issue()?.refresh_token.ok_or("no refresh_token")?;
+        let issued = r.issue()?;
+        let access = Key::Access(secret_digest(&issued.access_token));
+        let token = issued.refresh_token.ok_or("no refresh_token")?;
         let request = rotation(RC, &r.secret.clone(), &token, None)?;
         let mut snapshot_a = r.f.rig.store.clone();
         let mut snapshot_b = r.f.rig.store.clone();
@@ -67,8 +69,11 @@ fn the_second_rotation_is_a_replay_that_ends_the_family_the_first_continued() ->
         };
         assert_eq!(
             conflict.failures(),
-            [(refresh_key(&token), Failure::Changed)],
-            "it conflicts on the presented row alone: {order:?}"
+            [
+                (refresh_key(&token), Failure::Changed),
+                (access, Failure::Missing)
+            ],
+            "it conflicts on the presented row and its access row: {order:?}"
         );
         let step = second.resume(applied);
         let state = active()?;
@@ -104,8 +109,8 @@ fn the_second_rotation_is_a_replay_that_ends_the_family_the_first_continued() ->
         }
         assert_eq!(
             rows.keys().filter(|k| matches!(k, Key::Access(_))).count(),
-            1,
-            "only the issuing exchange's access row is left: {order:?}"
+            0,
+            "no access row is left: {order:?}"
         );
     }
     Ok(())

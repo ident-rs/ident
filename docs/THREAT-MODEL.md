@@ -252,7 +252,7 @@ With a client secret, it is [good only with the secret](../crates/ident-oidc-pro
 
 ### Access token
 
-An opaque one is short-lived and [dies with a replayed code](../crates/ident-oidc-provider/tests/it/row_userinfo.rs).
+An opaque one is short-lived and [dies with a replayed code](../crates/ident-oidc-provider/tests/it/row_userinfo.rs). That of a client without a secret also dies when its refresh token rotates, or [when reuse ends the family](../crates/ident-oidc-provider/tests/it/row_refresh_reuse.rs).
 
 **Open:** a signed one lives until it expires, as does an opaque one that a client with a secret got [by a refresh](../crates/ident-oidc-provider/tests/it/row_refresh_kept.rs).
 
