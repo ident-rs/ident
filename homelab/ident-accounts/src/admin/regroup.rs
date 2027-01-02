@@ -84,7 +84,7 @@ impl Core {
         account: &AccountId,
         seen: Version,
         regroup: Regroup,
-        actor: &AccountId,
+        actor: Option<&AccountId>,
         now: UnixTime,
     ) -> Step<Verdict<Regrouped>> {
         let (owner, domain) = (account.clone(), Domain::Account(account.clone()));
@@ -95,7 +95,7 @@ impl Core {
             Key::Untold(account.clone()),
         ];
         let by = By {
-            actor: Some(actor.clone()),
+            actor: actor.cloned(),
             lost: Some(match regroup.to {
                 Some(_) => UntoldRow::default(),
                 None => UntoldRow::groups(),
@@ -180,8 +180,17 @@ impl Core {
                     ..identity.clone()
                 }));
                 let builder = Effect::builder(&mut e).update(key.clone(), row, changed, None);
+                let lost = if identity
+                    .groups
+                    .iter()
+                    .any(|g| !groups.iter().any(|kept| kept == g))
+                {
+                    UntoldRow::groups()
+                } else {
+                    UntoldRow::default()
+                };
                 let by = By {
-                    lost: Some(UntoldRow::default()),
+                    lost: Some(lost),
                     ..By::default()
                 };
                 let builder = append_by(builder, rows, &owner, by, now, AuditEvent::GroupsChanged);

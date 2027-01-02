@@ -5,7 +5,7 @@ import { count, flag, list, text } from './own.ts';
 import { beginOf, endOf, orNull, wordsIn } from './people.ts';
 import type { Me, Person } from './people.ts';
 
-export type Who = { kind: 'administrator' | 'person' | 'operator'; id: string; username: string; browser: string };
+export type Who = { kind: 'administrator' | 'person' | 'operator' | 'machine'; id: string; username: string; browser: string; client_id: string };
 export type To = 'everybody' | { groups: string[]; people: string[] };
 /** What is null was not there, or is not told. */
 export type Change =
@@ -28,11 +28,11 @@ export const ALL: Filter = { person: '', kind: '', thing: '', act: '', from: '',
 
 const orNone = <T>(json: unknown, name: string, read: (json: unknown, name: string) => T): T | null => (member(json, name) === undefined ? null : read(json, name));
 const word = (json: unknown, name: string): string => orNone(json, name, text) ?? '';
-const WHO: readonly string[] = ['administrator', 'person', 'operator'] satisfies Who['kind'][];
+const WHO: readonly string[] = ['administrator', 'person', 'operator', 'machine'] satisfies Who['kind'][];
 const whoIn = (json: unknown): Who => {
     const kind = text(json, 'kind');
     if (!WHO.includes(kind)) throw new TypeError('who');
-    return { kind: kind as Who['kind'], id: word(json, 'id'), username: word(json, 'username'), browser: word(json, 'browser') };
+    return { kind: kind as Who['kind'], id: word(json, 'id'), username: word(json, 'username'), browser: word(json, 'browser'), client_id: word(json, 'client_id') };
 };
 const toIn = (to: unknown): To => {
     if (to === 'everybody') return to;

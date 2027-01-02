@@ -315,7 +315,8 @@ async fn followed<S: Shell>(
             return Ok(None);
         }
         let (now, mut e) = (shell.now(), shell.entropy());
-        let step = Core::regroup(account, seen, regroup.clone(), &moving.actor, now);
+        let actor = (moving.actor.as_bytes() != &[0; 16]).then_some(&moving.actor);
+        let step = Core::regroup(account, seen, regroup.clone(), actor, now);
         match rpc::operate(shell, step, now, &mut e).await? {
             Ok(Regrouped::Followed) => return Ok(Some(true)),
             Ok(Regrouped::Unread) => return Ok(Some(passed(shell))),

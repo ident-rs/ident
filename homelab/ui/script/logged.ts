@@ -134,7 +134,8 @@ export const calledIn = ({ people }: Pick<World, 'people'>, id: string, username
     const name = people.find((one) => one.id === id)?.name;
     return name === undefined ? username || 'somebody who is gone' : username === '' ? name : `${name} (${username})`;
 };
-export const byOf = (shown: Pick<World, 'people'>, { who }: Entry): string => (who.kind === 'operator' ? "The operator's command" : calledIn(shown, who.id, who.username));
+export const byOf = (shown: Pick<World, 'people'>, { who }: Entry): string =>
+    who.kind === 'operator' ? "The operator's command" : who.kind === 'machine' ? (who.client_id || 'Machine client') : calledIn(shown, who.id, who.username);
 export const titleOf = (shown: Pick<World, 'people'>, line: Line): string => {
     if (!('entry' in line)) return WORDS[line.lost];
     const { act, on } = line.entry;

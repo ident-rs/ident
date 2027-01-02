@@ -9,7 +9,7 @@ use common::{Check, ok, request};
 use http::header::{AUTHORIZATION, CACHE_CONTROL, CONTENT_TYPE};
 use http::{HeaderValue, Request, Response};
 use ident_accounts::{
-    AccountId, Delivery, Email, FullName, Group, Groups, Invitee, Role, Username,
+    AccountId, AuditCursor, Core, Delivery, Email, FullName, Group, Groups, Invitee, Role, Username,
 };
 use ident_base::{UnixTime, b64url_encode};
 use ident_host::{Generated, RingEntry};
@@ -568,5 +568,118 @@ fn directory_groups_write_denies_unauthorized_readonly_user_invalid_and_unknown(
         )?,
     )?;
     assert_eq!(r.status().as_u16(), 400);
+    Ok(())
+}
+
+#[test]
+fn directory_membership_updates_track_removed_groups_and_omit_synthetic_actor() -> Check {
+    let site = site_with_users()?;
+    let now = site.rig.mem.now.get();
+    let rw_tok = sign_at_jwt(
+        ACCESS_SEED,
+        &write_claims(now, "directory:read groups:write"),
+    )?;
+    let ada_id = site.first.context().account().clone();
+
+    // Create "ops" and add ada to it (addition only -> no untold entry yet).
+    let r = served(
+        &site.rig.mem,
+        &site.rig.core,
+        dir_req(
+            "POST",
+            "/api/v1/directory/groups",
+            Some(&rw_tok),
+            br#"{"name":"ops"}"#,
+        )?,
+    )?;
+    assert_eq!(r.status().as_u16(), 201);
+    let r = served(
+        &site.rig.mem,
+        &site.rig.core,
+        dir_req(
+            "PUT",
+            "/api/v1/directory/memberships/ada",
+            Some(&rw_tok),
+            br#"{"groups":["ops"]}"#,
+        )?,
+    )?;
+    assert_eq!(r.status().as_u16(), 200);
+    let at_now = UnixTime::new(now);
+    let untold = ok(run(
+        &site.rig.mem,
+        Core::untold(&ada_id, at_now),
+        &mut seeded(910),
+    )?)?;
+    assert!(untold.is_none(), "adding a group should not record untold");
+
+    // Removing "ops" from ada must record an untold groups change.
+    let r = served(
+        &site.rig.mem,
+        &site.rig.core,
+        dir_req(
+            "PUT",
+            "/api/v1/directory/memberships/ada",
+            Some(&rw_tok),
+            br#"{"groups":[]}"#,
+        )?,
+    )?;
+    assert_eq!(r.status().as_u16(), 200);
+    let untold = ok(run(
+        &site.rig.mem,
+        Core::untold(&ada_id, at_now),
+        &mut seeded(911),
+    )?)?;
+    assert!(
+        untold.is_some_and(|u| u
+            .ended()
+            .iter()
+            .any(|e| matches!(e, ident_oidc_provider::Ended::Groups(_)))),
+        "removing a group must record untold groups"
+    );
+
+    // Re-add, rename, and inspect per-account audit entries: no placeholder account id.
+    let r = served(
+        &site.rig.mem,
+        &site.rig.core,
+        dir_req(
+            "PUT",
+            "/api/v1/directory/memberships/ada",
+            Some(&rw_tok),
+            br#"{"groups":["ops"]}"#,
+        )?,
+    )?;
+    assert_eq!(r.status().as_u16(), 200);
+    let r = served(
+        &site.rig.mem,
+        &site.rig.core,
+        dir_req(
+            "PATCH",
+            "/api/v1/directory/groups/ops",
+            Some(&rw_tok),
+            br#"{"name":"infra"}"#,
+        )?,
+    )?;
+    assert_eq!(r.status().as_u16(), 200);
+    let r = served(
+        &site.rig.mem,
+        &site.rig.core,
+        dir_req(
+            "DELETE",
+            "/api/v1/directory/groups/infra",
+            Some(&rw_tok),
+            &[],
+        )?,
+    )?;
+    assert_eq!(r.status().as_u16(), 200);
+    let step = site
+        .rig
+        .core
+        .audit(site.first.token(), &ada_id, AuditCursor::newest(), at_now);
+    let page = ok(run(&site.rig.mem, step, &mut seeded(912))?)?;
+    for entry in page.entries() {
+        if let Some(actor) = entry.actor() {
+            assert_ne!(actor.as_bytes(), &[0; 16]);
+        }
+    }
     Ok(())
 }
