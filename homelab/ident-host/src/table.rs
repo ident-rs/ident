@@ -346,6 +346,10 @@ const fn first_party(rest: &[&[u8]]) -> Entries {
             post: api(Route::DeviceApprove),
             ..NONE
         },
+        [b"directory", b"roster"] => Entries {
+            get: api(Route::DirectoryRoster),
+            ..NONE
+        },
         _ => NONE,
     }
 }

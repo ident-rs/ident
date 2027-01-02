@@ -100,6 +100,7 @@ pub(crate) const TABLE: &[(Route, &str, &str)] = &[
     (Route::MessageRemove, "DELETE", "/admin/messages/{id}"),
     (Route::DeviceVerify, "POST", "/device/verify"),
     (Route::DeviceApprove, "POST", "/device/approve"),
+    (Route::DirectoryRoster, "GET", "/directory/roster"),
 ];
 
 pub(crate) fn path_of(row: &str) -> String {

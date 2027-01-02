@@ -161,6 +161,8 @@ The token is `access_token`. Keep it for `expires_in` seconds.
 
 The token's signature by `/jwks.json`, that `typ` is `at+jwt`, `iss` the sign-in address and `aud` **its own address**, and `exp` and `scope`. A token whose `sub` equals its `client_id` is a program's. Groups are in a token only if the scope `groups` was asked for; without them, take the person for one of no group.
 
+A machine client registered with resource `<issuer>/api/v1/directory` and scope `directory:read` can call `GET /api/v1/directory/roster` with its `client_credentials` bearer token to read a minimal roster (`username`, `name`, `email`, `active`, `groups`). User tokens are refused.
+
 ## Known problems
 
 | What you see | Why, and what to do |

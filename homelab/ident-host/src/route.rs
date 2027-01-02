@@ -110,6 +110,7 @@ pub enum Route {
     MessageRemove,
     DeviceVerify,
     DeviceApprove,
+    DirectoryRoster,
 }
 
 #[non_exhaustive]
@@ -264,6 +265,7 @@ impl Route {
             Self::MessageRemove => ("DELETE", "/admin/messages/{id}"),
             Self::DeviceVerify => ("POST", "/device/verify"),
             Self::DeviceApprove => ("POST", "/device/approve"),
+            Self::DirectoryRoster => ("GET", "/directory/roster"),
         }
     }
 }
@@ -358,7 +360,8 @@ impl Route {
             | Self::Consent
             | Self::ConsentQuestion
             | Self::SignOut
-            | Self::SignOutQuestion => LimitName::Account,
+            | Self::SignOutQuestion
+            | Self::DirectoryRoster => LimitName::Account,
         }
     }
 }

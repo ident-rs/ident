@@ -19,6 +19,7 @@ mod cookie;
 mod count;
 mod custody;
 mod device;
+mod directory;
 mod ended;
 mod enrol;
 mod event;
