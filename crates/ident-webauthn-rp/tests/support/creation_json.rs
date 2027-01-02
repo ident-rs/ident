@@ -1,15 +1,17 @@
 use ident_base::UnixTime;
 use ident_testkit::vectors::{Outcome, run};
 use ident_webauthn_rp::{
-    Attachment, Conveyance, CoseAlgorithm, CounterPolicy, DisplayName, Format, RegistrationOptions,
-    RelyingPartyBuilder, ResidentKey, Timeout, UserEntity, UserHandle, UserName,
+    AppId, Attachment, Conveyance, CoseAlgorithm, CounterPolicy, DisplayName, Format,
+    LargeBlobRequest, PrfRequest, RegistrationOptions, RelyingPartyBuilder, ResidentKey, Timeout,
+    UserEntity, UserHandle, UserName,
 };
 use serde::Deserialize;
 
 use crate::browser::browser;
 use crate::hex::hex;
 use crate::oracle_options_json::{
-    Entry, Expect, Extensions, Listed, Other, check_written, descriptor, hint, requirement,
+    Entry, Expect, HexPrfEval, Listed, Other, WrittenExtensions, check_written, descriptor, hint,
+    prf_eval, requirement,
 };
 use crate::rig::{Fixed, party};
 
@@ -66,7 +68,7 @@ struct Written {
     attestation: Option<String>,
     #[serde(rename = "attestationFormats")]
     formats: Option<Vec<String>>,
-    extensions: Option<Extensions>,
+    extensions: Option<WrittenExtensions>,
 }
 
 #[derive(Deserialize)]
@@ -95,6 +97,28 @@ fn oracle_default() -> Vec<i64> {
 }
 
 #[derive(Deserialize)]
+struct RegPrfInput {
+    enable: Option<bool>,
+    eval: Option<HexPrfEval>,
+}
+
+#[derive(Deserialize)]
+struct RegLargeBlobInput {
+    support: String,
+}
+
+#[derive(Deserialize)]
+struct RegExtInput {
+    #[serde(rename = "credProps")]
+    cred_props: Option<bool>,
+    #[serde(rename = "appidExclude")]
+    appid_exclude: Option<String>,
+    prf: Option<RegPrfInput>,
+    #[serde(rename = "largeBlob")]
+    large_blob: Option<RegLargeBlobInput>,
+}
+
+#[derive(Deserialize)]
 struct Options {
     user_verification: String,
     resident_key: String,
@@ -107,7 +131,7 @@ struct Options {
     attestation_formats: Vec<String>,
     #[serde(default)]
     hints: Vec<String>,
-    extensions: Option<Extensions>,
+    extensions: Option<RegExtInput>,
 }
 
 #[derive(Deserialize)]
@@ -174,11 +198,38 @@ fn options(o: &Options) -> Result<RegistrationOptions, &'static str> {
         Some("platform") => options.attachment(Attachment::Platform),
         Some(_) => return Err("attachment"),
     };
-    match o.attestation.as_deref() {
-        None => Ok(options),
-        Some("direct") => Ok(options.attestation(Conveyance::Direct)),
-        Some(_) => Err("attestation"),
+    options = match o.attestation.as_deref() {
+        None => options,
+        Some("direct") => options.attestation(Conveyance::Direct),
+        Some(_) => return Err("attestation"),
+    };
+    if let Some(ext) = &o.extensions {
+        if ext.cred_props == Some(true) {
+            options = options.cred_props();
+        }
+        if let Some(app_id) = &ext.appid_exclude {
+            options = options.app_id_exclude(AppId::parse(app_id).map_err(|_| "appidExclude")?);
+        }
+        if let Some(prf) = &ext.prf {
+            let req = if let Some(eval) = &prf.eval {
+                PrfRequest::Eval(prf_eval(eval)?)
+            } else if prf.enable == Some(true) {
+                PrfRequest::Enable
+            } else {
+                return Err("prf");
+            };
+            options = options.prf(req);
+        }
+        if let Some(lb) = &ext.large_blob {
+            let req = match lb.support.as_str() {
+                "required" => LargeBlobRequest::Required,
+                "preferred" => LargeBlobRequest::Preferred,
+                _ => return Err("largeBlob"),
+            };
+            options = options.large_blob(req);
+        }
     }
+    Ok(options)
 }
 
 fn written(c: &Creation) -> Result<String, &'static str> {
@@ -213,7 +264,7 @@ fn written(c: &Creation) -> Result<String, &'static str> {
 pub(crate) fn cases() {
     let tally = run::<Case>(
         ident_testkit::vector!("webauthn-rp-derived/options-json.json"),
-        14,
+        21,
         |case| {
             let c = match case {
                 Case::Creation(c) => c,
@@ -226,9 +277,6 @@ pub(crate) fn cases() {
                     return Outcome::NotApplicable;
                 }
             };
-            if c.options.extensions.is_some() {
-                return Outcome::NotApplicable;
-            }
             let text = written(c);
             check_written(
                 &c.id,
@@ -239,5 +287,5 @@ pub(crate) fn cases() {
             )
         },
     );
-    assert_eq!((tally.total(), tally.checked()), (43, 14));
+    assert_eq!((tally.total(), tally.checked()), (43, 21));
 }

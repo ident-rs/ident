@@ -1352,6 +1352,90 @@ fn the_longest_list_fits_in_the_pieces_that_the_worker_joins() {
 }
 
 #[test]
+fn an_oversized_apps_json_round_trips_through_chunking_and_reassembly() -> Result<(), String> {
+    use crate::config::{self, Refused, Variable};
+    use ident_host::{Bundle, ClientsError};
+
+    // Build a realistic oversized apps.json (>60 KB, spanning 13 chunks, within MAX_LISTED=24)
+    // by giving 20 clients multiple long redirect URIs.
+    let mut entries = Vec::new();
+    for i in 0..20 {
+        let uris: Vec<String> = (0..4)
+            .map(|u| {
+                format!(
+                    r#""https://app-{i:02}.example.org/cb/{u}/{}""#,
+                    "a".repeat(720)
+                )
+            })
+            .collect();
+        entries.push(format!(
+            r#"{{"client_id":"app-{i:02}","redirect_uris":[{}],"token_endpoint_auth_method":"none","id_token_signed_response_alg":"ES256","groups":["staff"]}}"#,
+            uris.join(",")
+        ));
+    }
+    let raw = format!("{{\"clients\":[\n  {}\n]}}", entries.join(",\n  "));
+    let compacted = compact(&raw).map_err(|e| e.to_string())?;
+    assert!(
+        compacted.len() > 60_000 && compacted.len() <= 65_536,
+        "len={}",
+        compacted.len()
+    );
+
+    let chunked = pieces(&compacted);
+    assert!(chunked.len() >= 13 && chunked.len() <= usize::from(MAX_PIECES));
+    assert!(chunked.values().all(|piece| piece.len() <= 5_000));
+
+    let mut given = vec![
+        (Variable::Issuer, Some("https://id.example.org".to_owned())),
+        (Variable::RpId, Some("example.org".to_owned())),
+        (Variable::ServiceName, Some("Example".to_owned())),
+        (Variable::Peppers, Some("1".to_owned())),
+    ];
+    for (name, text) in &chunked {
+        let var = config::variable(name)
+            .map_err(|e| e.to_string())?
+            .ok_or_else(|| format!("unexpected var {name}"))?;
+        given.push((var, Some(text.clone())));
+    }
+    let settings = config::settings(&given).map_err(|e| e.to_string())?;
+    assert_eq!(settings.declared().0, Some(compacted.as_str()));
+    let pages = Bundle::read(b"[]", |_| None).map_err(|e| format!("{e:?}"))?;
+    settings
+        .deployment(pages, true)
+        .map_err(|e| e.to_string())?;
+
+    // Dropping a middle chunk must refuse the deployment instead of silently truncating.
+    let mut gapped = given.clone();
+    gapped.retain(|(var, _)| *var != Variable::ClientsPiece(7));
+    let pages = Bundle::read(b"[]", |_| None).map_err(|e| format!("{e:?}"))?;
+    let err = config::settings(&gapped)
+        .and_then(|s| s.deployment(pages, true))
+        .err();
+    assert_eq!(err, Some(Refused::Clients(ClientsError::Malformed)));
+
+    // Multi-byte UTF-8 characters sitting right across exact 5,000-byte cut points
+    // split cleanly on char boundaries and reassemble byte-for-byte.
+    let utf8_text = format!(
+        r#"{{"clients":[{{"client_id":"u","redirect_uris":["https://u.example/cb"],"token_endpoint_auth_method":"none","id_token_signed_response_alg":"ES256","groups":["{}"]}}]}}"#,
+        "é".repeat(4_000)
+    );
+    let utf8_chunks = pieces(&utf8_text);
+    assert!(utf8_chunks.len() >= 2);
+    assert!(utf8_chunks.values().all(|piece| piece.len() <= 5_000));
+    let mut joined = String::new();
+    for idx in 1..=utf8_chunks.len() {
+        let key = if idx == 1 {
+            "IDENT_CLIENTS".to_owned()
+        } else {
+            format!("IDENT_CLIENTS_{idx}")
+        };
+        joined.push_str(utf8_chunks.get(&key).ok_or("missing utf8 chunk")?);
+    }
+    assert_eq!(joined, utf8_text);
+    Ok(())
+}
+
+#[test]
 fn it_asks_for_what_it_lacks_and_once_before_it_changes_anything() -> Result<(), String> {
     let mut machine = Fake::new();
     machine.answers = vec!["id.example.org", "any", "n"];

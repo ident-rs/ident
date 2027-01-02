@@ -18,8 +18,9 @@ const text = (value) => {
   length.writeUInt16BE(Buffer.byteLength(value));
   return Buffer.concat([length, Buffer.from(value)]);
 };
-const notice = (uri, sub, sid) => Buffer.concat([Buffer.from([2, 0, 1]), text(CLIENT), text(uri), Buffer.from([ES256]), text(sub), ...(sid ? [Buffer.from([1]), text(sid)] : [Buffer.from([0])]), Buffer.from([0])]);
+const notice = (uri, sub, sid, alg = ES256, client = CLIENT) => Buffer.concat([Buffer.from([2, 0, 1]), text(client), text(uri), Buffer.from([alg]), text(sub), ...(sid ? [Buffer.from([1]), text(sid)] : [Buffer.from([0])]), Buffer.from([0])]);
 const ES256 = 1;
+const ML_DSA_65 = 3;
 const asked = async () => JSON.parse(good("what was asked", await send("/asked", {}, CLOCK)).body);
 const tell = (messages) => deliver(messages, "logout-notices");
 const answer = (acked, again = [], waits = []) => ({ outcome: "ok", whole: false, acked, again, waits });
@@ -102,6 +103,22 @@ row(
   JSON.stringify([mixed, took, reached]),
 );
 
+const beforeLattice = (await asked()).length;
+const latticeOut = await tell([{ id: "mldsa", attempts: 1, body: seal(notice(at("204"), sub, sid, ML_DSA_65, "gate-lattice")) }]);
+const latticeReq = (await asked()).slice(beforeLattice);
+const latticeToken = latticeReq[0] ? new URLSearchParams(latticeReq[0].body).get("logout_token") : "";
+const latticeVerified = latticeToken ? signed(latticeToken, keys) : { ok: false };
+const latticeHeader = latticeToken ? JSON.parse(Buffer.from(latticeToken.split(".")[0], "base64url")) : {};
+row(
+  "an_ml_dsa_65_back_channel_logout_token_verifies_under_node",
+  same(latticeOut, answer(["mldsa"])) &&
+    latticeReq.length === 1 &&
+    latticeVerified.ok &&
+    latticeVerified.alg === "ML-DSA-65" &&
+    latticeHeader.typ === "logout+jwt",
+  JSON.stringify([latticeOut, latticeVerified, latticeHeader]),
+);
+
 const endless = await tell([{ id: "endless", attempts: 1, body: body(at("endless")) }]);
 await new Promise((resolve) => setTimeout(resolve, 500));
 const taken = (await asked()).at(-1);
@@ -116,5 +133,38 @@ const log = site.log();
 const said = ["counted: logout-refused", "counted: logout-unreached", "counted: logout-unopenable"].map((line) => log.split("\n").filter((held) => held === line).length);
 const leaked = [...tokens, "wiki.example.org", sub, sid].filter((held) => log.includes(held));
 row("what_is_given_up_is_counted_and_nothing_of_it_is_logged", same(given.acked.toSorted(), ["noise", "over", "refused"]) && same(given.again, []) && same(said, [1, 1, 1]) && leaked.length === 0, JSON.stringify([given, said, leaked.length]));
+
+const beforePrivate = (await asked()).length;
+const decodeRefused = {
+  loopback4: "https://127.0.0.1/204/out",
+  rfc1918a: "https://10.0.0.1/204/out",
+  rfc1918b: "https://172.16.0.1/204/out",
+  rfc1918c: "https://192.168.1.1/204/out",
+  linklocal: "https://169.254.169.254/204/out",
+  cgnat: "https://100.64.0.1/204/out",
+  loopback6: "https://[::1]/204/out",
+  ula6: "https://[fd12:3456::1]/204/out",
+  linklocal6: "https://[fe80::1]/204/out",
+  mapped6: "https://[::ffff:127.0.0.1]/204/out",
+  localhost: "https://localhost/204/out",
+  sublocal: "https://app.localhost/204/out",
+};
+const outboundRefused = {
+  internal: "https://metadata.google.internal/204/out",
+  mdns: "https://printer.local/204/out",
+  arpa: "https://home.arpa/204/out",
+};
+const privateResult = await tell(
+  Object.entries({ ...decodeRefused, ...outboundRefused }).map(([id, uri]) => ({ id, attempts: 1, body: body(uri) })),
+);
+const privateReached = (await asked()).slice(beforePrivate);
+row(
+  "private_and_loopback_logout_addresses_are_never_fetched",
+  privateResult.outcome === "ok" &&
+    same(privateResult.acked.toSorted(), Object.keys(decodeRefused).sort()) &&
+    same(privateResult.again.toSorted(), Object.keys(outboundRefused).sort()) &&
+    privateReached.length === 0,
+  JSON.stringify([privateResult, privateReached]),
+);
 await site.stop();
 end();

@@ -17,10 +17,9 @@ In no order.
 - **Followups.** A clean-up that is lost after a day is carried out later.
 - **DNS check.** A command checks the DNS records of the mail domain.
 - **Accessibility.** Every page is usable by keyboard and screen reader.
-- **WebAuthn extensions.**
 - **LDAP and RADIUS.** Through a helper that runs beside the applications.
 - **First proof in Lean.** Of one property of the code that accepts tokens or sessions.
-- **FIDO conformance.** Run the FIDO Alliance's server tests against `ident-webauthn-rp`.
+- **FIDO conformance.** Run the FIDO Alliance's external server conformance tool (with MDS3) against `ident-webauthn-rp` (offline WebAuthn Level 3 server conformance is in `crates/ident-webauthn-rp/tests/`).
 - **Measured cost.** Count what a sign-in costs on Cloudflare, against the goal in [README.md](README.md#aims).
 - **A second platform.** The host runs somewhere other than Cloudflare Workers.
 

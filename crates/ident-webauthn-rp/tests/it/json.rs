@@ -438,7 +438,8 @@ fn a_member_past_its_bound_is_too_large_before_it_is_decoded() -> Result<(), Str
 
 #[test]
 fn members_this_crate_does_not_name_are_not_read() {
-    let results = r#"{"appid":true,"appid":"text","vendorThing":{"a":[1,{"b":null}]},"prf":{"results":{"first":7}}}"#;
+    let results =
+        r#"{"appid":true,"vendorThing":{"a":[1,{"b":null}]},"prf":{"enabled":true,"extra":7}}"#;
     let body = Body::fixed()
         .plus(true, "authenticatorAttachment", r#""platform""#)
         .plus(
@@ -726,7 +727,7 @@ fn a_registration_member_past_its_bound_is_too_large_before_it_is_decoded() -> R
 
 #[test]
 fn a_registrations_unnamed_members_are_not_read() {
-    let results = r#"{"credProps":{"rk":"text"},"vendorThing":{"a":[1,{"b":null}]},"prf":{"results":{"first":7}}}"#;
+    let results = r#"{"credProps":{"rk":true,"extra":"text"},"vendorThing":{"a":[1,{"b":null}]},"prf":{"enabled":true}}"#;
     let body = Body::created()
         .plus(true, "authenticatorAttachment", "7")
         .plus(

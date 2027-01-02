@@ -1,9 +1,9 @@
-use serde::ser::{Error as _, Serialize, SerializeMap, Serializer};
+use serde::ser::{Serialize, SerializeMap, Serializer};
 
 use super::layout;
-use super::request::{Descriptor, Hints, REFUSED};
+use super::request::{Descriptor, Hints, PrfValues};
 use crate::cose::CoseAlgorithm;
-use crate::extensions::RegistrationExtensions;
+use crate::extensions::{LargeBlobRequest, PrfRequest, RegistrationExtensions};
 use crate::options::{CreationOptions, CredentialDescriptor, RegistrationOptions, UserEntity};
 use crate::trust::Format;
 
@@ -20,6 +20,12 @@ struct Excluded<'a>(&'a [CredentialDescriptor]);
 struct Selection<'a>(&'a RegistrationOptions);
 
 struct Formats<'a>(&'a [Format]);
+
+struct RegPrf<'a>(&'a PrfRequest);
+
+struct RegLargeBlob(LargeBlobRequest);
+
+struct RegExtensions<'a>(&'a RegistrationExtensions);
 
 impl Serialize for Party<'_> {
     fn serialize<S: Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
@@ -89,11 +95,49 @@ impl Serialize for Formats<'_> {
     }
 }
 
+impl Serialize for RegPrf<'_> {
+    fn serialize<S: Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        let mut map = s.serialize_map(None)?;
+        if let PrfRequest::Eval(eval) = self.0 {
+            map.serialize_entry("eval", &PrfValues(eval))?;
+        }
+        map.end()
+    }
+}
+
+impl Serialize for RegLargeBlob {
+    fn serialize<S: Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        let mut map = s.serialize_map(None)?;
+        let support = match self.0 {
+            LargeBlobRequest::Required => "required",
+            LargeBlobRequest::Preferred => "preferred",
+        };
+        map.serialize_entry("support", support)?;
+        map.end()
+    }
+}
+
+impl Serialize for RegExtensions<'_> {
+    fn serialize<S: Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        let mut map = s.serialize_map(None)?;
+        if self.0.cred_props {
+            map.serialize_entry("credProps", &true)?;
+        }
+        if let Some(app_id) = &self.0.app_id_exclude {
+            map.serialize_entry("appidExclude", app_id.as_str())?;
+        }
+        if let Some(prf) = &self.0.prf {
+            map.serialize_entry("prf", &RegPrf(prf))?;
+        }
+        if let Some(large_blob) = self.0.large_blob {
+            map.serialize_entry("largeBlob", &RegLargeBlob(large_blob))?;
+        }
+        map.end()
+    }
+}
+
 impl Serialize for CreationOptions {
     fn serialize<S: Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
-        if self.options.extensions != RegistrationExtensions::default() {
-            return Err(S::Error::custom(REFUSED));
-        }
         let mut map = s.serialize_map(None)?;
         map.serialize_entry("rp", &Party(self))?;
         map.serialize_entry("user", &User(&self.user))?;
@@ -112,17 +156,21 @@ impl Serialize for CreationOptions {
         if layout::listed(self.options.formats.len()) {
             map.serialize_entry("attestationFormats", &Formats(&self.options.formats))?;
         }
+        if self.options.extensions != RegistrationExtensions::default() {
+            map.serialize_entry("extensions", &RegExtensions(&self.options.extensions))?;
+        }
         map.end()
     }
 }
 
 #[cfg(test)]
 mod tests {
+    use alloc::format;
     use alloc::string::{String, ToString};
     use alloc::vec;
 
     use crate::error::Error;
-    use crate::extensions::{AppId, LargeBlobRequest, PrfRequest, RegistrationExtensions};
+    use crate::extensions::{AppId, LargeBlobRequest, PrfEval, PrfRequest, RegistrationExtensions};
     use crate::options::{
         CreationOptions, DisplayName, RegistrationOptions, Requirement, ResidentKey, Timeout,
         UserEntity, UserHandle, UserName,
@@ -153,32 +201,65 @@ mod tests {
         Ok(serde_json::to_string(&creation).map_err(|e| e.to_string()))
     }
 
+    fn with_extensions(ext_json: &str) -> String {
+        let prefix = PLAIN.strip_suffix('}').unwrap_or(PLAIN);
+        format!(r#"{prefix},"extensions":{ext_json}}}"#)
+    }
+
     #[test]
-    fn an_extension_input_is_never_dropped_from_the_creation_options() -> Result<(), Error> {
+    fn each_extension_input_is_written_in_creation_options() -> Result<(), Error> {
         assert_eq!(
             written(RegistrationExtensions::default())?,
             Ok(PLAIN.to_string())
         );
-        let refused = Err("extension inputs are not written yet".to_string());
-        for extensions in [
-            RegistrationExtensions {
-                cred_props: true,
-                ..RegistrationExtensions::default()
-            },
-            RegistrationExtensions {
-                prf: Some(PrfRequest::Enable),
-                ..RegistrationExtensions::default()
-            },
-            RegistrationExtensions {
-                large_blob: Some(LargeBlobRequest::Preferred),
-                ..RegistrationExtensions::default()
-            },
-            RegistrationExtensions {
-                app_id_exclude: Some(AppId("https://example.org/app-id.json".to_string())),
-                ..RegistrationExtensions::default()
-            },
-        ] {
-            assert_eq!(written(extensions)?, refused);
+        let cases = [
+            (
+                RegistrationExtensions {
+                    cred_props: true,
+                    ..RegistrationExtensions::default()
+                },
+                r#"{"credProps":true}"#,
+            ),
+            (
+                RegistrationExtensions {
+                    prf: Some(PrfRequest::Enable),
+                    ..RegistrationExtensions::default()
+                },
+                r#"{"prf":{}}"#,
+            ),
+            (
+                RegistrationExtensions {
+                    prf: Some(PrfRequest::Eval(
+                        PrfEval::new(b"salt one")?.with_second(b"salt two")?,
+                    )),
+                    ..RegistrationExtensions::default()
+                },
+                r#"{"prf":{"eval":{"first":"c2FsdCBvbmU","second":"c2FsdCB0d28"}}}"#,
+            ),
+            (
+                RegistrationExtensions {
+                    large_blob: Some(LargeBlobRequest::Preferred),
+                    ..RegistrationExtensions::default()
+                },
+                r#"{"largeBlob":{"support":"preferred"}}"#,
+            ),
+            (
+                RegistrationExtensions {
+                    large_blob: Some(LargeBlobRequest::Required),
+                    ..RegistrationExtensions::default()
+                },
+                r#"{"largeBlob":{"support":"required"}}"#,
+            ),
+            (
+                RegistrationExtensions {
+                    app_id_exclude: Some(AppId::parse("https://example.org/app-id.json")?),
+                    ..RegistrationExtensions::default()
+                },
+                r#"{"appidExclude":"https://example.org/app-id.json"}"#,
+            ),
+        ];
+        for (extensions, expected) in cases {
+            assert_eq!(written(extensions)?, Ok(with_extensions(expected)));
         }
         Ok(())
     }

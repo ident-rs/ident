@@ -45,6 +45,8 @@ mod refusal;
 mod rig;
 mod row_assertion_none_es256;
 mod row_derived;
+mod row_extensions;
+mod row_fido_conformance;
 #[cfg(feature = "ml-dsa")]
 mod row_mldsa;
 mod row_race;

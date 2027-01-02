@@ -9,11 +9,12 @@ use serde::de::{self, DeserializeSeed, Deserializer, IgnoredAny, MapAccess, SeqA
 use super::shape::{self, Created, Inner, Outer};
 use crate::cose::LONGEST_SIGNATURE;
 use crate::error::{Error, ErrorKind};
+use crate::extensions::ClientOutputs;
 use crate::options::Transport;
 use crate::response::{AuthenticationResponse, RegistrationResponse};
 use crate::{
     MAX_ATTESTATION_OBJECT, MAX_AUTHENTICATOR_DATA, MAX_CLIENT_DATA_JSON, MAX_CREDENTIAL_ID,
-    MAX_USER_HANDLE,
+    MAX_LARGE_BLOB, MAX_USER_HANDLE,
 };
 
 fn refuse<E: de::Error>(kind: ErrorKind) -> E {
@@ -30,6 +31,30 @@ fn once<T, E: de::Error>(slot: &mut Option<T>, value: T) -> Result<(), E> {
 
 fn decode<E: de::Error>(text: &str) -> Result<Vec<u8>, E> {
     ident_base::b64url_decode(text).map_err(|_| refuse(ErrorKind::Malformed))
+}
+
+fn decode_large_blob<E: de::Error>(text: &str) -> Result<Vec<u8>, E> {
+    if text.len() > shape::text_bound(MAX_LARGE_BLOB) {
+        return Err(refuse(ErrorKind::TooLarge));
+    }
+    if !text.is_ascii() {
+        return Err(refuse(ErrorKind::Malformed));
+    }
+    let mut out = Vec::new();
+    for chunk in text.as_bytes().chunks(ident_base::MAX_B64URL_TEXT) {
+        let part = core::str::from_utf8(chunk).map_err(|_| refuse(ErrorKind::Malformed))?;
+        let decoded = decode::<E>(part)?;
+        out.extend_from_slice(&decoded);
+    }
+    if out.len() > MAX_LARGE_BLOB {
+        return Err(refuse(ErrorKind::TooLarge));
+    }
+    Ok(out)
+}
+
+fn decode_prf_output<E: de::Error>(text: &str) -> Result<[u8; 32], E> {
+    let bytes = decode::<E>(text)?;
+    <[u8; 32]>::try_from(bytes).map_err(|_| refuse(ErrorKind::Malformed))
 }
 
 macro_rules! refusing {
@@ -157,20 +182,252 @@ impl<'de> Visitor<'de> for Kind {
     refusing!(bool i64 u64 f64 unit seq map);
 }
 
+struct Flag;
+
+impl<'de> Visitor<'de> for Flag {
+    type Value = bool;
+
+    fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("a boolean")
+    }
+
+    fn visit_bool<E: de::Error>(self, v: bool) -> Result<bool, E> {
+        Ok(v)
+    }
+
+    refusing!(i64 u64 f64 str unit seq map);
+}
+
+struct PrfOutputText;
+
+impl<'de> Visitor<'de> for PrfOutputText {
+    type Value = [u8; 32];
+
+    fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("a 32-byte base64url text")
+    }
+
+    fn visit_str<E: de::Error>(self, text: &str) -> Result<[u8; 32], E> {
+        decode_prf_output(text)
+    }
+
+    refusing!(bool i64 u64 f64 unit seq map);
+}
+
+struct BlobText;
+
+impl<'de> Visitor<'de> for BlobText {
+    type Value = Vec<u8>;
+
+    fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("a base64url blob")
+    }
+
+    fn visit_str<E: de::Error>(self, text: &str) -> Result<Vec<u8>, E> {
+        decode_large_blob(text)
+    }
+
+    refusing!(bool i64 u64 f64 unit seq map);
+}
+
+struct CredProps;
+
+impl<'de> Visitor<'de> for CredProps {
+    type Value = Option<bool>;
+
+    fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("credProps extension output")
+    }
+
+    fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Option<bool>, A::Error> {
+        let mut rk = None;
+        while let Some(name) = map.next_key::<String>()? {
+            if name == "rk" {
+                once::<_, A::Error>(&mut rk, map.next_value_seed(Any(Flag))?)?;
+            } else {
+                map.next_value::<IgnoredAny>()?;
+            }
+        }
+        Ok(rk)
+    }
+
+    refusing!(bool i64 u64 f64 str unit seq);
+}
+
+struct PrfResults;
+
+impl<'de> Visitor<'de> for PrfResults {
+    type Value = ([u8; 32], Option<[u8; 32]>);
+
+    fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("prf results output")
+    }
+
+    fn visit_map<A: MapAccess<'de>>(
+        self,
+        mut map: A,
+    ) -> Result<([u8; 32], Option<[u8; 32]>), A::Error> {
+        let mut first = None;
+        let mut second = None;
+        while let Some(name) = map.next_key::<String>()? {
+            match name.as_str() {
+                "first" => {
+                    once::<_, A::Error>(&mut first, map.next_value_seed(Any(PrfOutputText))?)?;
+                }
+                "second" => {
+                    once::<_, A::Error>(&mut second, map.next_value_seed(Any(PrfOutputText))?)?;
+                }
+                _ => {
+                    map.next_value::<IgnoredAny>()?;
+                }
+            }
+        }
+        let first = first.ok_or_else(|| refuse(ErrorKind::Malformed))?;
+        Ok((first, second))
+    }
+
+    refusing!(bool i64 u64 f64 str unit seq);
+}
+
+struct PrfOut {
+    enabled: Option<bool>,
+    first: Option<[u8; 32]>,
+    second: Option<[u8; 32]>,
+}
+
+struct PrfOutput;
+
+impl<'de> Visitor<'de> for PrfOutput {
+    type Value = PrfOut;
+
+    fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("prf extension output")
+    }
+
+    fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<PrfOut, A::Error> {
+        let mut enabled = None;
+        let mut results = None;
+        while let Some(name) = map.next_key::<String>()? {
+            match name.as_str() {
+                "enabled" => once::<_, A::Error>(&mut enabled, map.next_value_seed(Any(Flag))?)?,
+                "results" => {
+                    once::<_, A::Error>(&mut results, map.next_value_seed(Any(PrfResults))?)?;
+                }
+                _ => {
+                    map.next_value::<IgnoredAny>()?;
+                }
+            }
+        }
+        let (first, second) = match results {
+            Some((f, s)) => (Some(f), s),
+            None => (None, None),
+        };
+        Ok(PrfOut {
+            enabled,
+            first,
+            second,
+        })
+    }
+
+    refusing!(bool i64 u64 f64 str unit seq);
+}
+
+struct LargeBlobOut {
+    supported: Option<bool>,
+    blob: Option<Vec<u8>>,
+    written: Option<bool>,
+}
+
+struct LargeBlobOutput;
+
+impl<'de> Visitor<'de> for LargeBlobOutput {
+    type Value = LargeBlobOut;
+
+    fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("largeBlob extension output")
+    }
+
+    fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<LargeBlobOut, A::Error> {
+        let mut supported = None;
+        let mut blob = None;
+        let mut written = None;
+        while let Some(name) = map.next_key::<String>()? {
+            match name.as_str() {
+                "supported" => {
+                    once::<_, A::Error>(&mut supported, map.next_value_seed(Any(Flag))?)?;
+                }
+                "blob" => {
+                    once::<_, A::Error>(&mut blob, map.next_value_seed(Any(BlobText))?)?;
+                }
+                "written" => {
+                    once::<_, A::Error>(&mut written, map.next_value_seed(Any(Flag))?)?;
+                }
+                _ => {
+                    map.next_value::<IgnoredAny>()?;
+                }
+            }
+        }
+        Ok(LargeBlobOut {
+            supported,
+            blob,
+            written,
+        })
+    }
+
+    refusing!(bool i64 u64 f64 str unit seq);
+}
+
 struct Results;
 
 impl<'de> Visitor<'de> for Results {
-    type Value = ();
+    type Value = ClientOutputs;
 
     fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str("client extension results")
     }
 
-    fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<(), A::Error> {
-        while map.next_key::<IgnoredAny>()?.is_some() {
-            map.next_value::<IgnoredAny>()?;
+    fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<ClientOutputs, A::Error> {
+        let mut out = ClientOutputs::default();
+        while let Some(name) = map.next_key::<String>()? {
+            match name.as_str() {
+                "appid" => once::<_, A::Error>(&mut out.app_id, map.next_value_seed(Any(Flag))?)?,
+                "appidExclude" => {
+                    once::<_, A::Error>(&mut out.app_id_exclude, map.next_value_seed(Any(Flag))?)?;
+                }
+                "credProps" => {
+                    if out.cred_props_seen {
+                        return Err(refuse(ErrorKind::Malformed));
+                    }
+                    out.cred_props_seen = true;
+                    out.cred_props_rk = map.next_value_seed(Any(CredProps))?;
+                }
+                "prf" => {
+                    if out.prf_seen {
+                        return Err(refuse(ErrorKind::Malformed));
+                    }
+                    out.prf_seen = true;
+                    let prf = map.next_value_seed(Any(PrfOutput))?;
+                    out.prf_enabled = prf.enabled;
+                    out.prf_first = prf.first;
+                    out.prf_second = prf.second;
+                }
+                "largeBlob" => {
+                    if out.large_blob_seen {
+                        return Err(refuse(ErrorKind::Malformed));
+                    }
+                    out.large_blob_seen = true;
+                    let lb = map.next_value_seed(Any(LargeBlobOutput))?;
+                    out.large_blob_supported = lb.supported;
+                    out.large_blob_blob = lb.blob;
+                    out.large_blob_written = lb.written;
+                }
+                _ => {
+                    map.next_value::<IgnoredAny>()?;
+                    out.unsolicited.push(name);
+                }
+            }
         }
-        Ok(())
+        Ok(out)
     }
 
     refusing!(bool i64 u64 f64 str unit seq);
@@ -219,7 +476,11 @@ trait Parts: Sized {
 
     fn read<'de, A: MapAccess<'de>>(map: A) -> Result<Self, A::Error>;
 
-    fn build(parts: Self, raw_id: &[u8]) -> Result<Self::Response, Error>;
+    fn build(
+        parts: Self,
+        raw_id: &[u8],
+        extensions: ClientOutputs,
+    ) -> Result<Self::Response, Error>;
 }
 
 struct Asserted {
@@ -275,14 +536,20 @@ impl Parts for Asserted {
         })
     }
 
-    fn build(parts: Self, raw_id: &[u8]) -> Result<AuthenticationResponse, Error> {
-        AuthenticationResponse::new(
+    fn build(
+        parts: Self,
+        raw_id: &[u8],
+        extensions: ClientOutputs,
+    ) -> Result<AuthenticationResponse, Error> {
+        let mut response = AuthenticationResponse::new(
             raw_id,
             &parts.client_data,
             &parts.authenticator_data,
             &parts.signature,
             parts.user_handle.as_deref(),
-        )
+        )?;
+        response.extensions = extensions;
+        Ok(response)
     }
 }
 
@@ -330,13 +597,19 @@ impl Parts for Attested {
         })
     }
 
-    fn build(parts: Self, raw_id: &[u8]) -> Result<RegistrationResponse, Error> {
-        RegistrationResponse::new(
+    fn build(
+        parts: Self,
+        raw_id: &[u8],
+        extensions: ClientOutputs,
+    ) -> Result<RegistrationResponse, Error> {
+        let mut response = RegistrationResponse::new(
             raw_id,
             &parts.client_data,
             &parts.attestation_object,
             &parts.transports,
-        )
+        )?;
+        response.extensions = extensions;
+        Ok(response)
     }
 }
 
@@ -396,7 +669,7 @@ impl<'de, P: Parts> Visitor<'de> for Whole<P> {
                 }
             }
         }
-        let (Some(id), Some(raw_id), Some(()), Some(parts), Some(())) =
+        let (Some(id), Some(raw_id), Some(()), Some(parts), Some(results)) =
             (id, raw_id, kind, parts, results)
         else {
             return Err(refuse(ErrorKind::Malformed));
@@ -405,7 +678,7 @@ impl<'de, P: Parts> Visitor<'de> for Whole<P> {
             return Err(refuse(ErrorKind::Malformed));
         }
         let raw_id = decode::<A::Error>(&raw_id)?;
-        P::build(parts, &raw_id).map_err(<A::Error as de::Error>::custom)
+        P::build(parts, &raw_id, results).map_err(<A::Error as de::Error>::custom)
     }
 
     refusing!(bool i64 u64 f64 str unit seq);
