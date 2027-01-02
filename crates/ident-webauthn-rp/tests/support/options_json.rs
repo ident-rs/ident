@@ -1,23 +1,52 @@
+use std::collections::BTreeMap;
+
 use ident_testkit::vectors::{Outcome, run};
 use ident_webauthn_rp::{
-    Allow, AuthenticationOptions, CredentialDescriptor, CredentialId, CrossOrigin, Hint,
-    Requirement, Timeout, Transport, UserHandle,
+    Allow, AppId, AuthenticationOptions, CredentialDescriptor, CredentialId, CrossOrigin, Hint,
+    LargeBlobOp, PrfEval, Requirement, Timeout, Transport, UserHandle,
 };
-use serde::de::{DeserializeOwned, IgnoredAny};
-use serde::{Deserialize, Deserializer};
+use serde::Deserialize;
+use serde::de::DeserializeOwned;
 use sha2::{Digest as _, Sha256};
 
 use crate::browser::browser;
-use crate::hex::{encode, hex};
+use crate::hex::{encode, hex, hex_opt};
 use crate::rig::{Fixed, relying_party};
 
-#[derive(Debug, PartialEq)]
-pub(crate) struct Extensions;
+#[derive(Debug, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct WrittenPrfValues {
+    first: String,
+    second: Option<String>,
+}
 
-impl<'de> Deserialize<'de> for Extensions {
-    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
-        IgnoredAny::deserialize(d).map(|_| Self)
-    }
+#[derive(Debug, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct WrittenPrf {
+    eval: Option<WrittenPrfValues>,
+    #[serde(rename = "evalByCredential")]
+    eval_by_credential: Option<BTreeMap<String, WrittenPrfValues>>,
+}
+
+#[derive(Debug, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct WrittenLargeBlob {
+    support: Option<String>,
+    read: Option<bool>,
+    write: Option<String>,
+}
+
+#[derive(Debug, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct WrittenExtensions {
+    #[serde(rename = "credProps")]
+    cred_props: Option<bool>,
+    appid: Option<String>,
+    #[serde(rename = "appidExclude")]
+    appid_exclude: Option<String>,
+    prf: Option<WrittenPrf>,
+    #[serde(rename = "largeBlob")]
+    large_blob: Option<WrittenLargeBlob>,
 }
 
 #[derive(Debug, PartialEq, Deserialize)]
@@ -40,7 +69,7 @@ struct Written {
     #[serde(rename = "userVerification")]
     user_verification: Option<String>,
     hints: Option<Vec<String>>,
-    extensions: Option<Extensions>,
+    extensions: Option<WrittenExtensions>,
 }
 
 #[derive(Deserialize)]
@@ -70,12 +99,42 @@ enum AllowCase {
 }
 
 #[derive(Deserialize)]
+pub(crate) struct HexPrfEval {
+    #[serde(deserialize_with = "hex")]
+    pub(crate) first: Vec<u8>,
+    #[serde(default, deserialize_with = "hex_opt")]
+    pub(crate) second: Option<Vec<u8>>,
+}
+
+#[derive(Deserialize)]
+struct AuthPrfInput {
+    eval: Option<HexPrfEval>,
+    #[serde(rename = "evalByCredential")]
+    eval_by_credential: Option<BTreeMap<String, HexPrfEval>>,
+}
+
+#[derive(Deserialize)]
+struct AuthLargeBlobInput {
+    read: Option<bool>,
+    #[serde(default, deserialize_with = "hex_opt")]
+    write: Option<Vec<u8>>,
+}
+
+#[derive(Deserialize)]
+struct AuthExtInput {
+    appid: Option<String>,
+    prf: Option<AuthPrfInput>,
+    #[serde(rename = "largeBlob")]
+    large_blob: Option<AuthLargeBlobInput>,
+}
+
+#[derive(Deserialize)]
 struct Options {
     user_verification: String,
     timeout_secs: u32,
     #[serde(default)]
     hints: Vec<String>,
-    extensions: Option<Extensions>,
+    extensions: Option<AuthExtInput>,
 }
 
 #[derive(Deserialize)]
@@ -134,6 +193,14 @@ pub(crate) fn hint(name: &str) -> Result<Hint, &'static str> {
     }
 }
 
+pub(crate) fn prf_eval(input: &HexPrfEval) -> Result<PrfEval, &'static str> {
+    let eval = PrfEval::new(&input.first).map_err(|_| "prf first")?;
+    match &input.second {
+        Some(second) => eval.with_second(second).map_err(|_| "prf second"),
+        None => Ok(eval),
+    }
+}
+
 pub(crate) fn descriptor(listed: &Listed) -> Result<CredentialDescriptor, &'static str> {
     let transports = listed
         .transports
@@ -148,10 +215,34 @@ fn written(c: &Request) -> Result<String, &'static str> {
     let origin = c.rp.origins.first().ok_or("origin")?;
     let rp = relying_party(&c.rp.id, origin, CrossOrigin::Deny)?;
     let timeout = Timeout::from_secs(c.options.timeout_secs).map_err(|_| "timeout")?;
-    let options = c.options.hints.iter().try_fold(
+    let mut options = c.options.hints.iter().try_fold(
         AuthenticationOptions::new(requirement(&c.options.user_verification)?, timeout),
         |options, name| hint(name).map(|hint| options.hint(hint)),
     )?;
+    if let Some(ext) = &c.options.extensions {
+        if let Some(app_id) = &ext.appid {
+            options = options.app_id(AppId::parse(app_id).map_err(|_| "appid")?);
+        }
+        if let Some(prf) = &ext.prf {
+            if let Some(eval) = &prf.eval {
+                options = options.prf(prf_eval(eval)?);
+            }
+            if let Some(by_cred) = &prf.eval_by_credential {
+                for (id_hex, eval) in by_cred {
+                    let id = CredentialId::from_bytes(&ident_testkit::unhex(id_hex))
+                        .map_err(|_| "cred id")?;
+                    options = options.prf_for(id, prf_eval(eval)?);
+                }
+            }
+        }
+        if let Some(lb) = &ext.large_blob {
+            if lb.read == Some(true) {
+                options = options.large_blob(LargeBlobOp::Read);
+            } else if let Some(write) = &lb.write {
+                options = options.large_blob(LargeBlobOp::Write(write.clone()));
+            }
+        }
+    }
     let user = UserHandle::from_stored(b"user-handle").map_err(|_| "user")?;
     let list = match &c.allow {
         AllowCase::Listed(listed) => listed
@@ -214,7 +305,7 @@ pub(crate) fn check_written<W: DeserializeOwned + PartialEq + core::fmt::Debug>(
 pub(crate) fn cases() {
     let tally = run::<Case>(
         ident_testkit::vector!("webauthn-rp-derived/options-json.json"),
-        4,
+        9,
         |case| {
             let c = match case {
                 Case::Request(c) => c,
@@ -227,9 +318,6 @@ pub(crate) fn cases() {
                     return Outcome::NotApplicable;
                 }
             };
-            if c.options.extensions.is_some() {
-                return Outcome::NotApplicable;
-            }
             let text = written(c);
             check_written(
                 &c.id,
@@ -240,5 +328,5 @@ pub(crate) fn cases() {
             )
         },
     );
-    assert_eq!((tally.total(), tally.checked()), (43, 4));
+    assert_eq!((tally.total(), tally.checked()), (43, 9));
 }

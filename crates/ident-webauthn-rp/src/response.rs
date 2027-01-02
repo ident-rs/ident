@@ -1,3 +1,4 @@
+use alloc::string::String;
 use alloc::vec::Vec;
 use core::fmt;
 
@@ -12,10 +13,9 @@ use crate::error::{Error, ErrorKind, SpecStep};
 use crate::extensions::ClientOutputs;
 use crate::options::{Transport, UserHandle, kept_once};
 use crate::record::{CredentialId, Key};
-use crate::{MAX_ATTESTATION_OBJECT, MAX_AUTHENTICATOR_DATA};
+use crate::{MAX_ATTESTATION_OBJECT, MAX_AUTHENTICATOR_DATA, MAX_LARGE_BLOB};
 
 /// Not verified.
-#[expect(dead_code, reason = "extensions is read by the extension processing")]
 pub struct RegistrationResponse {
     pub(crate) id: CredentialId,
     pub(crate) client_data_json: Vec<u8>,
@@ -27,7 +27,6 @@ pub struct RegistrationResponse {
 }
 
 /// Not verified.
-#[expect(dead_code, reason = "extensions is read by the extension processing")]
 pub struct AuthenticationResponse {
     pub(crate) raw_id: CredentialId,
     pub(crate) client_data_json: Vec<u8>,
@@ -100,6 +99,41 @@ impl RegistrationResponse {
 
     pub fn id(&self) -> &CredentialId {
         &self.id
+    }
+
+    pub fn with_cred_props(mut self, rk: Option<bool>) -> Self {
+        self.extensions.cred_props_seen = true;
+        self.extensions.cred_props_rk = rk;
+        self
+    }
+
+    pub fn with_prf(
+        mut self,
+        enabled: Option<bool>,
+        first: Option<[u8; 32]>,
+        second: Option<[u8; 32]>,
+    ) -> Self {
+        self.extensions.prf_seen = true;
+        self.extensions.prf_enabled = enabled;
+        self.extensions.prf_first = first;
+        self.extensions.prf_second = second;
+        self
+    }
+
+    pub fn with_large_blob(mut self, supported: Option<bool>) -> Self {
+        self.extensions.large_blob_seen = true;
+        self.extensions.large_blob_supported = supported;
+        self
+    }
+
+    pub fn with_app_id_exclude(mut self, excluded: bool) -> Self {
+        self.extensions.app_id_exclude = Some(excluded);
+        self
+    }
+
+    pub fn with_unsolicited_extension(mut self, name: impl Into<String>) -> Self {
+        self.extensions.unsolicited.push(name.into());
+        self
     }
 }
 
@@ -176,6 +210,40 @@ impl AuthenticationResponse {
             credential: Key::Credential(self.raw_id.clone()),
             user: self.user_handle.clone(),
         }
+    }
+
+    pub fn with_app_id(mut self, used: bool) -> Self {
+        self.extensions.app_id = Some(used);
+        self
+    }
+
+    pub fn with_prf(mut self, first: Option<[u8; 32]>, second: Option<[u8; 32]>) -> Self {
+        self.extensions.prf_seen = true;
+        self.extensions.prf_first = first;
+        self.extensions.prf_second = second;
+        self
+    }
+
+    pub fn with_large_blob_read(mut self, blob: Option<&[u8]>) -> Result<Self, Error> {
+        if let Some(bytes) = blob
+            && bytes.len() > MAX_LARGE_BLOB
+        {
+            return Err(Error::new(ErrorKind::TooLarge));
+        }
+        self.extensions.large_blob_seen = true;
+        self.extensions.large_blob_blob = blob.map(<[u8]>::to_vec);
+        Ok(self)
+    }
+
+    pub fn with_large_blob_written(mut self, written: bool) -> Self {
+        self.extensions.large_blob_seen = true;
+        self.extensions.large_blob_written = Some(written);
+        self
+    }
+
+    pub fn with_unsolicited_extension(mut self, name: impl Into<String>) -> Self {
+        self.extensions.unsolicited.push(name.into());
+        self
     }
 }
 
