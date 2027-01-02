@@ -99,15 +99,19 @@ export const InPlace = ({ label, about, rule, wrong, busy, value, saved, save }:
         </div>
     );
 };
-/** A day. One that is half typed is `HALF`, which is none that there is. */
-export const Day = ({ label, hint, rule, wrong = '', value, type }: { label: string; hint?: string; rule?: string; wrong?: string; value: string; type: (to: string) => void }) => (
-    <Base.Root className="one day">
-        <Base.Label>{label}</Base.Label>
-        {hint !== undefined && <Base.Description className="note">{hint}</Base.Description>}
-        <Base.Control type="date" aria-invalid={wrong !== '' || undefined} value={value === HALF ? '' : value} onChange={({ currentTarget }) => type(currentTarget.validity.badInput ? HALF : currentTarget.value)} />
-        <Rule rule={rule} wrong={wrong} />
-    </Base.Root>
-);
+/** A day. One that is half typed is `HALF`, which is none that there is. `clear` puts a button beside it that empties it and keeps the focus on the field. */
+export const Day = ({ label, hint, rule, wrong = '', clear, value, type }: { label: string; hint?: string; rule?: string; wrong?: string; clear?: string; value: string; type: (to: string) => void }) => {
+    const field = useRef<HTMLInputElement>(null);
+    return (
+        <Base.Root className="one day">
+            <Base.Label>{label}</Base.Label>
+            {hint !== undefined && <Base.Description className="note">{hint}</Base.Description>}
+            <Base.Control ref={field} type="date" aria-invalid={wrong !== '' || undefined} value={value === HALF ? '' : value} onChange={({ currentTarget }) => type(currentTarget.validity.badInput ? HALF : currentTarget.value)} />
+            {clear !== undefined && value !== '' && <Button look="quiet" does={() => { type(''); field.current?.focus(); }}>{clear}</Button>}
+            <Rule rule={rule} wrong={wrong} />
+        </Base.Root>
+    );
+};
 /** One of a few that are known. */
 export const Select = ({ label, rule, wrong = '', options, value, pick }: { label: string; rule?: string; wrong?: string; options: readonly { id: string; name: string; off?: boolean }[]; value: string; pick: (id: string) => void }) => (
     <Base.Root className="one">

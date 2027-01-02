@@ -42,7 +42,7 @@ export const Tiles = ({ title, tiles, texts, asked, ask, aside }: { title: strin
                 return (
                     <section key={heading} hidden={fits.length === 0}>
                         {(heading !== '' || n > 0) && <h2>{heading || OTHER}</h2>}
-                        <Long key={text} text={text} name={heading || OTHER} heading="h3" />
+                        <Long key={text} text={text} name={heading || OTHER} heading={heading !== '' || n > 0 ? 'h3' : 'h2'} />
                         <ul className="tiles">{fits.map((one) => <Tile key={one.id} of={one} />)}</ul>
                     </section>
                 );

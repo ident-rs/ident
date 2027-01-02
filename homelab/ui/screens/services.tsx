@@ -153,7 +153,8 @@ const Section = ({ shown, heading }: { shown: Shown; heading: string }) => {
     const { texts, place } = shown;
     const to = { at: 'section' as const, id: heading };
     const has = texts.sections.some((one) => one.heading === heading && one.write_up !== '');
-    return <>{heading || NO_SECTION} <Link fast to={hashOf(to)} here={place.at === 'section' && place.id === heading}>{has ? 'Text' : 'Add a text'}</Link></>;
+    const named = heading || NO_SECTION;
+    return <>{named} <Link fast to={hashOf(to)} here={place.at === 'section' && place.id === heading} about={`for ${named}`}>{has ? 'Text' : 'Add a text'}</Link></>;
 };
 
 const All = ({ shown, presses }: Given) => {

@@ -114,7 +114,7 @@ export const List = <T,>({ label, rows, id, text, columns, under, find, one, mor
                 <table className="rows">
                     <caption className="unseen">{label}</caption>
                     <thead><tr>
-                        {ticks !== undefined && <td className="tick"><Tick name={`Choose all ${more} shown`} busy={ticks.busy} on={ticked === ids.length} some={ticked > 0 && ticked < ids.length} turn={(on) => ticks.choose(turned(ids, on))} /></td>}
+                        {ticks !== undefined && <th scope="col" className="tick"><Tick name={`Choose all ${more} shown`} busy={ticks.busy} on={ticked === ids.length} some={ticked > 0 && ticked < ids.length} turn={(on) => ticks.choose(turned(ids, on))} /></th>}
                         {columns.map(({ head, sort, always }, n) => (
                             <th key={head} scope="col" className={n > 0 && !always ? 'wide' : undefined} aria-sort={head === look.by ? (look.down ? 'descending' : 'ascending') : undefined}>
                                 {sort === undefined ? head : <Button look="quiet" does={() => see(turnedBy(look, head, arranged !== undefined))}>{head}</Button>}

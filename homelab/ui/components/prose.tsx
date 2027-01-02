@@ -16,7 +16,7 @@ export const Description = ({ text }: { text: string }) => <Pieces all={piecesOf
 const Shown = ({ says, picture: { at, width, height } }: { says: string; picture: Picture }) => {
     const [large, enlarge] = useState(false);
     const image = <img loading="lazy" alt={says} width={width} height={height} src={at} />;
-    return <><Button look="picture" does={() => enlarge(true)}>{image}</Button>{large && <Whole title="Picture" close={() => enlarge(false)}>{image}</Whole>}</>;
+    return <><Button look="picture" opens about={says === '' ? 'Enlarge picture' : '(enlarge)'} does={() => enlarge(true)}>{image}</Button>{large && <Whole title={says || 'Picture'} close={() => enlarge(false)}>{image}</Whole>}</>;
 };
 
 /** What the marks of a text say. Its text is only ever text, never markup, and only those of its pictures show that are in `pictures`. */

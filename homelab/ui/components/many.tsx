@@ -1,5 +1,5 @@
 /** @jsxImportSource react */
-import { useEffect } from 'react';
+import { useEffect, useRef } from 'react';
 import type { ReactNode } from 'react';
 import type { Did } from '../script/many.ts';
 import type { Option } from '../script/group.ts';
@@ -12,13 +12,27 @@ import { Either } from './either.tsx';
 import { Form, Note } from './field.tsx';
 import { Picker } from './picker.tsx';
 
+/** Where focus goes once the chosen bar closes: the list's choose-all checkbox, its search field, or main. */
+export const afterChosen = (bar: HTMLElement | null): HTMLElement | null => {
+    const listing = bar?.closest('.listing');
+    return listing?.querySelector<HTMLElement>('.rows thead .tickbox') ?? listing?.querySelector<HTMLElement>('.find') ?? document.getElementById('main');
+};
+
 /** What can be done with all that is chosen in a list. */
-export const Chosen = ({ one, more, n, hidden, none, nothing = 'Choose nothing', children }: { nothing?: string; one: string; more: string; n: number; hidden: number; none: () => void; children: ReactNode }) => (
-    <section className="bar" aria-label={`Acts on the ${more} chosen`}>
-        <p aria-live="polite">{counted(n, one, more)} chosen{hidden > 0 && `, ${hidden} of them not shown`}</p>
-        <Choice>{children}<Button look="quiet" does={none}>{nothing}</Button></Choice>
-    </section>
-);
+export const Chosen = ({ one, more, n, hidden, none, nothing = 'Choose nothing', children }: { nothing?: string; one: string; more: string; n: number; hidden: number; none: () => void; children: ReactNode }) => {
+    const bar = useRef<HTMLElement>(null);
+    const clear = (): void => {
+        const next = afterChosen(bar.current);
+        none();
+        setTimeout(() => { if (document.activeElement === document.body) next?.focus(); });
+    };
+    return (
+        <section className="bar" ref={bar} aria-label={`Acts on the ${more} chosen`}>
+            <p aria-live="polite">{counted(n, one, more)} chosen{hidden > 0 && `, ${hidden} of them not shown`}</p>
+            <Choice>{children}<Button look="quiet" does={clear}>{nothing}</Button></Choice>
+        </section>
+    );
+};
 
 const SIGNS = { waits: '', now: 'Working.', done: 'Done.', left: 'Left out.', failed: 'Failed.', not: '' } as const;
 

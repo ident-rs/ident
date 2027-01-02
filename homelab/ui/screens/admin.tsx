@@ -77,8 +77,7 @@ const Access = ({ shown, presses, one }: About) => {
             <Form send={() => void presses.save()}>
                 <Picker label="Groups" options={options(shown, draft.groups, from.groups)} picked={draft.groups} pick={(groups) => presses.type({ groups })} none={NO_GROUP} wrong={wrong['groups'] ?? ''} />
                 <Button opens does={() => copy(true)}>Copy groups from a person</Button>
-                {one.admin ? <p>An administrator has no last day.</p> : <Day label="Last day of access" hint="They can sign in until the end of that day. Without a day their access does not end." rule={RULES['day'] ?? ''} wrong={wrong['day'] ?? ''} value={draft.day} type={(day) => presses.type({ day })} />}
-                {!one.admin && draft.day !== '' && <Button look="quiet" does={() => presses.type({ day: '' })}>No last day</Button>}
+                {one.admin ? <p>An administrator has no last day.</p> : <Day label="Last day of access" hint="They can sign in until the end of that day. Without a day their access does not end." rule={RULES['day'] ?? ''} wrong={wrong['day'] ?? ''} clear="No last day" value={draft.day} type={(day) => presses.type({ day })} />}
                 <Saving shown={shown} presses={presses} />
             </Form>
             <h3>{hasJoined(one) ? 'Can enter' : 'Can enter, once they can sign in'}</h3>

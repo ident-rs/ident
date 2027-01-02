@@ -16,7 +16,11 @@ export type Shown = Common & World & {
 };
 export const NONE: Shown = { ...BEGUN, groups: [], version: '', following: false, people: [], partly: false, open: '', asks: null, wrong: '' };
 
-export const placeOf = (address: string): string => /^#group=([a-z][a-z0-9-]{0,31})$/.exec(placed(new URL(address).hash))?.[1] ?? '';
+/** Null for the link that skips to the content, which leaves what is open as it is. */
+export const placeOf = (address: string): string | null => {
+    const hash = placed(new URL(address).hash);
+    return hash === '#main' ? null : (/^#group=([a-z][a-z0-9-]{0,31})$/.exec(hash)?.[1] ?? '');
+};
 export const hashOf = (open: string): string => (open === '' ? '#groups' : `#group=${open}`);
 
 export const straysOf = ({ groups }: Shown): Group[] => groups.filter(({ defined }) => !defined);
