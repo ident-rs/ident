@@ -15,6 +15,8 @@ exceptions = [
     { name = "curve25519-dalek", allow = ["BSD-3-Clause"] },
     { name = "ed25519-dalek", allow = ["BSD-3-Clause"] },
     { name = "x25519-dalek", allow = ["BSD-3-Clause"] },
+    { name = "rustls-webpki", allow = ["ISC"] },
+    { name = "untrusted", allow = ["ISC"] },
 ]
 
 [sources]
