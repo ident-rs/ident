@@ -316,6 +316,15 @@ pub(crate) fn is_purges(bytes: &[u8]) -> bool {
     read_purges(bytes).is_some_and(|all| write_purges(&all) == bytes)
 }
 
+pub(crate) fn strip_purges(
+    bytes: &[u8],
+    live: &std::collections::BTreeSet<&AccountId>,
+) -> Option<Vec<u8>> {
+    let mut all = read_purges(bytes)?;
+    all.retain(|id| !live.contains(id));
+    (!all.is_empty()).then(|| write_purges(&all))
+}
+
 pub(crate) fn read_pending_purges(
     slot: Option<Slot<'_, Vec<u8>>>,
 ) -> Result<Vec<AccountId>, OutboxError> {
