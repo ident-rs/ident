@@ -6,7 +6,6 @@ use ident_oidc_provider::{
     AuthnClaim, Browser, Form, MAX_TARGET, NeedLogin, Outcome, Provider, Route, Step,
 };
 
-use crate::client::Clients;
 use crate::consents::{address, closed};
 use crate::jar::{Carry, carry};
 use crate::start::{known, minted};
@@ -110,7 +109,7 @@ fn sent_back(provider: &Provider, request: &Request<Vec<u8>>, now: UnixTime) -> 
 pub async fn authorize<S: Shell>(
     shell: &S,
     core: &Core,
-    deployment: &Deployment,
+    _deployment: &Deployment,
     provider: &Provider,
     request: Request<Vec<u8>>,
 ) -> Response<Vec<u8>> {
@@ -131,7 +130,7 @@ pub async fn authorize<S: Shell>(
         Ok(claim) => {
             let browser = Browser::new(token.binding(), claim);
             let step = provider.authorize(&request, &browser, now);
-            answer(shell, core, &deployment.clients, step, e, now).await
+            answer(shell, core, step, e, now).await
         }
         Err(answer) => answer,
     };
@@ -173,7 +172,6 @@ pub(crate) async fn claimed<S: Shell>(
 async fn answer<S: Shell>(
     shell: &S,
     core: &Core,
-    clients: &Clients,
     mut step: Step,
     mut e: S::Entropy,
     now: UnixTime,
@@ -197,7 +195,7 @@ async fn answer<S: Shell>(
                 return sent(login(&need));
             }
             Step::Done(Outcome::NeedConsent(need)) => {
-                return sent(address(shell, clients, &need).await);
+                return sent(address(&need));
             }
             Step::Done(Outcome::Closed(who)) => return sent(closed(&who)),
             _ => return unsupported(),

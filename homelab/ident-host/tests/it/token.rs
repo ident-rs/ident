@@ -1451,14 +1451,23 @@ fn a_code_flow_with_offline_access_passes_with_one_consent_until_it_is_withdrawn
         resume_request(method, path, &[ID], types, body, &cookies)
     };
     let list = request("GET", &format!("{ID}/api/v1/account/consents"), &cookies)?;
-    let ticket_of = |sent: &Response<Vec<u8>>| -> Result<String, String> {
+    let ticket_of = |sent: &Response<Vec<u8>>, seed: u64| -> Result<String, String> {
         assert_eq!(sent.status().as_u16(), 302);
         let to = sent.headers().get(LOCATION).ok_or("no Location")?;
-        ok(to.to_str())?
+        let ticket = ok(to.to_str())?
             .strip_prefix("/consent#ticket=")
-            .and_then(|rest| rest.strip_suffix("&client_id=app&scope=offline_access%20openid"))
+            .filter(|ticket| !ticket.contains('&'))
             .map(str::to_owned)
-            .ok_or_else(|| format!("not the consent page: {to:?}"))
+            .ok_or_else(|| format!("not the consent page: {to:?}"))?;
+        let body = format!(r#"{{"ticket":"{ticket}"}}"#);
+        let ask = page("/api/v1/consent/question", "POST", &["application/json"], &body)?;
+        let got = site.send_to(&with, &ask, seed)?;
+        assert_eq!(got.status().as_u16(), 200);
+        assert_eq!(
+            got.body(),
+            br#"{"client_id":"app","scope":"offline_access openid","remember":true}"#
+        );
+        Ok(ticket)
     };
 
     let listed = |body: &str| {
@@ -1467,7 +1476,7 @@ fn a_code_flow_with_offline_access_passes_with_one_consent_until_it_is_withdrawn
         (status, lines, body)
     };
 
-    let ticket = ticket_of(&site.send_to(&with, &asked, 70)?)?;
+    let ticket = ticket_of(&site.send_to(&with, &asked, 70)?, 80)?;
     let empty = site.send_to(&with, &list, 71)?;
     assert_eq!(shape(&empty), listed(r#"{"consents":[]}"#));
     let body =
@@ -1496,7 +1505,7 @@ fn a_code_flow_with_offline_access_passes_with_one_consent_until_it_is_withdrawn
     assert_eq!(shape(&gone), bare(204));
     let empty = site.send_to(&with, &list, 77)?;
     assert_eq!(shape(&empty), listed(r#"{"consents":[]}"#));
-    let next = ticket_of(&site.send_to(&with, &asked, 78)?)?;
+    let next = ticket_of(&site.send_to(&with, &asked, 78)?, 81)?;
     assert_ne!(next, ticket);
 
     let renewed = tokens(&site.send_to(&with, &refreshing(&refresh)?, 79)?)?;
@@ -1656,27 +1665,39 @@ fn a_client_that_names_groups_is_entered_by_their_members_alone_and_only_while_t
         let post = resume_request("POST", path, &[ID], &["application/json"], body, &cookies)?;
         resumed_to(&site.send_to(&with, &post, seed)?)
     };
-    let told = |to: &str| -> Result<String, String> {
-        let ticket = to.strip_prefix("/consent#ticket=");
-        let ticket = ticket.and_then(|rest| rest.strip_suffix("&client_id=app"));
-        let ticket = ticket.ok_or_else(|| format!("not told: {to}"))?;
-        Ok(format!(r#"{{"ticket":"{ticket}"}}"#))
+    let told = |to: &str, seed: u64| -> Result<String, String> {
+        let ticket = to
+            .strip_prefix("/consent#ticket=")
+            .filter(|ticket| !ticket.contains('&'))
+            .ok_or_else(|| format!("not told: {to}"))?;
+        let body = format!(r#"{{"ticket":"{ticket}"}}"#);
+        let post = resume_request(
+            "POST",
+            "/api/v1/consent/question",
+            &[ID],
+            &["application/json"],
+            &body,
+            &cookies,
+        )?;
+        let got = site.send_to(&with, &post, seed)?;
+        assert_eq!(got.status().as_u16(), 200, "{to}");
+        assert_eq!(got.body(), br#"{"client_id":"app"}"#);
+        Ok(body)
     };
     let denied = format!(
         "{CB}?error=access_denied&error_description=This%20account%20is%20not%20let%20into%20this%20application.%20Ask%20the%20person%20who%20runs%20the%20sign-in%20service.&"
     );
 
     put_in(&["guests"], 90)?;
-    let back = told(&went(&asked, 91)?)?;
+    let back = told(&went(&asked, 91)?, 104)?;
     let to = answer("/api/v1/consent", &back, 102)?;
     assert!(to.starts_with(&denied), "{to}");
     let to = went(&anonymous, 92)?;
     let ticket = to.strip_prefix("/login#ticket=").ok_or("no login")?;
-    told(&answer(
-        RESUME_PATH,
-        &format!(r#"{{"ticket":"{ticket}"}}"#),
-        93,
-    )?)?;
+    told(
+        &answer(RESUME_PATH, &format!(r#"{{"ticket":"{ticket}"}}"#), 93)?,
+        105,
+    )?;
     let silent = authorize_request(&[set[0], ("prompt", "none")], &cookies)?;
     let to = went(&silent, 103)?;
     assert!(to.starts_with(&denied), "{to}");

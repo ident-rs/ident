@@ -56,6 +56,7 @@ pub enum Route {
     Consents,
     ConsentRevoke,
     Consent,
+    ConsentQuestion,
     SignOut,
     Users,
     Invite,
@@ -208,6 +209,7 @@ impl Route {
             Self::Consents => ("GET", "/account/consents"),
             Self::ConsentRevoke => ("DELETE", "/account/consents/{id}"),
             Self::Consent => ("POST", "/consent"),
+            Self::ConsentQuestion => ("POST", "/consent/question"),
             Self::SignOut => ("POST", "/sign-out"),
             Self::Users => ("GET", "/admin/users"),
             Self::Invite => ("POST", "/admin/users"),
@@ -352,6 +354,7 @@ impl Route {
             | Self::Consents
             | Self::ConsentRevoke
             | Self::Consent
+            | Self::ConsentQuestion
             | Self::SignOut => LimitName::Account,
         }
     }

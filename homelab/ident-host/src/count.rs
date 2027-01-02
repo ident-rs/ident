@@ -34,6 +34,7 @@ mod tests {
             Route::PasskeyStart,
             Route::LoginPasskey,
             Route::Consent,
+            Route::ConsentQuestion,
             Route::SignOut,
             Route::ConsentRevoke,
             Route::Logout,

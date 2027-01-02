@@ -36,23 +36,22 @@ pub(crate) fn called(name: Option<&Name>) -> String {
     })
 }
 
-fn page(ticket: &Ticket, client: &ClientId, name: Option<&Name>) -> String {
-    format!(
-        "{}#ticket={}&client_id={}{}",
-        Page::Consent.path(),
-        ticket.as_str(),
-        spelt(client.as_str()),
-        called(name),
-    )
+fn page(ticket: &Ticket) -> String {
+    format!("{}#ticket={}", Page::Consent.path(), ticket.as_str())
 }
 
 pub(crate) fn closed(who: &Closed) -> String {
-    page(who.ticket(), who.client(), who.client_name())
+    page(who.ticket())
 }
 
 /// Whether the name of the client that asks is also that of another, or that cannot be read.
-async fn alike<S: Shell>(shell: &S, clients: &Clients, need: &NeedConsent) -> bool {
-    let Some(name) = need.client_name() else {
+pub(crate) async fn alike<S: Shell>(
+    shell: &S,
+    clients: &Clients,
+    client: &ClientId,
+    name: Option<&Name>,
+) -> bool {
+    let Some(name) = name else {
         return false;
     };
     let Ok(all) = asks(shell, clients).await else {
@@ -64,26 +63,12 @@ async fn alike<S: Shell>(shell: &S, clients: &Clients, need: &NeedConsent) -> bo
     };
     let name = plain(name.as_str());
     all.iter()
-        .filter(|one| one.client != *need.client())
+        .filter(|one| one.client != *client)
         .any(|one| plain(one.name.as_deref().unwrap_or(one.client.as_str())) == name)
 }
 
-pub(crate) async fn address<S: Shell>(shell: &S, clients: &Clients, need: &NeedConsent) -> String {
-    let scopes: Vec<&str> = need.scopes().iter().map(|scope| scope.as_str()).collect();
-    let mut to = page(need.ticket(), need.client(), need.client_name());
-    if alike(shell, clients, need).await {
-        to.push_str("&alike=yes");
-    }
-    to.push_str("&scope=");
-    to.push_str(&spelt(&scopes.join(" ")));
-    if let Some(resource) = need.resource() {
-        to.push_str("&resource=");
-        to.push_str(&spelt(resource.as_str()));
-    }
-    if !need.rememberable() {
-        to.push_str("&remember=no");
-    }
-    to
+pub(crate) fn address(need: &NeedConsent) -> String {
+    page(need.ticket())
 }
 
 fn name(account: &AccountId, client: &ClientId, resource: Option<&ResourceId>) -> Digest {
