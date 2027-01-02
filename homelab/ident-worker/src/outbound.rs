@@ -1,4 +1,4 @@
-use http::StatusCode;
+use http::{StatusCode, Uri};
 use ident_accounts::BreachRange;
 use ident_host::{MAX_RANGE_BYTES, Outbound, OutboundError};
 use ident_oidc_provider::{IssuerUrl, LogoutRequest};
@@ -19,6 +19,9 @@ pub(crate) struct RangeUrl(String);
 
 impl RangeUrl {
     pub(crate) fn parse(text: &str) -> Option<Self> {
+        if !public_https(text) {
+            return None;
+        }
         IssuerUrl::parse(text.strip_suffix('/')?).ok()?;
         Some(Self(text.to_owned()))
     }
@@ -30,6 +33,53 @@ impl RangeUrl {
     fn of(&self, range: &str) -> String {
         format!("{}{range}", self.0)
     }
+}
+
+/// Refuses non-HTTPS URLs, userinfo, IP literals (loopback, RFC 1918, link-local,
+/// CGNAT, IPv6 ULA / IPv4-mapped, and WHATWG numeric IPv4 forms), and reserved
+/// local hostnames (`localhost`, `.localhost`, `.local`, `.internal`, `.arpa`).
+pub(crate) fn public_https(text: &str) -> bool {
+    if !text.starts_with("https://") {
+        return false;
+    }
+    let Ok(uri) = text.parse::<Uri>() else {
+        return false;
+    };
+    let Some(authority) = uri.into_parts().authority else {
+        return false;
+    };
+    if authority.as_str().contains('@') {
+        return false;
+    }
+    is_public_host(authority.host())
+}
+
+fn is_public_host(host: &str) -> bool {
+    let host = host.strip_suffix('.').unwrap_or(host);
+    if host.is_empty() || host.starts_with('[') || host.contains(':') {
+        return false;
+    }
+    let mut last = "";
+    for label in host.split('.') {
+        if label.is_empty()
+            || !label
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
+        {
+            return false;
+        }
+        last = label;
+    }
+    let hex = last
+        .strip_prefix("0x")
+        .or_else(|| last.strip_prefix("0X"))
+        .is_some_and(|digits| digits.bytes().all(|b| b.is_ascii_hexdigit()));
+    if hex || last.bytes().all(|b| b.is_ascii_digit()) {
+        return false;
+    }
+    !["localhost", "local", "internal", "arpa"]
+        .iter()
+        .any(|reserved| last.eq_ignore_ascii_case(reserved))
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -193,7 +243,7 @@ async fn unread(answer: &Response) -> Result<(), JsValue> {
 }
 
 async fn told(request: &LogoutRequest) -> Result<StatusCode, Failed> {
-    if Url::new(request.uri())?.protocol() != "https:" {
+    if !public_https(request.uri()) || Url::new(request.uri())?.protocol() != "https:" {
         return Err(Failed::Unset);
     }
     let headers = object(&[("content-type", LogoutRequest::CONTENT_TYPE.into())])?;
@@ -236,7 +286,7 @@ impl Outbound for WorkerOutbound {
 mod tests {
     use ident_host::MAX_RANGE_BYTES;
 
-    use super::{Failed, RangeUrl, log_line, whole};
+    use super::{Failed, RangeUrl, log_line, public_https, whole};
 
     #[test]
     fn the_range_service_is_an_https_url_that_ends_in_a_slash() {
@@ -268,8 +318,68 @@ mod tests {
             "https://ranges.example.org/#/",
             "https://ranges.example.org/../",
             "https:///",
+            "https://localhost/",
+            "https://sub.localhost/",
+            "https://127.0.0.1/",
+            "https://10.0.0.1/",
+            "https://169.254.169.254/",
+            "https://[::1]/",
+            "https://[fd00::1]/",
+            "https://[::ffff:127.0.0.1]/",
+            "https://metadata.google.internal/",
+            "https://printer.local/",
         ] {
             assert_eq!(RangeUrl::parse(text), None, "{text}");
+        }
+    }
+
+    #[test]
+    fn outbound_guard_refuses_private_loopback_link_local_and_ipv6_addresses() {
+        for allowed in [
+            "https://api.pwnedpasswords.com/range/",
+            "https://wiki.example.org/back/out",
+            "https://localhost.emobix.co.uk:8443/test/a/ident/backchannel",
+            "https://10.example/bye",
+            "https://notlocalhost.example/bye",
+        ] {
+            assert!(public_https(allowed), "{allowed}");
+        }
+        for refused in [
+            "http://wiki.example.org/bye",
+            "https://user@wiki.example.org/bye",
+            "https://localhost/bye",
+            "https://LOCALHOST.:8443/bye",
+            "https://app.localhost/bye",
+            "https://%6cocalhost/bye",
+            "https://printer.local/bye",
+            "https://metadata.google.internal/computeMetadata/v1/",
+            "https://home.arpa/bye",
+            "https://127.0.0.1/bye",
+            "https://127.0.0.1./bye",
+            "https://127.1/bye",
+            "https://0177.0.0.1/bye",
+            "https://2130706433/bye",
+            "https://0x7f000001/bye",
+            "https://127.0.0.0x1/bye",
+            "https://10.0.0.1/bye",
+            "https://172.16.0.1/bye",
+            "https://192.168.1.1/bye",
+            "https://169.254.169.254/latest/meta-data/",
+            "https://100.64.0.1/bye",
+            "https://0.0.0.0/bye",
+            "https://224.0.0.1/bye",
+            "https://[::1]/bye",
+            "https://[::]/bye",
+            "https://[fe80::1]/bye",
+            "https://[fc00::1]/bye",
+            "https://[fd12:3456::1]/bye",
+            "https://[::ffff:127.0.0.1]/bye",
+            "https://[::ffff:10.0.0.1]/bye",
+            "https://[::ffff:169.254.169.254]/bye",
+            "https://[::ffff:7f00:1]/bye",
+            "https://[2001:db8::1]/bye",
+        ] {
+            assert!(!public_https(refused), "{refused}");
         }
     }
 
