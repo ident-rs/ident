@@ -516,7 +516,7 @@ dependencies = [
 
 [[package]]
 name = "ident-accounts"
-version = "0.1.2"
+version = "0.1.3"
 dependencies = [
  "aes-gcm",
  "ident-base",
@@ -532,7 +532,7 @@ dependencies = [
 
 [[package]]
 name = "ident-base"
-version = "0.1.2"
+version = "0.1.3"
 dependencies = [
  "base64ct",
  "ident-expose",
@@ -548,7 +548,7 @@ dependencies = [
 
 [[package]]
 name = "ident-conformance"
-version = "0.1.2"
+version = "0.1.3"
 dependencies = [
  "getrandom 0.4.4",
  "hkdf",
@@ -569,7 +569,7 @@ dependencies = [
 
 [[package]]
 name = "ident-directory"
-version = "0.1.2"
+version = "0.1.3"
 dependencies = [
  "ed25519-dalek",
  "getrandom 0.4.4",
@@ -590,11 +590,11 @@ dependencies = [
 
 [[package]]
 name = "ident-expose"
-version = "0.1.2"
+version = "0.1.3"
 
 [[package]]
 name = "ident-factor"
-version = "0.1.2"
+version = "0.1.3"
 dependencies = [
  "argon2",
  "hmac",
@@ -611,7 +611,7 @@ dependencies = [
 
 [[package]]
 name = "ident-host"
-version = "0.1.2"
+version = "0.1.3"
 dependencies = [
  "aes-gcm",
  "base64ct",
@@ -641,7 +641,7 @@ dependencies = [
 
 [[package]]
 name = "ident-jose"
-version = "0.1.2"
+version = "0.1.3"
 dependencies = [
  "ecdsa",
  "ed25519-dalek",
@@ -663,7 +663,7 @@ dependencies = [
 
 [[package]]
 name = "ident-mcp"
-version = "0.1.2"
+version = "0.1.3"
 dependencies = [
  "ed25519-dalek",
  "getrandom 0.4.4",
@@ -683,7 +683,7 @@ dependencies = [
 
 [[package]]
 name = "ident-oidc-provider"
-version = "0.1.2"
+version = "0.1.3"
 dependencies = [
  "http",
  "ident-base",
@@ -698,7 +698,7 @@ dependencies = [
 
 [[package]]
 name = "ident-password-inprocess"
-version = "0.1.2"
+version = "0.1.3"
 dependencies = [
  "argon2",
  "ident-base",
@@ -709,7 +709,7 @@ dependencies = [
 
 [[package]]
 name = "ident-standalone"
-version = "0.1.2"
+version = "0.1.3"
 dependencies = [
  "getrandom 0.4.4",
  "hkdf",
@@ -731,7 +731,7 @@ dependencies = [
 
 [[package]]
 name = "ident-store-memory"
-version = "0.1.2"
+version = "0.1.3"
 dependencies = [
  "ident-base",
  "ident-testkit",
@@ -739,7 +739,7 @@ dependencies = [
 
 [[package]]
 name = "ident-testkit"
-version = "0.1.2"
+version = "0.1.3"
 dependencies = [
  "ident-base",
  "ident-store-memory",
@@ -752,7 +752,7 @@ dependencies = [
 
 [[package]]
 name = "ident-tls"
-version = "0.1.2"
+version = "0.1.3"
 dependencies = [
  "aes-gcm",
  "chacha20poly1305",
@@ -776,7 +776,7 @@ dependencies = [
 
 [[package]]
 name = "ident-webauthn-rp"
-version = "0.1.2"
+version = "0.1.3"
 dependencies = [
  "const-oid",
  "der",
@@ -799,14 +799,14 @@ dependencies = [
 
 [[package]]
 name = "ident-wipe"
-version = "0.1.2"
+version = "0.1.3"
 dependencies = [
  "ident-base",
 ]
 
 [[package]]
 name = "ident-worker"
-version = "0.1.2"
+version = "0.1.3"
 dependencies = [
  "aes-gcm",
  "getrandom 0.4.4",
