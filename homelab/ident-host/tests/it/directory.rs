@@ -261,3 +261,19 @@ fn directory_roster_refuses_missing_invalid_expired_wrong_aud_scope_or_user_toke
     );
     Ok(())
 }
+
+#[test]
+fn directory_roster_fails_when_account_load_halts() -> Check {
+    use common::Script;
+    use ident_host::RpcError;
+
+    let site = site_with_users()?;
+    let now = site.rig.mem.now.get();
+    let tok = sign_at_jwt(ACCESS_SEED, &base_claims(now))?;
+
+    // Calls 0..=1 load the ring; call 2 loads the roster; call 3 loads an account view.
+    site.rig.mem.script(3, Script::Fail(RpcError::Store));
+    let resp = ask(&site, Some(&tok))?;
+    assert_eq!(resp.status().as_u16(), 503);
+    Ok(())
+}

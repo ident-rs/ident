@@ -1,6 +1,6 @@
 use http::header::{AUTHORIZATION, CACHE_CONTROL, CONTENT_TYPE, WWW_AUTHENTICATE};
 use http::{HeaderValue, Request, Response, StatusCode};
-use ident_accounts::{AccountView, Core, RosterPage, Standing};
+use ident_accounts::{AccountView, Core, Refusal, RosterPage, Standing};
 use ident_base::{SecretBytes, UnixTime};
 use ident_jose::{AnyVerifyKey, Audience, Issuer, Jwt, Leeway, Policy, TokenKind, Typ};
 use ident_oidc_provider::KeyPurpose;
@@ -162,6 +162,7 @@ pub(crate) async fn roster<S: Shell>(
 
     let mut users = Vec::new();
     let mut page = RosterPage::first();
+    let mut finished = false;
     for _ in 0..MAX_ROSTER_PAGES {
         let mut e = shell.entropy();
         let step = Core::roster(page, now);
@@ -176,8 +177,8 @@ pub(crate) async fn roster<S: Shell>(
             Err(answer) => return answer,
         };
         for view in views {
-            if let Ok(Ok(view)) = view {
-                users.push(RosterUser {
+            match view {
+                Ok(Ok(view)) => users.push(RosterUser {
                     username: view.username().as_str().to_owned(),
                     name: view.name().as_str().to_owned(),
                     email: view.email().as_str().to_owned(),
@@ -187,13 +188,22 @@ pub(crate) async fn roster<S: Shell>(
                         .iter()
                         .map(|g| g.as_str().to_owned())
                         .collect(),
-                });
+                }),
+                Ok(Err(Refusal::Missing)) => continue,
+                Ok(Err(refusal)) => return refused(ProblemType::of(refusal)),
+                Err(halt) => return halt.answer(),
             }
         }
         match next {
             Some(next_page) => page = next_page,
-            None => break,
+            None => {
+                finished = true;
+                break;
+            }
         }
+    }
+    if !finished {
+        return refused(ProblemType::Server);
     }
 
     let Ok(body) = serde_json::to_vec(&RosterBody { users }) else {
