@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 use ident_webauthn_rp::RpId;
 use serde::{Deserialize, Serialize};
 
-use super::super::{AGAIN, Variables, step};
+use super::super::{AGAIN, MAIN, Variables, step};
 use super::api::{Body, Failed, Method};
 use super::{Account, json};
 use crate::config::Variable;
@@ -151,6 +151,59 @@ impl Record {
             Some(priority) => format!("{kind} {name} {priority} {content}"),
             None => format!("{kind} {name} {content}"),
         }
+    }
+
+    fn same_as(&self, other: &Self) -> bool {
+        eq_opt_ci(self.kind.as_deref(), other.kind.as_deref())
+            && eq_opt_ci(self.name.as_deref(), other.name.as_deref())
+            && self.priority == other.priority
+            && eq_opt_txt(self.content.as_deref(), other.content.as_deref())
+    }
+
+    fn same_slot(&self, other: &Self) -> bool {
+        eq_opt_ci(self.kind.as_deref(), other.kind.as_deref())
+            && eq_opt_ci(self.name.as_deref(), other.name.as_deref())
+    }
+
+    fn role(&self) -> Option<&'static str> {
+        let kind = self.kind.as_deref()?;
+        let name = self.name.as_deref()?;
+        if kind.eq_ignore_ascii_case("MX") {
+            return Some("mx");
+        }
+        if kind.eq_ignore_ascii_case("TXT") {
+            let lower = name.to_ascii_lowercase();
+            if lower.starts_with("_dmarc.") {
+                return Some("dmarc");
+            }
+            if lower.contains("._domainkey.") {
+                return Some("dkim");
+            }
+            if self
+                .content
+                .as_deref()
+                .is_some_and(|content| unquoted_txt(content).starts_with("v=spf1"))
+            {
+                return Some("spf");
+            }
+        }
+        None
+    }
+}
+
+fn eq_opt_ci(a: Option<&str>, b: Option<&str>) -> bool {
+    match (a, b) {
+        (Some(a), Some(b)) => a.eq_ignore_ascii_case(b),
+        (None, None) => true,
+        _ => false,
+    }
+}
+
+fn eq_opt_txt(a: Option<&str>, b: Option<&str>) -> bool {
+    match (a, b) {
+        (Some(a), Some(b)) => unquoted_txt(a) == unquoted_txt(b),
+        (None, None) => true,
+        _ => false,
     }
 }
 
@@ -1281,5 +1334,261 @@ pub(in crate::deploy) fn restored_note(
         None => Some(format!(
             "\nThe mail domain {domain} is not set up in Cloudflare Email Sending, so mails will fail until it is. Run `ident cloudflare deploy` to set it up, or onboard it in the dashboard under {DASHBOARD}."
         )),
+    }
+}
+
+const READ_ONLY: &str = "This only read. Nothing was changed.";
+
+pub(in crate::deploy) fn parse_domain_flag(given: &str) -> Result<String, String> {
+    let cleaned = given.trim().to_ascii_lowercase();
+    if cleaned.is_empty()
+        || cleaned.contains(['@', '/', ':'])
+        || RpId::parse(&cleaned).ok().is_none()
+    {
+        return Err(format!(
+            "--domain needs a domain alone, such as id.example.org. {READ_ONLY}"
+        ));
+    }
+    Ok(cleaned)
+}
+
+fn sender_of_text(from: &str) -> Option<(String, String)> {
+    let (_, domain) = from.split_once('@')?;
+    let domain = domain.to_ascii_lowercase();
+    RpId::parse(&domain).ok().map(|_| (from.to_owned(), domain))
+}
+
+fn issue_matches_record(issue: &Issue, rec: &Record) -> bool {
+    if issue.is_missing() {
+        issue.missing.as_ref().is_some_and(|m| m.same_as(rec))
+            || rec
+                .role()
+                .is_some_and(|role| issue.code == format!("{role}.missing"))
+    } else {
+        issue.missing.as_ref().is_some_and(|m| m.same_as(rec))
+            || issue.existing.as_ref().is_some_and(|e| e.same_slot(rec))
+            || issue.multiple.iter().any(|e| e.same_slot(rec))
+            || rec
+                .role()
+                .is_some_and(|role| issue.code.starts_with(&format!("{role}.")))
+    }
+}
+
+struct CheckedRecords {
+    lines: Vec<String>,
+    missing: usize,
+    mismatched: usize,
+}
+
+fn classify_records(preview: &Preview) -> CheckedRecords {
+    let mut used = vec![false; preview.errors.len()];
+    let mut lines = Vec::new();
+    let mut missing = 0usize;
+    let mut mismatched = 0usize;
+
+    for rec in &preview.records {
+        let mut matched_missing = false;
+        let mut conflicts = Vec::new();
+        for (idx, issue) in preview.errors.iter().enumerate() {
+            if issue_matches_record(issue, rec) {
+                if let Some(slot) = used.get_mut(idx) {
+                    *slot = true;
+                }
+                if issue.is_missing() {
+                    matched_missing = true;
+                } else {
+                    conflicts.extend(issue.conflict_lines());
+                }
+            }
+        }
+        if !conflicts.is_empty() {
+            mismatched += 1;
+            lines.push(format!("  MISMATCHED  {}", rec.shown()));
+            for found in conflicts {
+                lines.push(format!("              found: {found}"));
+            }
+        } else if matched_missing {
+            missing += 1;
+            lines.push(format!("  MISSING     {}", rec.shown()));
+        } else {
+            lines.push(format!("  OK          {}", rec.shown()));
+        }
+    }
+
+    for (idx, issue) in preview.errors.iter().enumerate() {
+        if used.get(idx).copied().unwrap_or(false) {
+            continue;
+        }
+        if issue.is_missing() {
+            missing += 1;
+            let shown = issue
+                .missing
+                .as_ref()
+                .map_or_else(|| issue.code.clone(), Record::shown);
+            lines.push(format!("  MISSING     {shown}"));
+        } else {
+            mismatched += 1;
+            for found in issue.conflict_lines() {
+                lines.push(format!("  MISMATCHED  {found}"));
+            }
+        }
+    }
+
+    CheckedRecords {
+        lines,
+        missing,
+        mismatched,
+    }
+}
+
+/// Read-only check of the mail domain's Email Sending onboarding status and DNS records.
+pub(in crate::deploy) fn dns_check(
+    machine: &mut impl Machine,
+    account: &Account,
+    asked_domain: Option<&str>,
+    file_mail_from: Option<&str>,
+) -> Result<(), String> {
+    let (domain, mail_from, marks) = if let Some(given) = asked_domain {
+        (parse_domain_flag(given)?, None, Vec::new())
+    } else {
+        let main = account.secrets(machine, MAIN, READ_ONLY)?;
+        if main.is_some() {
+            let all = account.deployed(machine)?;
+            let marks = parse_marks(&all);
+            if let Some(domain) = sender_domain(&all) {
+                let from = all.get(Variable::MailFrom.name()).cloned();
+                (domain, from, marks)
+            } else if let Some((from, domain)) = file_mail_from.and_then(sender_of_text) {
+                (domain, Some(from), marks)
+            } else {
+                machine.say(&format!(
+                    "Account        {account}\nMail from      none: this deployment sends no mail.\nGive --domain DOMAIN to check a mail domain.\n{READ_ONLY}"
+                ));
+                return Ok(());
+            }
+        } else if let Some((from, domain)) = file_mail_from.and_then(sender_of_text) {
+            (domain, Some(from), Vec::new())
+        } else {
+            machine.say(&format!(
+                "The account {account} has no Worker {MAIN}, so no mail domain is set. Give --domain DOMAIN to check one.\n{READ_ONLY}"
+            ));
+            return Ok(());
+        }
+    };
+
+    let zone = match zone_for(machine, account, &domain) {
+        Ok(Some(zone)) => zone,
+        Ok(None) => {
+            return Err(format!(
+                "This token sees no zone for the mail domain {domain}. Give the token access to its zone, or check it in the dashboard under {DASHBOARD}. {READ_ONLY}"
+            ));
+        }
+        Err(why) => {
+            return Err(format!(
+                "The Cloudflare zone for the mail domain {domain} could not be read. {READ_ONLY}\n\n{}",
+                String::from(why)
+            ));
+        }
+    };
+
+    let subdomains = match list_subdomains(machine, account, &zone.id) {
+        Ok(all) => all,
+        Err(why) if why.denied() => {
+            return Err(format!(
+                "This token cannot check the mail domain {domain}: that needs {RIGHT} (or Account, Email Sending: Read). {READ_ONLY}\n\n{}",
+                String::from(why)
+            ));
+        }
+        Err(why) => {
+            return Err(format!(
+                "The mail domains in Cloudflare Email Sending could not be read. {READ_ONLY}\n\n{}",
+                String::from(why)
+            ));
+        }
+    };
+
+    let preview = match preview_subdomain(machine, account, &zone.id, &domain) {
+        Ok(preview) => preview,
+        Err(why) if why.denied() => {
+            return Err(format!(
+                "This token cannot preview DNS records for the mail domain {domain}: that needs {RIGHT} (or Account, Email Sending: Read). {READ_ONLY}\n\n{}",
+                String::from(why)
+            ));
+        }
+        Err(why) => {
+            return Err(format!(
+                "The DNS records for the mail domain {domain} could not be checked. {READ_ONLY}\n\n{}",
+                String::from(why)
+            ));
+        }
+    };
+
+    let found = subdomains
+        .iter()
+        .find(|one| one.name.eq_ignore_ascii_case(&domain));
+    let (sending_state, sending_ready) = match found {
+        Some(sub) if sub.enabled => {
+            let owned = marks.iter().any(|m| {
+                m.domain == domain && m.zone == zone.id && m.id.as_deref() == Some(sub.tag.as_str())
+            });
+            let note = if owned {
+                "enabled (made by this command)"
+            } else {
+                "enabled"
+            };
+            (note, true)
+        }
+        Some(_) => ("disabled", false),
+        None => ("not set up", false),
+    };
+
+    let checked = classify_records(&preview);
+    let mut lines = vec![format!("Account        {account}")];
+    if let Some(from) = &mail_from {
+        lines.push(format!("Mail from      {from}"));
+    }
+    lines.push(format!("Mail domain    {domain}"));
+    lines.push(format!("Zone           {} ({})", zone.name, zone.id));
+    lines.push(format!("Email Sending  {sending_state}"));
+    lines.push(String::new());
+    if checked.lines.is_empty() {
+        lines.push("DNS records:   none reported by Cloudflare.".to_owned());
+    } else {
+        lines.push("DNS records:".to_owned());
+        lines.extend(checked.lines);
+    }
+
+    let ok = sending_ready && checked.missing == 0 && checked.mismatched == 0;
+    if !ok {
+        lines.push(String::new());
+        if checked.mismatched > 0 {
+            lines.push(
+                "Fix the mismatched DNS records in Cloudflare DNS, or choose another mail domain."
+                    .to_owned(),
+            );
+        } else if found.is_none() {
+            lines.push(format!(
+                "Run `ident cloudflare deploy` to set up the mail domain, or onboard it in the dashboard under {DASHBOARD}."
+            ));
+        } else if !sending_ready {
+            lines.push(format!(
+                "Enable {domain} in the dashboard under {DASHBOARD}."
+            ));
+        } else {
+            lines.push(format!(
+                "Run `ident cloudflare deploy` or finish DNS setup in the dashboard under {DASHBOARD}."
+            ));
+        }
+    }
+    lines.push(String::new());
+    lines.push(READ_ONLY.to_owned());
+    machine.say(&lines.join("\n"));
+
+    if ok {
+        Ok(())
+    } else {
+        Err(format!(
+            "The mail domain {domain} is not ready for sending. {READ_ONLY}"
+        ))
     }
 }

@@ -10,6 +10,7 @@ use ident_host::{
 
 use super::cloudflare::Account;
 use super::cloudflare::api::Failed;
+use super::cloudflare::mail;
 use super::cloudflare::status::status;
 use super::download::{copy, list, newest, night};
 use super::keys_file::{Keys, Place, mark, marks, used};
@@ -22,6 +23,8 @@ use crate::operator::{ANSWER_QUEUE, COMMAND_QUEUE};
 pub(crate) const USAGE: &str = "\
 usage: ident cloudflare status [--settings FILE] [--account ID]
 Says what runs, whether it answers, when the last backup was made and what is set. It reads alone, changes nothing and does not ask for the secret line.
+usage: ident cloudflare dns-check [--domain DOMAIN] [--settings FILE] [--account ID]
+Checks the mail domain's Email Sending status and DNS records. It reads alone, changes nothing and does not ask for the secret line. Without --domain it checks the deployment's mail sender, or mail_from in --settings.
 usage: ident cloudflare backup [--now | --list | --night NIGHT] [--settings FILE] [--account ID]
 Copies the last backup from your Cloudflare account into ~/ident-backup/<address>, beside the keys file, and saves beside it what is set, for a restore. With --now the deployment makes one first, which asks for the secret line. --list shows the backups of the last 30 days and copies none. --night copies one of them, named as in that list, such as 2026-12-27.
 usage: ident cloudflare link [--settings FILE] [--account ID]
@@ -53,6 +56,7 @@ enum Which {
 #[derive(Debug, PartialEq, Eq)]
 enum Do {
     Status,
+    DnsCheck { domain: Option<String> },
     Backup(Which),
     Link,
     Replace { leaked: bool },
@@ -73,6 +77,7 @@ impl Operation {
     ) -> Result<Self, String> {
         let mut what = match name {
             "status" => Do::Status,
+            "dns-check" => Do::DnsCheck { domain: None },
             "backup" => Do::Backup(Which::Last),
             "link" => Do::Link,
             "replace-key" => Do::Replace { leaked: false },
@@ -90,6 +95,9 @@ impl Operation {
                 }
                 ("--settings", _) => {
                     settings = Some(args.next().ok_or("--settings needs a value")?);
+                }
+                ("--domain", Do::DnsCheck { domain }) => {
+                    *domain = Some(args.next().ok_or("--domain needs a value")?);
                 }
                 ("--now" | "--list" | "--night", Do::Backup(which)) => {
                     if *which != Which::Last {
@@ -426,6 +434,16 @@ pub(crate) fn operate(
         Do::Status => {
             let account = Account::of(machine, account)?;
             return status(machine, &account);
+        }
+        Do::DnsCheck { domain } => {
+            let domain = domain.as_deref().map(mail::parse_domain_flag).transpose()?;
+            let account = Account::of(machine, account)?;
+            return mail::dns_check(
+                machine,
+                &account,
+                domain.as_deref(),
+                file.mail_from.as_deref(),
+            );
         }
         Do::Backup(Which::Now) => {}
         Do::Backup(which) => {

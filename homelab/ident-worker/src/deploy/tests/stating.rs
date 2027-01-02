@@ -60,6 +60,8 @@ fn every_action_is_there_under_its_platform() {
     for line in [
         "deploy --dry-run",
         "status",
+        "dns-check",
+        "dns-check --domain id.example.org",
         "backup --now",
         "backup --list",
         "backup --night 2026-12-27",
@@ -241,6 +243,7 @@ fn the_operators_commands_take_the_account_of_the_file() -> Check {
             "rotate kek",
             "replace-key",
             "status",
+            "dns-check",
         ] {
             let mut machine = with(r#"{"name":"Den","cloudflare":{"account":"b2","near":"weur"}}"#);
             let line = format!("cloudflare {command} --settings s/ident.json{flags}");

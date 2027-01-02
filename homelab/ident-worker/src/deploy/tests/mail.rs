@@ -2163,6 +2163,166 @@ fn without_dns_permission_undo_and_take_away_succeed_and_warn_about_leftover_dma
 }
 
 #[test]
+fn dns_check_reports_ok_for_a_ready_mail_domain_and_changes_nothing() -> Check {
+    let mut machine = with_mail_zone(settled()?);
+    machine.dns = Some(true);
+    run(&mut machine, "--yes --mail-from signin@id.example.org")?;
+
+    machine.alone = true;
+    machine.paper.clear();
+    machine.requests.clear();
+    machine.changes.clear();
+    machine.said.clear();
+    machine.built = 0;
+    let before = (
+        machine.workers.clone(),
+        machine.mail.subdomains.clone(),
+        machine.mail.dns_records.clone(),
+    );
+
+    typed(&mut machine, "cloudflare dns-check")?;
+    for word in [
+        "Mail from      signin@id.example.org",
+        "Mail domain    id.example.org",
+        "Zone           example.org (z1)",
+        "Email Sending  enabled (made by this command)",
+        "  OK          MX cf-bounce.id.example.org 10 route1.mx.cloudflare.net",
+        "  OK          TXT cf-bounce.id.example.org v=spf1 include:_spf.mx.cloudflare.net ~all",
+        "  OK          TXT cf-bounce._domainkey.id.example.org v=DKIM1; k=rsa; p=KEY",
+        "  OK          TXT _dmarc.id.example.org v=DMARC1; p=reject;",
+        "This only read. Nothing was changed.",
+    ] {
+        assert!(machine.said.contains(word), "{word}:\n{}", machine.said);
+    }
+    assert!(!machine.said.contains("MISSING"), "{}", machine.said);
+    assert!(!machine.said.contains("MISMATCHED"), "{}", machine.said);
+    assert!(machine.changes.is_empty(), "{:?}", machine.changes);
+    assert_eq!(machine.built, 0);
+    assert_eq!(
+        (
+            machine.workers,
+            machine.mail.subdomains,
+            machine.mail.dns_records
+        ),
+        before
+    );
+    Ok(())
+}
+
+#[test]
+fn dns_check_reports_missing_mismatched_disabled_unboarded_and_refuses_bad_domain() -> Check {
+    // 1. Unboarded domain with missing DNS records via --domain (needs no Worker).
+    let mut fresh = with_mail_zone(Fake::new());
+    fresh.alone = true;
+    fresh.changes.clear();
+    fresh.said.clear();
+    let why = typed(&mut fresh, "cloudflare dns-check --domain mail.example.org")
+        .err()
+        .unwrap_or_default();
+    assert!(why.contains("not ready for sending"), "{why}");
+    for word in [
+        "Mail domain    mail.example.org",
+        "Email Sending  not set up",
+        "  MISSING     MX cf-bounce.mail.example.org 10 route1.mx.cloudflare.net",
+        "  MISSING     TXT cf-bounce.mail.example.org v=spf1 include:_spf.mx.cloudflare.net ~all",
+        "  MISSING     TXT cf-bounce._domainkey.mail.example.org v=DKIM1; k=rsa; p=KEY",
+        "  MISSING     TXT _dmarc.mail.example.org v=DMARC1; p=reject;",
+        "This only read. Nothing was changed.",
+    ] {
+        assert!(fresh.said.contains(word), "{word}:\n{}", fresh.said);
+    }
+    assert!(fresh.changes.is_empty(), "{:?}", fresh.changes);
+
+    // 2. Mixed state: SPF + DMARC OK, DKIM missing, MX mismatched (foreign conflict).
+    let mut mixed = with_mail_zone(settled()?);
+    mixed.dns = Some(true);
+    run(&mut mixed, "--yes --mail-from signin@id.example.org")?;
+    mixed.mail.conflicts.insert(
+        "id.example.org".to_owned(),
+        concat!(
+            r#"{"code":"mx.foreign","existing":{"type":"MX","name":"cf-bounce.id.example.org","content":"mail.other.example","priority":20}},"#,
+            r#"{"code":"dkim.missing","missing":{"type":"TXT","name":"cf-bounce._domainkey.id.example.org","content":"v=DKIM1; k=rsa; p=KEY","ttl":1}}"#
+        )
+        .to_owned(),
+    );
+    mixed.changes.clear();
+    mixed.said.clear();
+    let why = typed(&mut mixed, "cloudflare dns-check")
+        .err()
+        .unwrap_or_default();
+    assert!(why.contains("not ready for sending"), "{why}");
+    for word in [
+        "  MISMATCHED  MX cf-bounce.id.example.org 10 route1.mx.cloudflare.net",
+        "found: MX cf-bounce.id.example.org 20 mail.other.example (mx.foreign)",
+        "  OK          TXT cf-bounce.id.example.org v=spf1 include:_spf.mx.cloudflare.net ~all",
+        "  MISSING     TXT cf-bounce._domainkey.id.example.org v=DKIM1; k=rsa; p=KEY",
+        "  OK          TXT _dmarc.id.example.org v=DMARC1; p=reject;",
+    ] {
+        assert!(mixed.said.contains(word), "{word}:\n{}", mixed.said);
+    }
+    assert!(mixed.changes.is_empty(), "{:?}", mixed.changes);
+
+    // 3. Disabled sending subdomain even when all DNS records are OK.
+    mixed.mail.conflicts.clear();
+    if let Some(sub) = mixed
+        .mail
+        .subdomains
+        .get_mut(&("z1".to_owned(), "id.example.org".to_owned()))
+    {
+        sub.enabled = false;
+    }
+    mixed.said.clear();
+    let why = typed(&mut mixed, "cloudflare dns-check")
+        .err()
+        .unwrap_or_default();
+    assert!(why.contains("not ready for sending"), "{why}");
+    assert!(
+        mixed.said.contains("Email Sending  disabled")
+            && mixed.said.contains("Enable id.example.org"),
+        "{}",
+        mixed.said
+    );
+
+    // 4. Deployment without IDENT_MAIL_FROM succeeds with a clear message.
+    let mut no_mail = with_mail_zone(settled()?);
+    no_mail.said.clear();
+    typed(&mut no_mail, "cloudflare dns-check")?;
+    assert!(
+        no_mail.said.contains("this deployment sends no mail"),
+        "{}",
+        no_mail.said
+    );
+
+    // 5. Missing Email Sending permission fails with a clear message.
+    let mut denied = with_mail_zone(Fake::new());
+    denied.mail.right = false;
+    let why = typed(&mut denied, "cloudflare dns-check --domain id.example.org")
+        .err()
+        .unwrap_or_default();
+    assert!(why.contains("Account, Email Sending: Edit"), "{why}");
+
+    // 6. Invalid --domain values are refused before making any request.
+    for bad in [
+        "../other",
+        "signin@id.example.org",
+        "id.example.org/path",
+        "id.example.org:443",
+    ] {
+        let mut check = with_mail_zone(Fake::new());
+        check.requests.clear();
+        let why = typed(&mut check, &format!("cloudflare dns-check --domain {bad}"))
+            .err()
+            .unwrap_or_default();
+        assert!(
+            why.contains("--domain needs a domain alone"),
+            "{bad}: {why}"
+        );
+        assert!(check.requests.is_empty(), "{bad}: {:?}", check.requests);
+    }
+    Ok(())
+}
+
+#[test]
 fn list_subdomains_reads_every_page_and_stops_when_a_later_page_fails() -> Check {
     const FAULT: &str = "{\"success\":false,\"errors\":[{\"code\":9999,\"message\":\"page outage\"}],\"messages\":[],\"result\":null}\n500";
     let mut machine = with_mail_zone(settled()?);
