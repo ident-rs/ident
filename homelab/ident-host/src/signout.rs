@@ -80,7 +80,11 @@ fn address(request: &Request<Vec<u8>>) -> Option<String> {
     };
     let target = again::target(request.uri().path(), form, MAX_TARGET)?;
     let fields = target.split_once('?').map_or("", |(_, fields)| fields);
-    Some(format!("{}#request={}", Page::SignOut.path(), spelt(fields)))
+    Some(format!(
+        "{}#request={}",
+        Page::SignOut.path(),
+        spelt(fields)
+    ))
 }
 
 pub(crate) async fn end_session<S: Shell>(

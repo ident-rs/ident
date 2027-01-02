@@ -1460,7 +1460,12 @@ fn a_code_flow_with_offline_access_passes_with_one_consent_until_it_is_withdrawn
             .map(str::to_owned)
             .ok_or_else(|| format!("not the consent page: {to:?}"))?;
         let body = format!(r#"{{"ticket":"{ticket}"}}"#);
-        let ask = page("/api/v1/consent/question", "POST", &["application/json"], &body)?;
+        let ask = page(
+            "/api/v1/consent/question",
+            "POST",
+            &["application/json"],
+            &body,
+        )?;
         let got = site.send_to(&with, &ask, seed)?;
         assert_eq!(got.status().as_u16(), 200);
         assert_eq!(

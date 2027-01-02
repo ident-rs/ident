@@ -285,7 +285,10 @@ fn a_sign_out_without_proof_is_asked_on_the_page_and_a_no_keeps_the_session() ->
     let unknown = site.question(r#"{"request":"client_id=stranger"}"#, &site.cookies())?;
     assert_eq!(shape(&unknown), json("{}".to_owned()));
     let differ = site.question(
-        &format!(r#"{{"request":"id_token_hint={}&client_id=other"}}"#, site.hint),
+        &format!(
+            r#"{{"request":"id_token_hint={}&client_id=other"}}"#,
+            site.hint
+        ),
         &site.cookies(),
     )?;
     assert_eq!(shape(&differ), problem(400, REJECTED));
@@ -321,7 +324,10 @@ fn a_post_from_another_site_comes_without_the_cookie_and_is_asked() -> Check {
         shape(&told),
         json(r#"{"client_id":"app","client_name":"The notes"}"#.to_owned())
     );
-    assert!(site.alive()?, "inspecting a hinted sign-out keeps the session");
+    assert!(
+        site.alive()?,
+        "inspecting a hinted sign-out keeps the session"
+    );
     let yes = site.confirm(&said(&carried, true), &site.cookies())?;
     ended(&yes, Some(OUT))?;
     assert!(!site.alive()?);

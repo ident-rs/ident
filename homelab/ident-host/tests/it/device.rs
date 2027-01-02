@@ -340,18 +340,17 @@ fn a_device_of_an_application_with_passkey_only_is_allowed_after_the_passkey_alo
     assert_eq!(site.say(APPROVE, &approve)?.0, DONE);
     let (status, body) = site.poll(&codes, 60)?;
     assert_eq!(status, 200, "{body}");
+    #[derive(Deserialize)]
+    struct Claims {
+        auth_time: u64,
+        sid: String,
+    }
     let tokens: Tokens = ok(serde_json::from_str(&body))?;
     let payload = tokens.id_token.split('.').nth(1).ok_or("no payload")?;
     let claims = ok(ident_base::b64url_decode(payload))?;
-    let claims: serde_json::Value = ok(serde_json::from_slice(&claims))?;
-    assert_eq!(
-        claims.get("auth_time").and_then(serde_json::Value::as_u64),
-        Some(site.live.context().auth_time().secs())
-    );
-    assert_eq!(
-        claims.get("sid").and_then(serde_json::Value::as_str),
-        Some(site.live.context().session().to_string().as_str())
-    );
+    let claims: Claims = ok(serde_json::from_slice(&claims))?;
+    assert_eq!(claims.auth_time, site.live.context().auth_time().secs());
+    assert_eq!(claims.sid, site.live.context().session().to_string());
     Ok(())
 }
 
