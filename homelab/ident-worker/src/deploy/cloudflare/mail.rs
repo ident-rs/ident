@@ -17,7 +17,10 @@ pub(in crate::deploy) const MAIL_DOMAIN: &str = "MAIL_DOMAIN";
 
 const DASHBOARD: &str = "Compute, Email Service, Email Sending";
 const RIGHT: &str = "Account, Email Sending: Edit";
+const DNS_RIGHT: &str = "Zone, DNS: Edit";
+const AUTO_DMARC: &str = "v=DMARC1; p=reject;";
 const NO_SENDING_SUBDOMAIN: [u64; 1] = [2_033];
+const NO_DNS_RECORD: [u64; 1] = [81_044];
 const MISSING_CODES: [&str; 4] = ["mx.missing", "spf.missing", "dkim.missing", "dmarc.missing"];
 const SUBDOMAINS_PER_PAGE: u32 = 50;
 const MAX_SUBDOMAIN_PAGES: u32 = 100;
@@ -28,13 +31,17 @@ pub(in crate::deploy) struct Mark {
     pub(in crate::deploy) zone: String,
     /// `None` while the create is under way; `Some(tag)` once Cloudflare gave its id.
     pub(in crate::deploy) id: Option<String>,
+    /// True only when `_dmarc.<domain>` was absent before create (`dmarc.missing` in preview),
+    /// so Cloudflare auto-created its default DMARC record.
+    pub(in crate::deploy) dmarc: bool,
 }
 
 impl Mark {
     fn encode(&self) -> String {
+        let suffix = if self.dmarc { " +dmarc" } else { "" };
         match &self.id {
-            Some(id) => format!("{} {} {id}", self.domain, self.zone),
-            None => format!("{} {}", self.domain, self.zone),
+            Some(id) => format!("{} {} {id}{suffix}", self.domain, self.zone),
+            None => format!("{} {}{suffix}", self.domain, self.zone),
         }
     }
 
@@ -42,7 +49,20 @@ impl Mark {
         let mut parts = text.split_ascii_whitespace();
         let domain = parts.next()?.to_ascii_lowercase();
         let zone = parts.next()?.to_owned();
-        let id = parts.next().map(str::to_owned);
+        let mut id = None;
+        let mut dmarc = false;
+        match parts.next() {
+            None => {}
+            Some("+dmarc") => dmarc = true,
+            Some(third) => {
+                id = Some(third.to_owned());
+                match parts.next() {
+                    None => {}
+                    Some("+dmarc") => dmarc = true,
+                    Some(_) => return None,
+                }
+            }
+        }
         if parts.next().is_some() {
             return None;
         }
@@ -51,6 +71,7 @@ impl Mark {
             domain,
             zone,
             id,
+            dmarc,
         })
     }
 }
@@ -79,6 +100,7 @@ pub(in crate::deploy) fn write_marks(all: &mut Variables, marks: &[Mark]) {
             if held.id.is_none() && mark.id.is_some() {
                 held.id.clone_from(&mark.id);
             }
+            held.dmarc |= mark.dmarc;
         } else {
             kept.push(mark.clone());
         }
@@ -321,6 +343,118 @@ pub(in crate::deploy) fn delete_subdomain(
     }
 }
 
+#[derive(Deserialize)]
+struct DnsEntry {
+    id: String,
+    #[serde(rename = "type")]
+    kind: String,
+    name: String,
+    content: String,
+}
+
+fn unquoted_txt(content: &str) -> &str {
+    content
+        .strip_prefix('"')
+        .and_then(|rest| rest.strip_suffix('"'))
+        .unwrap_or(content)
+}
+
+enum DmarcState {
+    /// Exactly one TXT record at `_dmarc.<domain>`, still matching Cloudflare's auto-created default.
+    Auto(String),
+    Absent,
+    /// Modified or accompanied by another TXT record — never deleted.
+    Changed,
+    Denied,
+}
+
+fn inspect_auto_dmarc(
+    machine: &mut impl Machine,
+    account: &Account,
+    zone: &str,
+    domain: &str,
+) -> Result<DmarcState, Failed> {
+    let target = format!("_dmarc.{domain}");
+    let path = format!("zones/{zone}/dns_records?type=TXT&name={target}");
+    let records: Vec<DnsEntry> = match account.zone_get(machine, &path) {
+        Ok(all) => all,
+        Err(why) if why.denied() => return Ok(DmarcState::Denied),
+        Err(why) => return Err(why),
+    };
+    let matching: Vec<_> = records
+        .into_iter()
+        .filter(|rec| {
+            rec.kind.eq_ignore_ascii_case("TXT") && rec.name.eq_ignore_ascii_case(&target)
+        })
+        .collect();
+    Ok(match matching.as_slice() {
+        [] => DmarcState::Absent,
+        [only] if unquoted_txt(&only.content) == AUTO_DMARC && is_plain_id(&only.id) => {
+            DmarcState::Auto(only.id.clone())
+        }
+        _ => DmarcState::Changed,
+    })
+}
+
+fn delete_dns_record(
+    machine: &mut impl Machine,
+    account: &Account,
+    zone: &str,
+    id: &str,
+) -> Result<(), Failed> {
+    let path = format!("zones/{zone}/dns_records/{id}");
+    match account.zone_send(machine, Method::Delete, &path, &Body::None) {
+        Ok(()) => Ok(()),
+        Err(why) if why.missing(&NO_DNS_RECORD) => Ok(()),
+        Err(why) => Err(why),
+    }
+}
+
+fn cleanup_auto_dmarc(
+    machine: &mut impl Machine,
+    account: &Account,
+    zone: &str,
+    domain: &str,
+) -> Result<(), String> {
+    match inspect_auto_dmarc(machine, account, zone, domain) {
+        Ok(DmarcState::Absent) => Ok(()),
+        Ok(DmarcState::Changed) => {
+            machine.say(&format!(
+                "Left TXT _dmarc.{domain} in place: it no longer matches Cloudflare's default \"{AUTO_DMARC}\"."
+            ));
+            Ok(())
+        }
+        Ok(DmarcState::Denied) => {
+            machine.say(&format!(
+                "Note: Cloudflare leaves behind the auto-created TXT _dmarc.{domain} \"{AUTO_DMARC}\" record, and this token lacks {DNS_RIGHT}. Remove it in the dashboard under DNS, Records if nothing needs it."
+            ));
+            Ok(())
+        }
+        Err(why) => Err(format!(
+            "Checking the auto-created TXT _dmarc.{domain} record: this did not work.\n\n{}\n\n{AGAIN}",
+            String::from(why)
+        )),
+        Ok(DmarcState::Auto(record_id)) => {
+            machine.say(&format!(
+                "Deleting the auto-created TXT _dmarc.{domain} record ..."
+            ));
+            match delete_dns_record(machine, account, zone, &record_id) {
+                Ok(()) => Ok(()),
+                Err(why) if why.denied() => {
+                    machine.say(&format!(
+                        "Note: Cloudflare left behind the auto-created TXT _dmarc.{domain} \"{AUTO_DMARC}\" record, and this token lacks {DNS_RIGHT}. Remove it in the dashboard under DNS, Records if nothing needs it."
+                    ));
+                    Ok(())
+                }
+                Err(why) => Err(format!(
+                    "Deleting the auto-created TXT _dmarc.{domain} record: this did not work.\n\n{}\n\n{AGAIN}",
+                    String::from(why)
+                )),
+            }
+        }
+    }
+}
+
 #[derive(Default)]
 pub(in crate::deploy) enum Make {
     #[default]
@@ -332,8 +466,10 @@ pub(in crate::deploy) enum Make {
         zone: String,
         apex: bool,
         records: Vec<Record>,
-        /// True when an earlier run already wrote the pending mark before stopping.
+        /// True when an earlier run already wrote the matching pending mark before stopping.
         pending: bool,
+        /// True when `_dmarc.<domain>` was absent before create.
+        dmarc: bool,
     },
     /// An earlier run recorded the pending mark and created the domain before stopping.
     Finish {
@@ -342,6 +478,7 @@ pub(in crate::deploy) enum Make {
         tag: String,
         apex: bool,
         records: Vec<Record>,
+        dmarc: bool,
     },
     NoRight(String),
     NoZone(String),
@@ -352,8 +489,10 @@ pub(in crate::deploy) enum Make {
 pub(in crate::deploy) struct Removal {
     pub(in crate::deploy) domain: String,
     pub(in crate::deploy) zone: String,
-    pub(in crate::deploy) id: String,
+    /// `None` if the sending subdomain is already gone and only its auto-created `_dmarc` remains.
+    pub(in crate::deploy) id: Option<String>,
     pub(in crate::deploy) apex: bool,
+    pub(in crate::deploy) dmarc: bool,
 }
 
 #[derive(Default)]
@@ -483,13 +622,15 @@ impl MailPlan {
                                 plan.remove.push(Removal {
                                     domain: mark.domain.clone(),
                                     zone: mark.zone.clone(),
-                                    id: sub.tag.clone(),
+                                    id: Some(sub.tag.clone()),
                                     apex,
+                                    dmarc: mark.dmarc,
                                 });
                                 plan.old_marks.push(Mark {
                                     domain: mark.domain.clone(),
                                     zone: mark.zone.clone(),
                                     id: Some(sub.tag.clone()),
+                                    dmarc: mark.dmarc,
                                 });
                             }
                             None => {
@@ -502,6 +643,41 @@ impl MailPlan {
                                 plan.kept.push(format!(
                                     "The mail domain {} stays, since its id at Cloudflare is not the one this command made. Remove it in the dashboard under {DASHBOARD}, if nothing uses it.",
                                     mark.domain
+                                ));
+                            }
+                        }
+                    } else if mark.id.is_some() && mark.dmarc {
+                        match inspect_auto_dmarc(machine, account, &mark.zone, &mark.domain) {
+                            Ok(DmarcState::Auto(_)) => {
+                                plan.remove.push(Removal {
+                                    domain: mark.domain.clone(),
+                                    zone: mark.zone.clone(),
+                                    id: None,
+                                    apex: false,
+                                    dmarc: true,
+                                });
+                                plan.old_marks.push(mark.clone());
+                            }
+                            Ok(DmarcState::Absent | DmarcState::Changed) => {}
+                            Ok(DmarcState::Denied) => {
+                                plan.kept.push(format!(
+                                    "Cloudflare may have left behind the auto-created TXT _dmarc.{} \"{AUTO_DMARC}\" record, and this token lacks {DNS_RIGHT}. Remove it in the dashboard under DNS, Records if nothing needs it.",
+                                    mark.domain
+                                ));
+                            }
+                            Err(why) if unchanged => {
+                                plan.keep_marks.push(mark.clone());
+                                plan.kept.push(format!(
+                                    "The auto-created TXT _dmarc.{} record could not be checked ({}).",
+                                    mark.domain,
+                                    String::from(why)
+                                ));
+                            }
+                            Err(why) => {
+                                return Err(format!(
+                                    "The auto-created TXT _dmarc.{} record could not be checked. Nothing was changed.\n\n{}",
+                                    mark.domain,
+                                    String::from(why)
                                 ));
                             }
                         }
@@ -703,6 +879,10 @@ impl MailPlan {
                 conflicts.join("\n  ")
             ));
         }
+        let dmarc_missing = preview
+            .errors
+            .iter()
+            .any(|issue| issue.code == "dmarc.missing");
         let missing: Vec<_> = preview
             .errors
             .into_iter()
@@ -714,21 +894,27 @@ impl MailPlan {
             missing
         };
         if let Some(tag) = finish_tag {
+            let dmarc = own.is_some_and(|mark| mark.dmarc);
             self.make = Make::Finish {
                 domain: domain.to_owned(),
                 zone: zone.id,
                 tag,
                 apex,
                 records,
+                dmarc,
             };
         } else {
-            let pending = own.is_some_and(|mark| mark.zone == zone.id && mark.id.is_none());
+            let dmarc = dmarc_missing;
+            let pending = own.is_some_and(|mark| {
+                mark.zone == zone.id && mark.id.is_none() && mark.dmarc == dmarc
+            });
             self.make = Make::Create {
                 domain: domain.to_owned(),
                 zone: zone.id,
                 apex,
                 records,
                 pending,
+                dmarc,
             };
         }
         Ok(())
@@ -817,10 +1003,28 @@ impl MailPlan {
             }
         }
         for one in &self.remove {
-            out.push(format!(
-                "It deletes the mail domain {} and its Email Sending DNS records, after the Worker stops sending from it. Another program may send from it by now, which this command cannot see, and Cloudflare's delete may also remove pre-existing records that fit, such as a DMARC record.",
-                one.domain
-            ));
+            if one.id.is_some() {
+                let dmarc_note = if one.dmarc {
+                    format!(
+                        " It also deletes the auto-created TXT _dmarc.{} record if it still holds Cloudflare's default \"{AUTO_DMARC}\" (needs {DNS_RIGHT}; otherwise remove it in the dashboard under DNS, Records).",
+                        one.domain
+                    )
+                } else {
+                    format!(
+                        " Any pre-existing TXT _dmarc.{} record stays untouched.",
+                        one.domain
+                    )
+                };
+                out.push(format!(
+                    "It deletes the mail domain {} and its Email Sending DNS records, after the Worker stops sending from it. Another program may send from it by now, which this command cannot see.{dmarc_note}",
+                    one.domain
+                ));
+            } else if one.dmarc {
+                out.push(format!(
+                    "It deletes the leftover auto-created TXT _dmarc.{} record if it still holds Cloudflare's default \"{AUTO_DMARC}\".",
+                    one.domain
+                ));
+            }
         }
         out.extend(self.kept.iter().cloned());
         out
@@ -857,11 +1061,11 @@ impl MailPlan {
             let domain = &one.domain;
             if !machine.attended() {
                 return Err(format!(
-                    "Removing the apex mail domain {domain} may also remove pre-existing records that fit, such as a DMARC record, so it needs confirmation at a terminal. (--yes alone does not confirm it.) Nothing was changed."
+                    "Removing the apex mail domain {domain} deletes its Email Sending DNS records, which concern all mail of {domain}, so it needs confirmation at a terminal. (--yes alone does not confirm it.) Nothing was changed."
                 ));
             }
             let question = format!(
-                "\n{domain} is the apex of its zone, and removing it may also remove pre-existing records that fit, such as a DMARC record. Type {domain} to go on (Enter alone stops):"
+                "\n{domain} is the apex of its zone, and removing it deletes its Email Sending DNS records, which concern all mail of {domain}. Type {domain} to go on (Enter alone stops):"
             );
             let answer = machine.ask(&question).unwrap_or_default();
             if !answer.trim().eq_ignore_ascii_case(domain) {
@@ -879,10 +1083,15 @@ impl MailPlan {
         account: &Account,
     ) -> Result<(), String> {
         for one in &self.remove {
-            let what = format!("Deleting the mail domain {}", one.domain);
-            step(machine, &what, |machine| {
-                delete_subdomain(machine, account, &one.zone, &one.id)
-            })?;
+            if let Some(id) = &one.id {
+                let what = format!("Deleting the mail domain {}", one.domain);
+                step(machine, &what, |machine| {
+                    delete_subdomain(machine, account, &one.zone, id)
+                })?;
+            }
+            if one.dmarc {
+                cleanup_auto_dmarc(machine, account, &one.zone, &one.domain)?;
+            }
         }
         Ok(())
     }
@@ -928,8 +1137,9 @@ impl LeavingMail {
                                 out.remove.push(Removal {
                                     domain: mark.domain.clone(),
                                     zone: mark.zone.clone(),
-                                    id: sub.tag.clone(),
+                                    id: Some(sub.tag.clone()),
                                     apex,
+                                    dmarc: mark.dmarc,
                                 });
                             }
                             None => {
@@ -942,6 +1152,32 @@ impl LeavingMail {
                                 out.kept.push(format!(
                                     "The mail domain {} stays, since its id at Cloudflare is not the one this command made. Remove it in the dashboard under {DASHBOARD}, if nothing uses it.",
                                     mark.domain
+                                ));
+                            }
+                        }
+                    } else if mark.id.is_some() && mark.dmarc {
+                        match inspect_auto_dmarc(machine, account, &mark.zone, &mark.domain) {
+                            Ok(DmarcState::Auto(_)) => {
+                                out.remove.push(Removal {
+                                    domain: mark.domain.clone(),
+                                    zone: mark.zone.clone(),
+                                    id: None,
+                                    apex: false,
+                                    dmarc: true,
+                                });
+                            }
+                            Ok(DmarcState::Absent | DmarcState::Changed) => {}
+                            Ok(DmarcState::Denied) => {
+                                out.kept.push(format!(
+                                    "Cloudflare may have left behind the auto-created TXT _dmarc.{} \"{AUTO_DMARC}\" record, and this token lacks {DNS_RIGHT}. Remove it in the dashboard under DNS, Records if nothing needs it.",
+                                    mark.domain
+                                ));
+                            }
+                            Err(why) => {
+                                return Err(format!(
+                                    "The auto-created TXT _dmarc.{} record could not be checked. Nothing was changed.\n\n{}",
+                                    mark.domain,
+                                    String::from(why)
                                 ));
                             }
                         }
@@ -964,11 +1200,28 @@ impl LeavingMail {
     pub(in crate::deploy) fn names(&self) -> Vec<String> {
         self.remove
             .iter()
-            .map(|one| {
-                format!(
-                    "the mail domain {} and its Email Sending DNS records (another program may send from it by now, which this command cannot see; Cloudflare's delete may also remove pre-existing records that fit, such as a DMARC record)",
-                    one.domain
-                )
+            .filter_map(|one| {
+                if one.id.is_some() {
+                    let dmarc_note = if one.dmarc {
+                        format!(
+                            "; also deletes the auto-created TXT _dmarc.{} record if it still holds Cloudflare's default \"{AUTO_DMARC}\" (needs {DNS_RIGHT})",
+                            one.domain
+                        )
+                    } else {
+                        format!("; any pre-existing TXT _dmarc.{} record stays untouched", one.domain)
+                    };
+                    Some(format!(
+                        "the mail domain {} and its Email Sending DNS records (another program may send from it by now, which this command cannot see{dmarc_note})",
+                        one.domain
+                    ))
+                } else if one.dmarc {
+                    Some(format!(
+                        "the leftover auto-created TXT _dmarc.{} record if it still holds Cloudflare's default \"{AUTO_DMARC}\"",
+                        one.domain
+                    ))
+                } else {
+                    None
+                }
             })
             .collect()
     }
@@ -979,10 +1232,15 @@ impl LeavingMail {
         account: &Account,
     ) -> Result<(), String> {
         for one in &self.remove {
-            let what = format!("Deleting the mail domain {}", one.domain);
-            step(machine, &what, |machine| {
-                delete_subdomain(machine, account, &one.zone, &one.id)
-            })?;
+            if let Some(id) = &one.id {
+                let what = format!("Deleting the mail domain {}", one.domain);
+                step(machine, &what, |machine| {
+                    delete_subdomain(machine, account, &one.zone, id)
+                })?;
+            }
+            if one.dmarc {
+                cleanup_auto_dmarc(machine, account, &one.zone, &one.domain)?;
+            }
         }
         Ok(())
     }

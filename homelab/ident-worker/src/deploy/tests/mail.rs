@@ -22,20 +22,94 @@ pub(super) struct MailDomain {
     pub(super) dns_fixed: bool,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct DnsRecord {
+    pub(super) id: String,
+    pub(super) kind: String,
+    pub(super) name: String,
+    pub(super) content: String,
+    pub(super) priority: Option<u16>,
+}
+
 #[derive(Clone, Default)]
 pub(super) struct MailFake {
     /// Zone id -> zone name (e.g. `"z1"` -> `"example.org"`).
     pub(super) zones: BTreeMap<String, String>,
     pub(super) right: bool,
+    /// When `Some`, overrides `right` for `zones/{zone}/dns_records` calls.
+    pub(super) dns_right: Option<bool>,
     pub(super) read_only: bool,
     pub(super) bare_delete: bool,
     /// When set, `list_subdomains` returns at most this many entries per page with `result_info`.
     pub(super) page_size: Option<usize>,
     /// `(zone_id, domain)` -> sending subdomain state.
     pub(super) subdomains: BTreeMap<(String, String), MailDomain>,
+    /// `zone_id` -> DNS records in the zone.
+    pub(super) dns_records: BTreeMap<String, Vec<DnsRecord>>,
     /// `domain` -> raw JSON array items for `preview.errors`.
     pub(super) conflicts: BTreeMap<String, String>,
     pub(super) next_tag: usize,
+    pub(super) next_dns_id: usize,
+}
+
+impl MailFake {
+    fn dns_allowed(&self) -> bool {
+        self.dns_right.unwrap_or(self.right)
+    }
+
+    pub(super) fn add_dns(
+        &mut self,
+        zone: &str,
+        kind: &str,
+        name: &str,
+        content: &str,
+        priority: Option<u16>,
+    ) -> String {
+        self.next_dns_id += 1;
+        let id = format!("dns{}", self.next_dns_id);
+        self.dns_records
+            .entry(zone.to_owned())
+            .or_default()
+            .push(DnsRecord {
+                id: id.clone(),
+                kind: kind.to_owned(),
+                name: name.to_owned(),
+                content: content.to_owned(),
+                priority,
+            });
+        id
+    }
+
+    fn has_dmarc(&self, zone: &str, domain: &str) -> bool {
+        let target = format!("_dmarc.{domain}");
+        self.dns_records.get(zone).is_some_and(|list| {
+            list.iter()
+                .any(|r| r.kind.eq_ignore_ascii_case("TXT") && r.name.eq_ignore_ascii_case(&target))
+        })
+    }
+
+    fn has_record(
+        &self,
+        zone: &str,
+        kind: &str,
+        name: &str,
+        content: &str,
+        priority: Option<u16>,
+    ) -> bool {
+        fn unquoted(s: &str) -> &str {
+            s.strip_prefix('"')
+                .and_then(|r| r.strip_suffix('"'))
+                .unwrap_or(s)
+        }
+        self.dns_records.get(zone).is_some_and(|list| {
+            list.iter().any(|r| {
+                r.kind.eq_ignore_ascii_case(kind)
+                    && r.name.eq_ignore_ascii_case(name)
+                    && unquoted(&r.content) == unquoted(content)
+                    && r.priority == priority
+            })
+        })
+    }
 }
 
 #[derive(Deserialize)]
@@ -58,6 +132,38 @@ impl Fake {
         let rest = path.strip_prefix("zones/")?;
         let (zone, tail) = rest.split_once('/')?;
         let (tail, query) = tail.split_once('?').unwrap_or((tail, ""));
+        if tail == "dns_records" {
+            if !self.mail.zones.contains_key(zone) {
+                return None;
+            }
+            if !self.mail.dns_allowed() {
+                return Some(answer(true, NO_RIGHT));
+            }
+            let kind = query.split('&').find_map(|pair| pair.strip_prefix("type="));
+            let name = query.split('&').find_map(|pair| pair.strip_prefix("name="));
+            let all = self
+                .mail
+                .dns_records
+                .get(zone)
+                .into_iter()
+                .flatten()
+                .filter(|rec| kind.is_none_or(|k| rec.kind.eq_ignore_ascii_case(k)))
+                .filter(|rec| name.is_none_or(|n| rec.name.eq_ignore_ascii_case(n)))
+                .map(|rec| {
+                    let content = serde_json::to_string(&rec.content).unwrap_or_default();
+                    match rec.priority {
+                        Some(p) => format!(
+                            r#"{{"id":"{}","type":"{}","name":"{}","content":{content},"priority":{p}}}"#,
+                            rec.id, rec.kind, rec.name
+                        ),
+                        None => format!(
+                            r#"{{"id":"{}","type":"{}","name":"{}","content":{content}}}"#,
+                            rec.id, rec.kind, rec.name
+                        ),
+                    }
+                });
+            return Some(good(&listed(all)));
+        }
         if tail != "email/sending/subdomains" {
             return None;
         }
@@ -110,23 +216,51 @@ impl Fake {
             return Some(answer(true, NO_RIGHT));
         }
         let MailName { name } = from_str(body).ok()?;
+        let bounce = format!("cf-bounce.{name}");
+        let dkim_name = format!("cf-bounce._domainkey.{name}");
+        let dmarc_name = format!("_dmarc.{name}");
         let mx = format!(
-            r#"{{"type":"MX","name":"cf-bounce.{name}","content":"route1.mx.cloudflare.net","priority":10,"ttl":1}}"#
+            r#"{{"type":"MX","name":"{bounce}","content":"route1.mx.cloudflare.net","priority":10,"ttl":1}}"#
         );
         let spf = format!(
-            r#"{{"type":"TXT","name":"cf-bounce.{name}","content":"v=spf1 include:_spf.mx.cloudflare.net ~all","ttl":1}}"#
+            r#"{{"type":"TXT","name":"{bounce}","content":"v=spf1 include:_spf.mx.cloudflare.net ~all","ttl":1}}"#
         );
         let dkim = format!(
-            r#"{{"type":"TXT","name":"cf-bounce._domainkey.{name}","content":"v=DKIM1; k=rsa; p=KEY","ttl":1}}"#
+            r#"{{"type":"TXT","name":"{dkim_name}","content":"v=DKIM1; k=rsa; p=KEY","ttl":1}}"#
         );
         let dmarc = format!(
-            r#"{{"type":"TXT","name":"_dmarc.{name}","content":"v=DMARC1; p=reject;","ttl":1}}"#
+            r#"{{"type":"TXT","name":"{dmarc_name}","content":"v=DMARC1; p=reject;","ttl":1}}"#
         );
         let errors = match self.mail.conflicts.get(&name) {
             Some(conflict) => conflict.clone(),
-            None => format!(
-                r#"{{"code":"mx.missing","missing":{mx}}},{{"code":"spf.missing","missing":{spf}}},{{"code":"dkim.missing","missing":{dkim}}},{{"code":"dmarc.missing","missing":{dmarc}}}"#
-            ),
+            None => {
+                let mut missing_items = Vec::new();
+                if !self
+                    .mail
+                    .has_record(zone, "MX", &bounce, "route1.mx.cloudflare.net", Some(10))
+                {
+                    missing_items.push(format!(r#"{{"code":"mx.missing","missing":{mx}}}"#));
+                }
+                if !self.mail.has_record(
+                    zone,
+                    "TXT",
+                    &bounce,
+                    "v=spf1 include:_spf.mx.cloudflare.net ~all",
+                    None,
+                ) {
+                    missing_items.push(format!(r#"{{"code":"spf.missing","missing":{spf}}}"#));
+                }
+                if !self
+                    .mail
+                    .has_record(zone, "TXT", &dkim_name, "v=DKIM1; k=rsa; p=KEY", None)
+                {
+                    missing_items.push(format!(r#"{{"code":"dkim.missing","missing":{dkim}}}"#));
+                }
+                if !self.mail.has_dmarc(zone, &name) {
+                    missing_items.push(format!(r#"{{"code":"dmarc.missing","missing":{dmarc}}}"#));
+                }
+                missing_items.join(",")
+            }
         };
         Some(good(&format!(
             r#"{{"records":[{mx},{spf},{dkim},{dmarc}],"errors":[{errors}]}}"#
@@ -157,71 +291,153 @@ impl Fake {
         if matches!(self.stop, Some(Stop::Before(stop)) if stop == at) {
             return Some(lost);
         }
-        let said = if !self.mail.right || self.mail.read_only {
-            answer(true, NO_RIGHT)
-        } else {
-            match (method, parts.get(1..)) {
-                ("POST", Some(["email", "sending", "subdomains"])) => {
-                    let MailName { name } = from_str(body).ok()?;
-                    let key = (zone.to_owned(), name.clone());
-                    let tag = match self.mail.subdomains.get_mut(&key) {
-                        Some(existing) => {
-                            existing.enabled = true;
-                            existing.tag.clone()
-                        }
-                        None => {
-                            self.mail.next_tag += 1;
-                            let tag = format!("sub{}", self.mail.next_tag);
-                            self.mail.subdomains.insert(
-                                key,
-                                MailDomain {
-                                    tag: tag.clone(),
-                                    enabled: true,
-                                    dns_fixed: false,
-                                },
-                            );
-                            tag
-                        }
-                    };
-                    good(&format!(
-                        r#"{{"tag":"{tag}","name":"{name}","enabled":true}}"#
-                    ))
-                }
-                ("POST", Some(["email", "sending", "subdomains", id, "dns"])) => {
-                    let found = self
-                        .mail
-                        .subdomains
-                        .iter_mut()
-                        .find(|((z, _), one)| z == zone && one.tag == *id);
-                    match found {
-                        Some((_, one)) => {
-                            one.dns_fixed = true;
-                            good(r#"{"status":"ready","records":[]}"#)
-                        }
-                        None => missing(2_033, "sending subdomain not found"),
+        let said = match (method, parts.get(1..)) {
+            ("DELETE", Some(["dns_records", id])) => {
+                if !self.mail.dns_allowed() || self.mail.read_only {
+                    answer(true, NO_RIGHT)
+                } else {
+                    let list = self.mail.dns_records.entry(zone.to_owned()).or_default();
+                    let before = list.len();
+                    list.retain(|rec| rec.id != *id);
+                    if list.len() < before {
+                        good(&format!(r#"{{"id":"{id}"}}"#))
+                    } else {
+                        missing(81_044, "Record does not exist.")
                     }
                 }
-                ("DELETE", Some(["email", "sending", "subdomains", id])) => {
-                    let found = self
-                        .mail
-                        .subdomains
-                        .iter()
-                        .find(|((z, _), one)| z == zone && one.tag == *id)
-                        .map(|(key, _)| key.clone());
-                    match found {
-                        Some(key) => {
-                            self.mail.subdomains.remove(&key);
-                            if self.mail.bare_delete {
-                                answer(true, "\n204")
-                            } else {
-                                good("null")
-                            }
-                        }
-                        None => missing(2_033, "sending subdomain not found"),
-                    }
-                }
-                _ => return None,
             }
+            _ if !self.mail.right || self.mail.read_only => answer(true, NO_RIGHT),
+            ("POST", Some(["email", "sending", "subdomains"])) => {
+                let MailName { name } = from_str(body).ok()?;
+                let key = (zone.to_owned(), name.clone());
+                let tag = match self.mail.subdomains.get_mut(&key) {
+                    Some(existing) => {
+                        existing.enabled = true;
+                        existing.tag.clone()
+                    }
+                    None => {
+                        self.mail.next_tag += 1;
+                        let tag = format!("sub{}", self.mail.next_tag);
+                        self.mail.subdomains.insert(
+                            key,
+                            MailDomain {
+                                tag: tag.clone(),
+                                enabled: true,
+                                dns_fixed: false,
+                            },
+                        );
+                        tag
+                    }
+                };
+                // Live Cloudflare auto-creates TXT _dmarc.<domain> "v=DMARC1; p=reject;" on POST when absent.
+                if !self.mail.has_dmarc(zone, &name) {
+                    self.mail.add_dns(
+                        zone,
+                        "TXT",
+                        &format!("_dmarc.{name}"),
+                        "\"v=DMARC1; p=reject;\"",
+                        None,
+                    );
+                }
+                good(&format!(
+                    r#"{{"tag":"{tag}","name":"{name}","enabled":true}}"#
+                ))
+            }
+            ("POST", Some(["email", "sending", "subdomains", id, "dns"])) => {
+                let domain = self
+                    .mail
+                    .subdomains
+                    .iter_mut()
+                    .find(|((z, _), one)| z == zone && one.tag == *id)
+                    .map(|((_, domain), one)| {
+                        one.dns_fixed = true;
+                        domain.clone()
+                    });
+                match domain {
+                    Some(name) => {
+                        let bounce = format!("cf-bounce.{name}");
+                        let dkim = format!("cf-bounce._domainkey.{name}");
+                        if !self.mail.has_record(
+                            zone,
+                            "MX",
+                            &bounce,
+                            "route1.mx.cloudflare.net",
+                            Some(10),
+                        ) {
+                            self.mail.add_dns(
+                                zone,
+                                "MX",
+                                &bounce,
+                                "route1.mx.cloudflare.net",
+                                Some(10),
+                            );
+                        }
+                        if !self.mail.has_record(
+                            zone,
+                            "TXT",
+                            &bounce,
+                            "v=spf1 include:_spf.mx.cloudflare.net ~all",
+                            None,
+                        ) {
+                            self.mail.add_dns(
+                                zone,
+                                "TXT",
+                                &bounce,
+                                "v=spf1 include:_spf.mx.cloudflare.net ~all",
+                                None,
+                            );
+                        }
+                        if !self
+                            .mail
+                            .has_record(zone, "TXT", &dkim, "v=DKIM1; k=rsa; p=KEY", None)
+                        {
+                            self.mail
+                                .add_dns(zone, "TXT", &dkim, "v=DKIM1; k=rsa; p=KEY", None);
+                        }
+                        if !self.mail.has_dmarc(zone, &name) {
+                            self.mail.add_dns(
+                                zone,
+                                "TXT",
+                                &format!("_dmarc.{name}"),
+                                "\"v=DMARC1; p=reject;\"",
+                                None,
+                            );
+                        }
+                        good(r#"{"status":"ready","records":[]}"#)
+                    }
+                    None => missing(2_033, "sending subdomain not found"),
+                }
+            }
+            ("DELETE", Some(["email", "sending", "subdomains", id])) => {
+                let found = self
+                    .mail
+                    .subdomains
+                    .iter()
+                    .find(|((z, _), one)| z == zone && one.tag == *id)
+                    .map(|(key, _)| key.clone());
+                match found {
+                    Some(key) => {
+                        let domain = key.1.clone();
+                        self.mail.subdomains.remove(&key);
+                        // Live Cloudflare deletes MX/SPF/DKIM records and leaves _dmarc behind.
+                        let bounce = format!("cf-bounce.{domain}");
+                        let dkim = format!("cf-bounce._domainkey.{domain}");
+                        if let Some(list) = self.mail.dns_records.get_mut(zone) {
+                            list.retain(|rec| {
+                                !rec.name.eq_ignore_ascii_case(&bounce)
+                                    && !rec.name.eq_ignore_ascii_case(&dkim)
+                            });
+                        }
+                        if self.mail.bare_delete {
+                            answer(true, "\n204")
+                        } else {
+                            good("null")
+                        }
+                    }
+                    None => missing(2_033, "sending subdomain not found"),
+                }
+            }
+            _ => return None,
         };
         let after = matches!(self.stop, Some(Stop::After(stop)) if stop == at);
         Some(if after { lost } else { said })
@@ -274,7 +490,7 @@ fn a_missing_subdomain_is_previewed_made_and_marked_as_ours() -> Check {
     assert!(entry.enabled && entry.dns_fixed);
     assert_eq!(
         mail_mark(&machine).as_deref(),
-        Some("id.example.org z1 sub1")
+        Some("id.example.org z1 sub1 +dmarc")
     );
     assert_eq!(
         sent(&machine)
@@ -418,7 +634,10 @@ fn an_apex_mail_domain_warns_and_yes_alone_is_not_enough() -> Check {
         "{}",
         machine.said
     );
-    assert_eq!(mail_mark(&machine).as_deref(), Some("example.org z1 sub1"));
+    assert_eq!(
+        mail_mark(&machine).as_deref(),
+        Some("example.org z1 sub1 +dmarc")
+    );
     assert!(
         machine
             .mail
@@ -426,13 +645,17 @@ fn an_apex_mail_domain_warns_and_yes_alone_is_not_enough() -> Check {
             .contains_key(&("z1".to_owned(), "example.org".to_owned()))
     );
 
-    // Undoing at the apex warns about pre-existing records such as DMARC and requires typing the domain.
+    // Undoing at the apex warns and requires typing the domain.
     machine.changes.clear();
     machine.said.clear();
     let why = run(&mut machine, "--yes --mail-from none")
         .err()
         .unwrap_or_default();
-    assert!(machine.said.contains("DMARC"), "{}", machine.said);
+    assert!(
+        machine.said.contains("_dmarc.example.org"),
+        "{}",
+        machine.said
+    );
     assert!(why.contains("--yes alone does not confirm it"), "{why}");
     assert!(machine.changes.is_empty());
 
@@ -442,7 +665,7 @@ fn an_apex_mail_domain_warns_and_yes_alone_is_not_enough() -> Check {
     assert!(machine.mail.subdomains.is_empty());
     assert_eq!(mail_mark(&machine), None);
 
-    // Take-away also names pre-existing apex records such as DMARC before deleting.
+    // Take-away also names the auto-created _dmarc cleanup before deleting.
     machine.answers = vec!["example.org"];
     run(&mut machine, "--yes --mail-from signin@example.org")?;
     machine.said.clear();
@@ -451,7 +674,7 @@ fn an_apex_mail_domain_warns_and_yes_alone_is_not_enough() -> Check {
     assert!(
         machine
             .said
-            .contains("may also remove pre-existing records that fit, such as a DMARC record"),
+            .contains("also deletes the auto-created TXT _dmarc.example.org record"),
         "{}",
         machine.said
     );
@@ -468,7 +691,7 @@ fn turning_mail_off_stops_sending_then_deletes_the_domain_then_clears_the_mark()
         run(&mut machine, "--yes --mail-from signin@id.example.org")?;
         assert_eq!(
             mail_mark(&machine).as_deref(),
-            Some("id.example.org z1 sub1")
+            Some("id.example.org z1 sub1 +dmarc")
         );
 
         machine.changes.clear();
@@ -615,7 +838,7 @@ fn changing_sender_domain_sets_up_the_new_one_before_removing_the_old_one() -> C
     run(&mut machine, "--yes --mail-from signin@a.example.org")?;
     assert_eq!(
         mail_mark(&machine).as_deref(),
-        Some("a.example.org z1 sub1")
+        Some("a.example.org z1 sub1 +dmarc")
     );
 
     machine.changes.clear();
@@ -635,7 +858,7 @@ fn changing_sender_domain_sets_up_the_new_one_before_removing_the_old_one() -> C
     );
     assert_eq!(
         mail_mark(&machine).as_deref(),
-        Some("b.example.org z1 sub2")
+        Some("b.example.org z1 sub2 +dmarc")
     );
 
     let create_b = machine
@@ -812,7 +1035,7 @@ fn stopping_before_or_after_any_mail_call_finishes_on_the_same_command() -> Chec
         );
         assert_eq!(
             mail_mark(&machine).as_deref(),
-            Some("id.example.org z1 sub1"),
+            Some("id.example.org z1 sub1 +dmarc"),
             "first {stop:?}"
         );
         assert_eq!(
@@ -869,7 +1092,7 @@ fn disabled_subdomains_other_conflicts_and_unowned_take_away_are_handled() -> Ch
     run(&mut machine, "--yes --mail-from signin@owned.example.org")?;
     assert_eq!(
         mail_mark(&machine).as_deref(),
-        Some("owned.example.org z1 sub1")
+        Some("owned.example.org z1 sub1 +dmarc")
     );
     machine.changes.clear();
     machine.said.clear();
@@ -882,7 +1105,7 @@ fn disabled_subdomains_other_conflicts_and_unowned_take_away_are_handled() -> Ch
     );
     assert_eq!(
         mail_mark(&machine).as_deref(),
-        Some("owned.example.org z1 sub1")
+        Some("owned.example.org z1 sub1 +dmarc")
     );
     assert!(!machine.changes.iter().any(|c| c.contains("email/sending")));
 
@@ -975,7 +1198,10 @@ fn a_refused_create_on_a_retry_clears_the_pending_mark_and_reports_a_failed_clea
         .get_mut(MAIN)
         .ok_or("no main")?
         .variables
-        .insert(MAIL_DOMAIN.to_owned(), "id.example.org z1".to_owned());
+        .insert(
+            MAIL_DOMAIN.to_owned(),
+            "id.example.org z1 +dmarc".to_owned(),
+        );
 
     // 2. Retry with a read-only token: POST is refused, so the pending mark must be removed.
     machine.mail.read_only = true;
@@ -1013,7 +1239,10 @@ fn a_refused_create_on_a_retry_clears_the_pending_mark_and_reports_a_failed_clea
         .get_mut(MAIN)
         .ok_or("no main")?
         .variables
-        .insert(MAIL_DOMAIN.to_owned(), "id.example.org z1".to_owned());
+        .insert(
+            MAIL_DOMAIN.to_owned(),
+            "id.example.org z1 +dmarc".to_owned(),
+        );
     broken.mail.read_only = true;
     broken.broken = (1, "workers/scripts/ident?bindings_inherit=strict", "\n500");
     let why = run(&mut broken, "--yes --mail-from signin@id.example.org")
@@ -1034,7 +1263,7 @@ fn switching_to_a_domain_without_zone_or_permission_keeps_the_old_domain_and_its
         run(&mut machine, "--yes --mail-from signin@a.example.org")?;
         assert_eq!(
             mail_mark(&machine).as_deref(),
-            Some("a.example.org z1 sub1")
+            Some("a.example.org z1 sub1 +dmarc")
         );
 
         if with_denied_zone {
@@ -1056,7 +1285,7 @@ fn switching_to_a_domain_without_zone_or_permission_keeps_the_old_domain_and_its
         );
         assert_eq!(
             mail_mark(&machine).as_deref(),
-            Some("a.example.org z1 sub1"),
+            Some("a.example.org z1 sub1 +dmarc"),
             "denied_zone={with_denied_zone}"
         );
         assert!(
@@ -1113,7 +1342,7 @@ fn an_update_that_does_not_change_mail_goes_on_when_cloudflare_mail_checks_fail(
         );
         assert_eq!(
             mail_mark(&machine).as_deref(),
-            owned.then_some("id.example.org z1 sub1")
+            owned.then_some("id.example.org z1 sub1 +dmarc")
         );
     }
 
@@ -1164,7 +1393,10 @@ fn a_restore_warns_when_the_senders_mail_domain_is_missing_and_deploy_sets_it_up
     // Running `deploy` sets up the missing mail domain.
     fresh.dns = Some(true);
     run(&mut fresh, "--yes")?;
-    assert_eq!(mail_mark(&fresh).as_deref(), Some("id.example.org z1 sub1"));
+    assert_eq!(
+        mail_mark(&fresh).as_deref(),
+        Some("id.example.org z1 sub1 +dmarc")
+    );
     assert!(
         fresh
             .mail
@@ -1333,7 +1565,11 @@ fn an_unknown_zone_counts_as_apex_when_undoing_a_mail_domain() -> Check {
     let why = run(&mut machine, "--yes --mail-from none")
         .err()
         .unwrap_or_default();
-    assert!(machine.said.contains("DMARC"), "{}", machine.said);
+    assert!(
+        machine.said.contains("_dmarc.id.example.org"),
+        "{}",
+        machine.said
+    );
     assert!(why.contains("--yes alone does not confirm it"), "{why}");
     assert!(machine.changes.is_empty());
 
@@ -1344,7 +1580,7 @@ fn an_unknown_zone_counts_as_apex_when_undoing_a_mail_domain() -> Check {
     run(&mut machine, "--yes --mail-from none")?;
     assert!(machine.mail.subdomains.is_empty());
 
-    // 2. In `take-away`, when zone lookup fails, also include the apex DMARC warning.
+    // 2. In `take-away`, when zone lookup fails, also include the auto-created _dmarc note.
     let mut away = with_mail_zone(settled()?);
     away.dns = Some(true);
     run(&mut away, "--yes --mail-from signin@id.example.org")?;
@@ -1354,7 +1590,7 @@ fn an_unknown_zone_counts_as_apex_when_undoing_a_mail_domain() -> Check {
     typed(&mut away, "cloudflare take-away --without-backup")?;
     assert!(
         away.said
-            .contains("may also remove pre-existing records that fit, such as a DMARC record"),
+            .contains("also deletes the auto-created TXT _dmarc.id.example.org record"),
         "{}",
         away.said
     );
@@ -1383,7 +1619,7 @@ fn an_unfinished_mark_never_deletes_and_finishing_previews_and_asks_at_the_apex(
         let why = deploy(&mut m, "t", &asked(flags)).err().unwrap_or_default();
         assert!(why.contains("Run the same command again"), "{why}");
         m.stop = None;
-        assert_eq!(mail_mark(&m).as_deref(), Some("id.example.org z1"));
+        assert_eq!(mail_mark(&m).as_deref(), Some("id.example.org z1 +dmarc"));
         // Someone creates the domain in Cloudflare meanwhile.
         m.mail.subdomains.insert(
             ("z1".to_owned(), "id.example.org".to_owned()),
@@ -1458,7 +1694,10 @@ fn an_unfinished_mark_never_deletes_and_finishing_previews_and_asks_at_the_apex(
         .unwrap_or_default();
     assert!(why.contains("Run the same command again"), "{why}");
     after_post.stop = None;
-    assert_eq!(mail_mark(&after_post).as_deref(), Some("id.example.org z1"));
+    assert_eq!(
+        mail_mark(&after_post).as_deref(),
+        Some("id.example.org z1 +dmarc")
+    );
     after_post.changes.clear();
     after_post.said.clear();
     after_post.answers = vec!["n"];
@@ -1469,7 +1708,6 @@ fn an_unfinished_mark_never_deletes_and_finishing_previews_and_asks_at_the_apex(
     for word in [
         "finishes setting up the mail domain id.example.org",
         "MX cf-bounce.id.example.org 10 route1.mx.cloudflare.net",
-        "TXT _dmarc.id.example.org",
     ] {
         assert!(
             after_post.said.contains(word),
@@ -1491,12 +1729,12 @@ fn an_unfinished_mark_never_deletes_and_finishing_previews_and_asks_at_the_apex(
     assert!(after_post.changes.is_empty());
     after_post.mail.conflicts.clear();
 
-    // Confirming finishes fix_dns and records the concrete id.
+    // Confirming finishes fix_dns and records the concrete id with +dmarc preserved.
     after_post.answers = vec!["y"];
     run(&mut after_post, "--mail-from signin@id.example.org")?;
     assert_eq!(
         mail_mark(&after_post).as_deref(),
-        Some("id.example.org z1 sub1")
+        Some("id.example.org z1 sub1 +dmarc")
     );
     assert!(
         after_post
@@ -1531,7 +1769,7 @@ fn an_unfinished_mark_never_deletes_and_finishing_previews_and_asks_at_the_apex(
     .unwrap_or_default();
     assert!(why.contains("Run the same command again"), "{why}");
     apex.stop = None;
-    assert_eq!(mail_mark(&apex).as_deref(), Some("example.org z1"));
+    assert_eq!(mail_mark(&apex).as_deref(), Some("example.org z1 +dmarc"));
 
     apex.changes.clear();
     apex.said.clear();
@@ -1549,12 +1787,15 @@ fn an_unfinished_mark_never_deletes_and_finishing_previews_and_asks_at_the_apex(
 
     apex.answers = vec!["example.org"];
     run(&mut apex, "--yes --mail-from signin@example.org")?;
-    assert_eq!(mail_mark(&apex).as_deref(), Some("example.org z1 sub1"));
+    assert_eq!(
+        mail_mark(&apex).as_deref(),
+        Some("example.org z1 sub1 +dmarc")
+    );
     Ok(())
 }
 
 #[test]
-fn undoing_a_non_apex_mail_domain_warns_that_pre_existing_records_may_go() -> Check {
+fn undoing_a_non_apex_mail_domain_names_dmarc_handling() -> Check {
     let mut machine = with_mail_zone(settled()?);
     machine.dns = Some(true);
     run(&mut machine, "--yes --mail-from signin@id.example.org")?;
@@ -1564,7 +1805,7 @@ fn undoing_a_non_apex_mail_domain_warns_that_pre_existing_records_may_go() -> Ch
     assert!(
         machine
             .said
-            .contains("may also remove pre-existing records that fit, such as a DMARC record"),
+            .contains("also deletes the auto-created TXT _dmarc.id.example.org record"),
         "{}",
         machine.said
     );
@@ -1576,10 +1817,348 @@ fn undoing_a_non_apex_mail_domain_warns_that_pre_existing_records_may_go() -> Ch
     assert!(
         machine
             .said
-            .contains("may also remove pre-existing records that fit, such as a DMARC record"),
+            .contains("also deletes the auto-created TXT _dmarc.id.example.org record"),
         "{}",
         machine.said
     );
+    Ok(())
+}
+
+#[test]
+fn auto_created_dmarc_is_removed_on_undo_take_away_and_interrupted_delete() -> Check {
+    // 1. Deploy creates subdomain and Cloudflare auto-creates _dmarc; --mail-from none removes both.
+    let mut machine = with_mail_zone(settled()?);
+    machine.dns = Some(true);
+    run(&mut machine, "--yes --mail-from signin@id.example.org")?;
+    assert!(machine.mail.has_dmarc("z1", "id.example.org"));
+    assert_eq!(
+        mail_mark(&machine).as_deref(),
+        Some("id.example.org z1 sub1 +dmarc")
+    );
+
+    machine.changes.clear();
+    run(&mut machine, "--yes --mail-from none")?;
+    assert!(machine.mail.subdomains.is_empty());
+    assert!(
+        machine.mail.dns_records.get("z1").is_none_or(Vec::is_empty),
+        "{:?}",
+        machine.mail.dns_records
+    );
+    assert!(
+        machine
+            .changes
+            .iter()
+            .any(|c| c.starts_with("DELETE zones/z1/dns_records/")),
+        "{:?}",
+        machine.changes
+    );
+    assert_eq!(mail_mark(&machine), None);
+
+    // 2. take-away removes both the subdomain and its auto-created _dmarc.
+    run(&mut machine, "--yes --mail-from signin@id.example.org")?;
+    assert!(machine.mail.has_dmarc("z1", "id.example.org"));
+    machine.changes.clear();
+    machine.answers = vec!["id.example.org"];
+    typed(&mut machine, "cloudflare take-away --without-backup")?;
+    assert!(machine.mail.subdomains.is_empty());
+    assert!(
+        machine.mail.dns_records.get("z1").is_none_or(Vec::is_empty),
+        "{:?}",
+        machine.mail.dns_records
+    );
+
+    // 3. Stopping right after DELETE subdomain leaves _dmarc behind; retrying --mail-from none removes it.
+    let mut interrupted = with_mail_zone(settled()?);
+    interrupted.dns = Some(true);
+    run(&mut interrupted, "--yes --mail-from signin@id.example.org")?;
+    let mut probe = with_mail_zone(settled()?);
+    probe.dns = Some(true);
+    probe.workers.clone_from(&interrupted.workers);
+    probe.mail = interrupted.mail.clone();
+    run(&mut probe, "--yes --mail-from none")?;
+    let del_sub = probe
+        .changes
+        .iter()
+        .position(|c| c == "DELETE zones/z1/email/sending/subdomains/sub1")
+        .ok_or("no subdomain delete")?;
+
+    interrupted.changes.clear();
+    interrupted.stop = Some(Stop::After(del_sub));
+    let why = deploy(&mut interrupted, "t", &asked("--yes --mail-from none"))
+        .err()
+        .unwrap_or_default();
+    assert!(why.contains("Run the same command again"), "{why}");
+    assert!(interrupted.mail.subdomains.is_empty());
+    assert!(interrupted.mail.has_dmarc("z1", "id.example.org"));
+    assert_eq!(
+        mail_mark(&interrupted).as_deref(),
+        Some("id.example.org z1 sub1 +dmarc")
+    );
+
+    interrupted.stop = None;
+    run(&mut interrupted, "--yes --mail-from none")?;
+    assert!(
+        interrupted
+            .mail
+            .dns_records
+            .get("z1")
+            .is_none_or(Vec::is_empty),
+        "{:?}",
+        interrupted.mail.dns_records
+    );
+    assert_eq!(mail_mark(&interrupted), None);
+    Ok(())
+}
+
+#[test]
+fn a_pre_existing_dmarc_record_is_never_deleted_even_if_identical_to_cloudflares_default() -> Check
+{
+    for content in [
+        "v=DMARC1; p=none;",
+        "v=DMARC1; p=reject;",
+        "\"v=DMARC1; p=reject;\"",
+    ] {
+        // 1. Pre-existing customer DMARC before deploy: mark has no +dmarc, undo never touches _dmarc.
+        let mut machine = with_mail_zone(settled()?);
+        machine.dns = Some(true);
+        let customer_id = machine
+            .mail
+            .add_dns("z1", "TXT", "_dmarc.id.example.org", content, None);
+        run(&mut machine, "--yes --mail-from signin@id.example.org")?;
+        assert_eq!(
+            mail_mark(&machine).as_deref(),
+            Some("id.example.org z1 sub1"),
+            "{content}"
+        );
+
+        machine.changes.clear();
+        machine.said.clear();
+        run(&mut machine, "--yes --mail-from none")?;
+        assert!(
+            machine
+                .said
+                .contains("Any pre-existing TXT _dmarc.id.example.org record stays untouched"),
+            "{content}:\n{}",
+            machine.said
+        );
+        assert!(
+            !machine.changes.iter().any(|c| c.contains("dns_records")),
+            "{content}: {:?}",
+            machine.changes
+        );
+        let kept = machine
+            .mail
+            .dns_records
+            .get("z1")
+            .cloned()
+            .unwrap_or_default();
+        assert_eq!(kept.len(), 1, "{content}: {kept:?}");
+        let rec = kept.first().ok_or("missing kept dmarc")?;
+        assert_eq!(rec.id, customer_id, "{content}");
+        assert_eq!(rec.content, content, "{content}");
+
+        // 2. Interrupted create with pre-existing DMARC, finished on retry, then take-away: still untouched.
+        let mut probe = with_mail_zone(settled()?);
+        probe.dns = Some(true);
+        probe
+            .mail
+            .add_dns("z1", "TXT", "_dmarc.id.example.org", content, None);
+        run(&mut probe, "--yes --mail-from signin@id.example.org")?;
+        let post_at = probe
+            .changes
+            .iter()
+            .position(|c| c == "POST zones/z1/email/sending/subdomains id.example.org")
+            .ok_or("no POST")?;
+
+        let mut split = with_mail_zone(settled()?);
+        split.dns = Some(true);
+        let split_id = split
+            .mail
+            .add_dns("z1", "TXT", "_dmarc.id.example.org", content, None);
+        split.changes.clear();
+        split.stop = Some(Stop::After(post_at));
+        let _ = deploy(
+            &mut split,
+            "t",
+            &asked("--yes --mail-from signin@id.example.org"),
+        );
+        split.stop = None;
+        assert_eq!(
+            mail_mark(&split).as_deref(),
+            Some("id.example.org z1"),
+            "{content}"
+        );
+        run(&mut split, "--yes --mail-from signin@id.example.org")?;
+        assert_eq!(
+            mail_mark(&split).as_deref(),
+            Some("id.example.org z1 sub1"),
+            "{content}"
+        );
+        split.changes.clear();
+        split.answers = vec!["id.example.org"];
+        typed(&mut split, "cloudflare take-away --without-backup")?;
+        assert!(
+            !split.changes.iter().any(|c| c.contains("dns_records")),
+            "{content}: {:?}",
+            split.changes
+        );
+        let kept = split
+            .mail
+            .dns_records
+            .get("z1")
+            .cloned()
+            .unwrap_or_default();
+        assert_eq!(kept.len(), 1, "{content}: {kept:?}");
+        let rec = kept.first().ok_or("missing split dmarc")?;
+        assert_eq!(rec.id, split_id, "{content}");
+    }
+
+    // 3. A legacy 0.1.2 mark (without +dmarc) also never deletes _dmarc.
+    let mut legacy = with_mail_zone(settled()?);
+    legacy.dns = Some(true);
+    legacy.mail.subdomains.insert(
+        ("z1".to_owned(), "id.example.org".to_owned()),
+        MailDomain {
+            tag: "sub1".to_owned(),
+            enabled: true,
+            dns_fixed: true,
+        },
+    );
+    let legacy_dmarc = legacy.mail.add_dns(
+        "z1",
+        "TXT",
+        "_dmarc.id.example.org",
+        "\"v=DMARC1; p=reject;\"",
+        None,
+    );
+    let vars = &mut legacy.workers.get_mut(MAIN).ok_or("no main")?.variables;
+    vars.insert(
+        "IDENT_MAIL_FROM".to_owned(),
+        "signin@id.example.org".to_owned(),
+    );
+    vars.insert(MAIL_DOMAIN.to_owned(), "id.example.org z1 sub1".to_owned());
+    legacy.changes.clear();
+    run(&mut legacy, "--yes --mail-from none")?;
+    assert!(
+        !legacy.changes.iter().any(|c| c.contains("dns_records")),
+        "{:?}",
+        legacy.changes
+    );
+    let kept = legacy
+        .mail
+        .dns_records
+        .get("z1")
+        .cloned()
+        .unwrap_or_default();
+    assert_eq!(kept.len(), 1);
+    let rec = kept.first().ok_or("missing legacy dmarc")?;
+    assert_eq!(rec.id, legacy_dmarc);
+    Ok(())
+}
+
+#[test]
+fn a_modified_or_multiple_auto_created_dmarc_record_is_never_deleted() -> Check {
+    // 1. Operator edits the auto-created _dmarc record after deploy.
+    let mut edited = with_mail_zone(settled()?);
+    edited.dns = Some(true);
+    run(&mut edited, "--yes --mail-from signin@id.example.org")?;
+    if let Some(list) = edited.mail.dns_records.get_mut("z1") {
+        for rec in list.iter_mut() {
+            if rec.name == "_dmarc.id.example.org" {
+                rec.content = "\"v=DMARC1; p=quarantine; rua=mailto:dmarc@example.org\"".to_owned();
+            }
+        }
+    }
+    edited.changes.clear();
+    edited.said.clear();
+    run(&mut edited, "--yes --mail-from none")?;
+    assert!(
+        edited.said.contains(
+            "Left TXT _dmarc.id.example.org in place: it no longer matches Cloudflare's default"
+        ),
+        "{}",
+        edited.said
+    );
+    assert!(
+        !edited.changes.iter().any(|c| c.contains("dns_records")),
+        "{:?}",
+        edited.changes
+    );
+    assert!(edited.mail.has_dmarc("z1", "id.example.org"));
+
+    // 2. A second TXT record exists at _dmarc.<domain>: neither record is deleted.
+    let mut multiple = with_mail_zone(settled()?);
+    multiple.dns = Some(true);
+    run(&mut multiple, "--yes --mail-from signin@id.example.org")?;
+    multiple.mail.add_dns(
+        "z1",
+        "TXT",
+        "_dmarc.id.example.org",
+        "\"v=DMARC1; p=none;\"",
+        None,
+    );
+    multiple.changes.clear();
+    multiple.said.clear();
+    run(&mut multiple, "--yes --mail-from none")?;
+    assert!(
+        multiple
+            .said
+            .contains("Left TXT _dmarc.id.example.org in place"),
+        "{}",
+        multiple.said
+    );
+    assert!(
+        !multiple.changes.iter().any(|c| c.contains("dns_records")),
+        "{:?}",
+        multiple.changes
+    );
+    let kept = multiple
+        .mail
+        .dns_records
+        .get("z1")
+        .cloned()
+        .unwrap_or_default();
+    assert_eq!(kept.len(), 2, "{kept:?}");
+    Ok(())
+}
+
+#[test]
+fn without_dns_permission_undo_and_take_away_succeed_and_warn_about_leftover_dmarc() -> Check {
+    // 1. --mail-from none without Zone, DNS: Edit.
+    let mut machine = with_mail_zone(settled()?);
+    machine.dns = Some(true);
+    run(&mut machine, "--yes --mail-from signin@id.example.org")?;
+    machine.mail.dns_right = Some(false);
+    machine.said.clear();
+    run(&mut machine, "--yes --mail-from none")?;
+    assert!(machine.mail.subdomains.is_empty());
+    assert_eq!(mail_mark(&machine), None);
+    assert!(machine.mail.has_dmarc("z1", "id.example.org"));
+    for word in [
+        "TXT _dmarc.id.example.org",
+        "Zone, DNS: Edit",
+        "DNS, Records",
+    ] {
+        assert!(machine.said.contains(word), "{word}:\n{}", machine.said);
+    }
+
+    // 2. take-away without Zone, DNS: Edit.
+    let mut away = with_mail_zone(settled()?);
+    away.dns = Some(true);
+    run(&mut away, "--yes --mail-from signin@id.example.org")?;
+    away.mail.dns_right = Some(false);
+    away.said.clear();
+    away.answers = vec!["id.example.org"];
+    typed(&mut away, "cloudflare take-away --without-backup")?;
+    assert!(away.mail.subdomains.is_empty());
+    assert!(away.mail.has_dmarc("z1", "id.example.org"));
+    for word in [
+        "TXT _dmarc.id.example.org",
+        "Zone, DNS: Edit",
+        "DNS, Records",
+    ] {
+        assert!(away.said.contains(word), "{word}:\n{}", away.said);
+    }
     Ok(())
 }
 
