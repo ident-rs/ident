@@ -406,3 +406,45 @@ fn a_deleted_accounts_partition_is_purged() -> Check {
     assert_eq!(mem.post.mailed.borrow().len(), 0);
     Ok(())
 }
+
+#[test]
+fn transient_mail_retries_preserve_notice_cap_and_drop_expired_recovery_links() -> Check {
+    // 1. A queued Notice failing transiently does not burn the daily notice cap
+    //    and succeeds once the mail binding recovers.
+    let (rig, _, sealed_notice) = notice(&[1])?;
+    let mem = &rig.mem;
+    mem.post.mails.set(false);
+    for attempt in 0..5 {
+        mem.seed.set(50_000 + attempt);
+        assert_eq!(ran(mem, &sealed_notice)?, Err(OutboxError::Unavailable));
+    }
+    assert_eq!(mem.post.mailed.borrow().len(), 0);
+    mem.post.mails.set(true);
+    mem.seed.set(50_100);
+    assert_eq!(ran(mem, &sealed_notice)?, Ok(()));
+    assert_eq!(mem.post.mailed.borrow().len(), 1);
+    assert_eq!(mem.counted.take(), []);
+
+    // 2. A queued Recovery link failing transiently retries while valid, then drops
+    //    with Counter::LinkEnded if EMAIL_LINK_SECS elapses during the retry backoff.
+    let mem = Mem::new();
+    mem.post.open(&[2]);
+    let sealed_recovery = vector()?;
+    let created = 1_000_005;
+    mem.now.set(created + 30);
+    mem.post.mails.set(false);
+    assert_eq!(ran(&mem, &sealed_recovery)?, Err(OutboxError::Unavailable));
+    assert_eq!(mem.post.mailed.borrow().len(), 0);
+    assert_eq!(mem.counted.take(), []);
+
+    // Mail service recovers after the 15-minute recovery link has already expired.
+    mem.post.mails.set(true);
+    mem.now.set(created + EMAIL_LINK_SECS);
+    dropped(
+        &mem,
+        &sealed_recovery,
+        Counter::LinkEnded,
+        "expired during retry delay",
+    )?;
+    Ok(())
+}

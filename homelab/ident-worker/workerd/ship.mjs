@@ -134,6 +134,52 @@ row("an_id_token_of_the_deployment_verifies_under_node", first.good && first.alg
 const lattice = await signIn(LATTICE);
 row("an_ml_dsa_65_id_token_of_the_deployment_verifies_under_node", lattice.good && lattice.alg === "ML-DSA-65" && same(lattice.forged, [false, false]), JSON.stringify(lattice));
 
+const oversizedClients = [
+  ...JSON.parse(variables.IDENT_CLIENTS).clients,
+  ...Array.from({ length: 18 }, (_, i) => ({
+    client_id: `pad-app-${String(i).padStart(2, "0")}`,
+    redirect_uris: [`https://pad-${i}.example.org/callback/${"x".repeat(780)}`],
+    token_endpoint_auth_method: "none",
+    id_token_signed_response_alg: "ES256",
+    groups: ["staff"],
+  })),
+  {
+    client_id: "tail-app",
+    redirect_uris: ["https://tail.example.org/cb"],
+    token_endpoint_auth_method: "none",
+    id_token_signed_response_alg: "ES256",
+    groups: ["staff"],
+  },
+];
+const oversizedJson = JSON.stringify({ clients: oversizedClients });
+const oversizedEnv = {};
+for (let offset = 0, part = 1; offset < oversizedJson.length; offset += 5_000, part += 1) {
+  oversizedEnv[part === 1 ? "IDENT_CLIENTS" : `IDENT_CLIENTS_${part}`] = oversizedJson.slice(offset, offset + 5_000);
+}
+const tailQuery = new URLSearchParams({
+  response_type: "code",
+  client_id: "tail-app",
+  redirect_uri: "https://tail.example.org/cb",
+  scope: "openid",
+  state: fresh(),
+  nonce: fresh(),
+  code_challenge: b64u(sha256(fresh())),
+  code_challenge_method: "S256",
+});
+const tailAuth = await send(`/authorize?${tailQuery}`, { headers: { "x-gate-env": JSON.stringify(oversizedEnv) } });
+const gappedEnv = { ...oversizedEnv };
+delete gappedEnv.IDENT_CLIENTS_3;
+const gappedAuth = await send(`/authorize?${tailQuery}`, { headers: { "x-gate-env": JSON.stringify(gappedEnv) } });
+row(
+  "an_oversized_apps_json_across_four_chunks_serves_a_client_from_the_last_chunk",
+  oversizedJson.length > 15_000 &&
+    Object.keys(oversizedEnv).length >= 4 &&
+    tailAuth.status === 302 &&
+    (tailAuth.headers.get("location") ?? "").startsWith("/login#ticket=") &&
+    gappedAuth.status === 503,
+  JSON.stringify([oversizedJson.length, Object.keys(oversizedEnv), tailAuth.status, tailAuth.headers.get("location"), gappedAuth.status]),
+);
+
 const sub = await subject(first.access());
 const stayed = await stay();
 const loaded = await load("/login");

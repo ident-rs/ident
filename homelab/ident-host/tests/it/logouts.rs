@@ -323,3 +323,83 @@ fn what_is_not_queued_or_written_down_is_asked_again() -> Check {
     assert_eq!(untold(&site)?, listed(&site, mem.now.get(), "unreached"));
     Ok(())
 }
+
+#[test]
+fn a_multi_app_logout_retries_transient_errors_until_recovery() -> Check {
+    let mut site = reached("https://files.example/bye", false)?;
+    let notes_uri = "https://notes.example/bye";
+    let notes = registered(
+        &mut site.rig,
+        "notes",
+        TokenAlg::Es256,
+        Some(ok(BackchannelLogout::new(notes_uri, false))?),
+        34,
+    )?;
+    site.clients.push(notes);
+    let code = site.code("notes")?;
+    let redeemed = site.redeem("notes", &code)?;
+    assert_eq!(site.answered(&redeemed)?.status().as_u16(), 200);
+    site.rig.mem.counted.take();
+
+    let queued = told(&site, Ended::All, SignIn::Shut)?;
+    assert_eq!(queued.len(), 2);
+
+    // Identify which sealed notice belongs to files vs notes on attempt 1:
+    // files returns 204 immediately (Done); notes sees transient 429 (Again(30)).
+    let mem = &site.rig.mem;
+    let mut pending_notes = None;
+    for sealed in queued {
+        mem.post.hears.set(Some(503));
+        assert_eq!(tried(&site, &sealed, 1)?, Tried::Again(30));
+        let (uri, _) = sent(&site)?;
+        if uri == notes_uri {
+            pending_notes = Some(sealed);
+        } else {
+            mem.post.hears.set(Some(204));
+            assert_eq!(tried(&site, &sealed, 2)?, Tried::Done);
+            let (ok_uri, _) = sent(&site)?;
+            assert_eq!(ok_uri, "https://files.example/bye");
+        }
+    }
+    let notes_sealed = pending_notes.ok_or("missing notes notice")?;
+
+    // Drive notes through transient 429, 500, 502, 503, and network outage (None)
+    // verifying exponential backoff and fresh jti/iat on every retry.
+    let mut jtis = Vec::new();
+    for (idx, (status, expected_wait)) in [
+        (Some(429), 30),
+        (Some(500), 60),
+        (Some(502), 120),
+        (Some(503), 240),
+        (None, 480),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let attempt = ok(u32::try_from(idx + 1))?;
+        let before = mem.now.get();
+        mem.post.hears.set(status);
+        assert_eq!(
+            tried(&site, &notes_sealed, attempt)?,
+            Tried::Again(expected_wait)
+        );
+        let (uri, claims) = sent(&site)?;
+        assert_eq!(uri, notes_uri);
+        assert_eq!(claims.iat, before);
+        jtis.push(claims.jti);
+        mem.now.set(before + u64::from(expected_wait));
+    }
+
+    // Recovery on attempt 6 with 204 completes cleanly and leaves untold empty.
+    mem.post.hears.set(Some(204));
+    assert_eq!(tried(&site, &notes_sealed, 6)?, Tried::Done);
+    let (uri, final_claims) = sent(&site)?;
+    assert_eq!(uri, notes_uri);
+    jtis.push(final_claims.jti);
+    let total = jtis.len();
+    jtis.sort();
+    jtis.dedup();
+    assert_eq!(jtis.len(), total, "every retry mints a fresh jti");
+    assert_eq!(untold(&site)?, json(r#"{"untold":[]}"#.to_owned()));
+    Ok(())
+}
