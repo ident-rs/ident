@@ -269,17 +269,17 @@ impl Signer for RsaSigner {
             }
             SignatureScheme::RSA_PKCS1_SHA256 => {
                 rsa::pkcs1v15::SigningKey::<sha2::Sha256>::new(self.key.clone())
-                    .sign(message)
+                    .sign_with_rng(&mut rng, message)
                     .to_vec()
             }
             SignatureScheme::RSA_PKCS1_SHA384 => {
                 rsa::pkcs1v15::SigningKey::<sha2::Sha384>::new(self.key.clone())
-                    .sign(message)
+                    .sign_with_rng(&mut rng, message)
                     .to_vec()
             }
             SignatureScheme::RSA_PKCS1_SHA512 => {
                 rsa::pkcs1v15::SigningKey::<sha2::Sha512>::new(self.key.clone())
-                    .sign(message)
+                    .sign_with_rng(&mut rng, message)
                     .to_vec()
             }
             _ => {
@@ -491,5 +491,99 @@ impl SignatureVerificationAlgorithm for RsaVerify {
 
     fn signature_alg_id(&self) -> AlgorithmIdentifier {
         self.sig_alg
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{
+        KEY_PROVIDER, RSA_PKCS1_SHA256, RSA_PKCS1_SHA384, RSA_PKCS1_SHA512, RSA_PSS_SHA256,
+        RSA_PSS_SHA384, RSA_PSS_SHA512,
+    };
+    use rustls::SignatureScheme;
+    use rustls::crypto::KeyProvider as _;
+    use rustls_pki_types::{
+        PrivateKeyDer, PrivatePkcs1KeyDer, SignatureVerificationAlgorithm as _,
+    };
+
+    // Public RFC 7515 test RSA-2048 key (PKCS#1 DER, from vectors/node-interop/keys.json).
+    const RSA_PRIV_PEM: &str = concat!(
+        "-----BEGIN RSA PRIVATE KEY-----\n",
+        "MIIEowIBAAKCAQEAn4EPtAOCc9AlkeQHPzHStgAbgs7bTZLwUBZdR8/KuKPEHLd4\n",
+        "rHVTeT+O+XV2jRojdNhxJWTDvNd7nqQ0VEiZQHz/AJmSCpMaJMRBSFKrKb2wqVwG\n",
+        "U/NsYOYL+QtiWN2lbzcEe6XC0dApr5ydQLrHqkHHig3RBordaZ6Aj+oBHqFEHYpP\n",
+        "e7Tpe+OfVfHd1E6cS6M1FZcD1NNLYD5lFHpPI9bTwJlsde3uhGqC0ZCuEHg8lhzw\n",
+        "OHrtIQbS0FVbb9k3+tVTU4fg/3L/vniUFAKwuCLqKnS2BYwdq/mzSnbLY7h/qixo\n",
+        "R7jig3//kRhuaxwUkRz5iaiQkqgc5gHdrNP5zwIDAQABAoIBAG1lAvQfhBUSKPJK\n",
+        "Rn4dGbshj7zDSr2FjbQf4pIh/ZNtHk/jtavyO/HomZKV8V0NFExLNi7DUUvvLiW7\n",
+        "0PgNYq5MDEjJCtSd10xoHa4QpLvYEZXWO7DQPwCmRofkOutf+NqyDS0QnvFvp2d+\n",
+        "Lov6jn5C5yvUFgw6qWiLAPmzMFlkgxbtjFAWMJB0zBMy2BqjntOJ6KnqtYRMQUxw\n",
+        "TgXZDF4rhYVKtQVOpfg6hIlsaoPNrF7dofizJ099OOgDmCaEYqM++bUlEHxgrIVk\n",
+        "wZz+bg43dfJCocr9O5YX0iXaz3TOT5cpdtYbBX+C/5hwrqBWru4HbD3xz8cY1TnD\n",
+        "qQa0M8ECgYEA3Slxg/DwTXJcb6095RoXygQCAZ5RnAvZlno1yhHtnUex/fp7AZ/9\n",
+        "nRaO7HX/+SFfGQeutao2TDjDAWU4Vupk8rw9JR0AzZ0N2fvuIAmr/WCsmGpeNqQn\n",
+        "ev1T7IyEsnh8UMt+n5CafhkikzhEsrmndH6LxOrvRJlsPp6Zv8bUq0kCgYEAuKE2\n",
+        "dh+cTf6ERF4k4e/jy78GfPYUIaUyoSSJuBzp3Cubk3OCqs6grT8bR/cu0Dm1MZwW\n",
+        "mtdqDyI95HrUeq3MP15vMMON8lHTeZu2lmKvwqW7anV5UzhM1iZ7z4yMkuUwFWoB\n",
+        "vyY898EXvRD+hdqRxHlSqAZ192zB3pVFJ0s7pFcCgYAHw9W9eS8muPYv4ZhDu/fL\n",
+        "2vorDmD1JqFcHCxZTOnX1NWWAj5hXzmrU0hvWvFC0P4ixddHf5Nqd6+5E9G3k4E5\n",
+        "2IwZCnylu3bqCWNh8pT8T3Gf5FQsfPT5530T2BcsoPhUaeCnP499D+rb2mTnFYeg\n",
+        "mnTT1B/Ue8KGLFFfn16GKQKBgAiw5gxnbocpXPaO6/OKxFFZ+6c0OjxfN2PogWce\n",
+        "TU/k6ZzmShdaRKwDFXisxRJeNQ5Rx6qgS0jNFtbDhW8E8WFmQ5urCOqIOYk28EBi\n",
+        "At4JySm4v+5P7yYBh8B8YD2l9j57z/s8hJAxEbn/q8uHP2ddQqvQKgtsni+pHSk9\n",
+        "XGBfAoGBANz4qr10DdM8DHhPrAb2YItvPVz/VwkBd1Vqj8zCpyIEKe/07oKOvjWQ\n",
+        "SgkLDH9x2hBgY01SbP43CvPk0V72invu2TGkI/FXwXWJLLG7tDSgw4YyfhrYrHmg\n",
+        "1Vre3XB9HH8MYBVB6UIexaAq4xSeoemRKTBesZro7OKjKT8/GmiO\n",
+        "-----END RSA PRIVATE KEY-----\n"
+    );
+    const RSA_PUB_PEM: &str = concat!(
+        "-----BEGIN RSA PUBLIC KEY-----\n",
+        "MIIBCgKCAQEAn4EPtAOCc9AlkeQHPzHStgAbgs7bTZLwUBZdR8/KuKPEHLd4rHVT\n",
+        "eT+O+XV2jRojdNhxJWTDvNd7nqQ0VEiZQHz/AJmSCpMaJMRBSFKrKb2wqVwGU/Ns\n",
+        "YOYL+QtiWN2lbzcEe6XC0dApr5ydQLrHqkHHig3RBordaZ6Aj+oBHqFEHYpPe7Tp\n",
+        "e+OfVfHd1E6cS6M1FZcD1NNLYD5lFHpPI9bTwJlsde3uhGqC0ZCuEHg8lhzwOHrt\n",
+        "IQbS0FVbb9k3+tVTU4fg/3L/vniUFAKwuCLqKnS2BYwdq/mzSnbLY7h/qixoR7ji\n",
+        "g3//kRhuaxwUkRz5iaiQkqgc5gHdrNP5zwIDAQAB\n",
+        "-----END RSA PUBLIC KEY-----\n"
+    );
+
+    fn decode_pem(pem: &str) -> Result<Vec<u8>, pem_rfc7468::Error> {
+        let mut decoder = pem_rfc7468::Decoder::new(pem.as_bytes())?;
+        let mut out = Vec::new();
+        decoder.decode_to_end(&mut out)?;
+        Ok(out)
+    }
+
+    #[test]
+    fn rsa_pss_and_pkcs1_sign_verify_and_reject_tamper() -> Result<(), Box<dyn std::error::Error>> {
+        let priv_der = decode_pem(RSA_PRIV_PEM)?;
+        let pub_der = decode_pem(RSA_PUB_PEM)?;
+        let key = KEY_PROVIDER
+            .load_private_key(PrivateKeyDer::Pkcs1(PrivatePkcs1KeyDer::from(priv_der)))?;
+        let msg = b"tls handshake transcript";
+        let bad_msg = b"tls handshake transcripT";
+
+        for (scheme, verifier) in [
+            (SignatureScheme::RSA_PSS_SHA256, &RSA_PSS_SHA256),
+            (SignatureScheme::RSA_PSS_SHA384, &RSA_PSS_SHA384),
+            (SignatureScheme::RSA_PSS_SHA512, &RSA_PSS_SHA512),
+            (SignatureScheme::RSA_PKCS1_SHA256, &RSA_PKCS1_SHA256),
+            (SignatureScheme::RSA_PKCS1_SHA384, &RSA_PKCS1_SHA384),
+            (SignatureScheme::RSA_PKCS1_SHA512, &RSA_PKCS1_SHA512),
+        ] {
+            let signer = key
+                .choose_scheme(&[scheme])
+                .ok_or("scheme not offered by RSA key")?;
+            let sig = signer.sign(msg)?;
+            assert!(matches!(
+                verifier.verify_signature(&pub_der, msg, &sig),
+                Ok(())
+            ));
+            assert!(matches!(
+                verifier.verify_signature(&pub_der, bad_msg, &sig),
+                Err(rustls_pki_types::InvalidSignature)
+            ));
+        }
+        Ok(())
     }
 }

@@ -79,6 +79,9 @@ struct ActiveP256 {
 
 impl ActiveKeyExchange for ActiveP256 {
     fn complete(self: Box<Self>, peer_pub_key: &[u8]) -> Result<SharedSecret, Error> {
+        if peer_pub_key.first() != Some(&0x04) {
+            return Err(Error::from(PeerMisbehaved::InvalidKeyShare));
+        }
         let peer = p256::PublicKey::from_sec1_bytes(peer_pub_key)
             .map_err(|_| Error::from(PeerMisbehaved::InvalidKeyShare))?;
         let shared = self.secret.diffie_hellman(&peer);
@@ -117,6 +120,9 @@ struct ActiveP384 {
 
 impl ActiveKeyExchange for ActiveP384 {
     fn complete(self: Box<Self>, peer_pub_key: &[u8]) -> Result<SharedSecret, Error> {
+        if peer_pub_key.first() != Some(&0x04) {
+            return Err(Error::from(PeerMisbehaved::InvalidKeyShare));
+        }
         let peer = p384::PublicKey::from_sec1_bytes(peer_pub_key)
             .map_err(|_| Error::from(PeerMisbehaved::InvalidKeyShare))?;
         let shared = self.secret.diffie_hellman(&peer);
@@ -129,5 +135,36 @@ impl ActiveKeyExchange for ActiveP384 {
 
     fn group(&self) -> NamedGroup {
         NamedGroup::secp384r1
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{SECP256R1, SECP384R1};
+    use rustls::crypto::SupportedKxGroup as _;
+    use rustls::{Error, PeerMisbehaved};
+
+    #[test]
+    fn rejects_compressed_ec_key_shares() -> Result<(), Error> {
+        let p256_kx = SECP256R1.start()?;
+        let mut p256_compressed = [0u8; 33];
+        if let Some(tag) = p256_compressed.get_mut(0) {
+            *tag = 0x02;
+        }
+        assert!(matches!(
+            p256_kx.complete(&p256_compressed),
+            Err(Error::PeerMisbehaved(PeerMisbehaved::InvalidKeyShare))
+        ));
+
+        let p384_kx = SECP384R1.start()?;
+        let mut p384_compressed = [0u8; 49];
+        if let Some(tag) = p384_compressed.get_mut(0) {
+            *tag = 0x03;
+        }
+        assert!(matches!(
+            p384_kx.complete(&p384_compressed),
+            Err(Error::PeerMisbehaved(PeerMisbehaved::InvalidKeyShare))
+        ));
+        Ok(())
     }
 }
