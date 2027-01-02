@@ -12,9 +12,11 @@ ident_crate(
         "//crates/ident-webauthn-rp",
         "//homelab/ident-accounts",
         "//homelab/ident-host",
+        "//homelab/ident-tls",
     ],
     dev_deps = [
         "//crates/ident-jose",
         "//crates/ident-testkit",
+        "//crates/ident-base",
     ],
 )

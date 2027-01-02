@@ -12,9 +12,9 @@ use ident_oidc_provider::IssuerUrl;
 use ident_webauthn_rp::RpId;
 
 use crate::host::{Config, Standalone};
-use crate::server::{now, serve};
+use crate::server::{now, serve, serve_tls};
 
-const USAGE: &str = "usage: ident-standalone --data <dir> [--bind <addr>] [--issuer <url>] [--rp <domain>] [--origin <url>] [--pages <dir>] [--service-name <name>] [--backdate-initial-keys]";
+const USAGE: &str = "usage: ident-standalone --data <dir> [--bind <addr>] [--issuer <url>] [--rp <domain>] [--origin <url>] [--pages <dir>] [--service-name <name>] [--backdate-initial-keys] [--tls-cert <path> --tls-key <path>]";
 
 struct Args {
     data_dir: PathBuf,
@@ -25,6 +25,8 @@ struct Args {
     pages: Option<PathBuf>,
     service_name: String,
     backdate_initial_keys: bool,
+    tls_cert: Option<PathBuf>,
+    tls_key: Option<PathBuf>,
 }
 
 fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Args, String> {
@@ -37,6 +39,8 @@ fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Args, String> {
     let mut pages = None;
     let mut service_name = String::from("Ident standalone");
     let mut backdate_initial_keys = false;
+    let mut tls_cert = None;
+    let mut tls_key = None;
 
     while let Some(flag) = iter.next() {
         let mut need_value = || {
@@ -52,8 +56,16 @@ fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Args, String> {
             "--pages" => pages = Some(PathBuf::from(need_value()?)),
             "--service-name" => service_name = need_value()?,
             "--backdate-initial-keys" => backdate_initial_keys = true,
+            "--tls-cert" => tls_cert = Some(PathBuf::from(need_value()?)),
+            "--tls-key" => tls_key = Some(PathBuf::from(need_value()?)),
             _ => return Err(format!("unknown argument: {flag}")),
         }
+    }
+
+    if tls_cert.is_some() != tls_key.is_some() {
+        return Err(String::from(
+            "--tls-cert and --tls-key must be set together",
+        ));
     }
 
     let data_dir = data_dir.ok_or_else(|| String::from("--data is required"))?;
@@ -66,6 +78,8 @@ fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Args, String> {
         pages,
         service_name,
         backdate_initial_keys,
+        tls_cert,
+        tls_key,
     })
 }
 
@@ -126,9 +140,16 @@ fn run_inner(args: Args) -> Result<(), Box<dyn Error>> {
     if let Some(token) = setup {
         writeln!(out, "setup token: {}", token.display())?;
     }
-    writeln!(out, "ident-standalone listening on {local}")?;
-    out.flush()?;
-    serve(&listener, &Mutex::new(host), &Mutex::new(io::stderr()))?;
+    if let (Some(cert), Some(key)) = (args.tls_cert.as_deref(), args.tls_key.as_deref()) {
+        let tls = ident_tls::server_config_from_pem_files(cert, key)?;
+        writeln!(out, "ident-standalone listening on https://{local}")?;
+        out.flush()?;
+        serve_tls(&listener, tls, &Mutex::new(host), &Mutex::new(io::stderr()))?;
+    } else {
+        writeln!(out, "ident-standalone listening on {local}")?;
+        out.flush()?;
+        serve(&listener, &Mutex::new(host), &Mutex::new(io::stderr()))?;
+    }
     Ok(())
 }
 

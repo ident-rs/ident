@@ -1,13 +1,14 @@
-use std::io::{self, Write};
-use std::net::{TcpListener, TcpStream};
+use std::io::{self, Read, Write};
+use std::net::TcpListener;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Mutex, PoisonError};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::thread;
 use std::time::{Duration, SystemTime};
 
 use http::{Request, Response, StatusCode};
 use ident_base::UnixTime;
 use ident_host::Event;
+use ident_tls::rustls::ServerConfig;
 
 use crate::wire::{ReadError, read_request, write_response};
 
@@ -41,11 +42,10 @@ pub(crate) fn bare(status: StatusCode) -> Response<Vec<u8>> {
 }
 
 fn connection(
-    mut stream: TcpStream,
+    mut stream: impl Read + Write,
     host: &Mutex<impl Answers>,
     sink: &Mutex<impl Write>,
 ) -> io::Result<()> {
-    stream.set_read_timeout(Some(READ_TIMEOUT))?;
     let response = match read_request(&mut stream) {
         Ok(request) => {
             let mut host = host.lock().unwrap_or_else(PoisonError::into_inner);
@@ -78,6 +78,17 @@ pub fn serve<W: Write + Send>(
     serve_until(listener, host, sink, &never)
 }
 
+/// Serves HTTPS connections using `ident-tls` until interrupted.
+pub fn serve_tls<W: Write + Send>(
+    listener: &TcpListener,
+    tls: Arc<ServerConfig>,
+    host: &Mutex<impl Answers>,
+    sink: &Mutex<W>,
+) -> io::Result<()> {
+    let never = AtomicBool::new(false);
+    serve_tls_until(listener, tls, host, sink, &never)
+}
+
 /// Serves incoming connections until `stop` is observed `true` after an accept.
 pub fn serve_until<W: Write + Send>(
     listener: &TcpListener,
@@ -92,8 +103,43 @@ pub fn serve_until<W: Write + Send>(
                 break;
             }
             scope.spawn(move || {
+                let _ = stream.set_read_timeout(Some(READ_TIMEOUT));
                 if let Err(e) = connection(stream, host, sink) {
                     log(sink, &format!("connection: {e}"));
+                }
+            });
+        }
+        Ok(())
+    })
+}
+
+/// Serves incoming HTTPS connections until `stop` is observed `true` after an accept.
+pub fn serve_tls_until<W: Write + Send>(
+    listener: &TcpListener,
+    tls: Arc<ServerConfig>,
+    host: &Mutex<impl Answers>,
+    sink: &Mutex<W>,
+    stop: &AtomicBool,
+) -> io::Result<()> {
+    thread::scope(|scope| {
+        for stream in listener.incoming() {
+            let stream = stream?;
+            if stop.load(Ordering::Acquire) {
+                break;
+            }
+            let tls = Arc::clone(&tls);
+            scope.spawn(move || {
+                let _ = stream.set_read_timeout(Some(READ_TIMEOUT));
+                let _ = stream.set_write_timeout(Some(READ_TIMEOUT));
+                match ident_tls::accept_tls(stream, tls) {
+                    Ok(tls_stream) => {
+                        if let Err(e) = connection(tls_stream, host, sink) {
+                            log(sink, &format!("connection: {e}"));
+                        }
+                    }
+                    Err(e) => {
+                        log(sink, &format!("tls: {e}"));
+                    }
                 }
             });
         }

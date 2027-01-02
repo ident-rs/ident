@@ -672,3 +672,178 @@ fn refuses_to_regenerate_keys_when_store_exists() -> Result<(), Box<dyn Error>> 
         Ok(_) => Err("must refuse to regenerate keys when provider store already exists".into()),
     }
 }
+
+fn tlv(tag: u8, body: &[u8]) -> Vec<u8> {
+    let mut out = vec![tag];
+    if body.len() < 128 {
+        out.push(u8::try_from(body.len()).unwrap_or(0));
+    } else if body.len() < 256 {
+        out.push(0x81);
+        out.push(u8::try_from(body.len()).unwrap_or(0));
+    } else {
+        out.push(0x82);
+        let len_u16 = u16::try_from(body.len()).unwrap_or(0);
+        out.extend_from_slice(&len_u16.to_be_bytes());
+    }
+    out.extend_from_slice(body);
+    out
+}
+
+fn der_seq(parts: &[Vec<u8>]) -> Vec<u8> {
+    let mut body = Vec::new();
+    for p in parts {
+        body.extend_from_slice(p);
+    }
+    tlv(0x30, &body)
+}
+
+fn der_set(parts: &[Vec<u8>]) -> Vec<u8> {
+    let mut body = Vec::new();
+    for p in parts {
+        body.extend_from_slice(p);
+    }
+    tlv(0x31, &body)
+}
+
+fn der_bit_string(bytes: &[u8]) -> Vec<u8> {
+    let mut body = Vec::with_capacity(bytes.len().saturating_add(1));
+    body.push(0);
+    body.extend_from_slice(bytes);
+    tlv(0x03, &body)
+}
+
+fn make_localhost_pki() -> Result<
+    (
+        ident_tls::rustls_pki_types::CertificateDer<'static>,
+        ident_tls::rustls_pki_types::CertificateDer<'static>,
+        ident_tls::rustls_pki_types::PrivateKeyDer<'static>,
+    ),
+    Box<dyn Error>,
+> {
+    use p256::ecdsa::signature::Signer as _;
+    use p256::pkcs8::EncodePrivateKey as _;
+
+    let ca_key = p256::ecdsa::SigningKey::from_slice(&[0x50; 32])?;
+    let srv_key = p256::ecdsa::SigningKey::from_slice(&[0x51; 32])?;
+    let alg = der_seq(&[tlv(0x06, &[0x2a, 0x86, 0x48, 0xce, 0x3d, 0x04, 0x03, 0x02])]);
+    let spki = |k: &p256::ecdsa::SigningKey| {
+        der_seq(&[
+            der_seq(&[
+                tlv(0x06, &[0x2a, 0x86, 0x48, 0xce, 0x3d, 0x02, 0x01]),
+                tlv(0x06, &[0x2a, 0x86, 0x48, 0xce, 0x3d, 0x03, 0x01, 0x07]),
+            ]),
+            der_bit_string(&k.verifying_key().to_sec1_bytes()),
+        ])
+    };
+    let cn = |name: &[u8]| {
+        der_seq(&[der_set(&[der_seq(&[
+            tlv(0x06, &[0x55, 0x04, 0x03]),
+            tlv(0x0c, name),
+        ])])])
+    };
+    let bc = |is_ca: bool| {
+        let v = if is_ca {
+            der_seq(&[tlv(0x01, &[0xff])])
+        } else {
+            der_seq(&[])
+        };
+        der_seq(&[
+            tlv(0x06, &[0x55, 0x1d, 0x13]),
+            tlv(0x01, &[0xff]),
+            tlv(0x04, &v),
+        ])
+    };
+    let validity = der_seq(&[tlv(0x17, b"200101000000Z"), tlv(0x17, b"350101000000Z")]);
+
+    let ca_tbs = der_seq(&[
+        tlv(0xa0, &tlv(0x02, &[2])),
+        tlv(0x02, &[1]),
+        alg.clone(),
+        cn(b"Test CA"),
+        validity.clone(),
+        cn(b"Test CA"),
+        spki(&ca_key),
+        tlv(0xa3, &der_seq(&[bc(true)])),
+    ]);
+    let ca_sig: p256::ecdsa::DerSignature = ca_key.sign(&ca_tbs);
+    let ca_cert = ident_tls::rustls_pki_types::CertificateDer::from(der_seq(&[
+        ca_tbs,
+        alg.clone(),
+        der_bit_string(ca_sig.as_bytes()),
+    ]));
+
+    let san = der_seq(&[
+        tlv(0x06, &[0x55, 0x1d, 0x11]),
+        tlv(0x04, &der_seq(&[tlv(0x82, b"localhost")])),
+    ]);
+    let srv_tbs = der_seq(&[
+        tlv(0xa0, &tlv(0x02, &[2])),
+        tlv(0x02, &[2]),
+        alg.clone(),
+        cn(b"Test CA"),
+        validity,
+        cn(b"localhost"),
+        spki(&srv_key),
+        tlv(0xa3, &der_seq(&[bc(false), san])),
+    ]);
+    let srv_sig: p256::ecdsa::DerSignature = ca_key.sign(&srv_tbs);
+    let srv_cert = ident_tls::rustls_pki_types::CertificateDer::from(der_seq(&[
+        srv_tbs,
+        alg,
+        der_bit_string(srv_sig.as_bytes()),
+    ]));
+    let pkcs8 = srv_key.to_pkcs8_der()?;
+    let priv_key =
+        ident_tls::rustls_pki_types::PrivateKeyDer::Pkcs8(pkcs8.as_bytes().to_vec().into());
+    Ok((ca_cert, srv_cert, priv_key))
+}
+
+#[test]
+#[expect(
+    clippy::disallowed_methods,
+    reason = "integration test binds loopback TLS listener"
+)]
+fn serves_discovery_over_native_https() -> Result<(), Box<dyn Error>> {
+    let dir = TempDir::new()?;
+    let (host, _) = Standalone::open(make_config(dir.path())?, now())?;
+    let (ca, cert, key) = make_localhost_pki()?;
+    let mut roots = ident_tls::rustls::RootCertStore::empty();
+    roots.add(ca)?;
+    let tls_server = ident_tls::server_config(vec![cert], key)?;
+    let tls_client = ident_tls::client_config(roots)?;
+
+    let listener = TcpListener::bind("127.0.0.1:0")?;
+    let addr = listener.local_addr()?;
+    let stop = Arc::new(AtomicBool::new(false));
+    let stop_bg = Arc::clone(&stop);
+    let handle = thread::spawn(move || {
+        let host = Mutex::new(host);
+        let sink = Mutex::new(io::sink());
+        ident_standalone::serve_tls_until(&listener, tls_server, &host, &sink, &stop_bg)
+    });
+
+    let tcp = connect_loopback(addr)?;
+    tcp.set_read_timeout(Some(TIMEOUT))?;
+    let server_name = ident_tls::rustls_pki_types::ServerName::try_from("localhost")?.to_owned();
+    let mut tls = ident_tls::connect_tls(tcp, tls_client, server_name)?;
+    let req = format!(
+        "GET /.well-known/openid-configuration HTTP/1.1\r\nhost: {addr}\r\nconnection: close\r\n\r\n"
+    );
+    tls.write_all(req.as_bytes())?;
+    tls.flush()?;
+    let mut answer = Vec::new();
+    match tls.read_to_end(&mut answer) {
+        Ok(_) => {}
+        Err(e) if e.kind() == io::ErrorKind::UnexpectedEof && !answer.is_empty() => {}
+        Err(e) => return Err(e.into()),
+    }
+    let resp = parse_response(&answer).ok_or("no HTTPS response")?;
+    assert_eq!(resp.status(), StatusCode::OK);
+    let disc: Discovery = serde_json::from_slice(resp.body())?;
+    assert_eq!(disc.issuer, ISSUER);
+
+    stop.store(true, Ordering::Release);
+    let _ = connect_loopback(addr);
+    handle.join().map_err(|_| "server thread panicked")??;
+    Ok(())
+}

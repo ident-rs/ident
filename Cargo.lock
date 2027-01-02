@@ -571,12 +571,16 @@ dependencies = [
 name = "ident-directory"
 version = "0.1.2"
 dependencies = [
+ "ed25519-dalek",
+ "getrandom 0.4.4",
  "hmac",
  "ident-base",
  "ident-expose",
  "ident-factor",
  "ident-jose",
  "ident-testkit",
+ "ident-tls",
+ "p256",
  "serde",
  "serde_json",
  "sha2",
@@ -697,7 +701,9 @@ dependencies = [
  "ident-jose",
  "ident-oidc-provider",
  "ident-testkit",
+ "ident-tls",
  "ident-webauthn-rp",
+ "p256",
  "serde",
  "serde_json",
  "sha2",
