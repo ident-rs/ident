@@ -215,7 +215,11 @@ pub fn encode_access_request(
     attributes: &[RadiusAttribute],
     shared_secret: Option<&SecretBytes>,
 ) -> Result<Vec<u8>, Error> {
-    let mut attrs = attributes.to_vec();
+    let mut attrs: Vec<RadiusAttribute> = attributes
+        .iter()
+        .filter(|a| a.kind != ATTR_MESSAGE_AUTHENTICATOR)
+        .cloned()
+        .collect();
     let msg_auth_pos = if shared_secret.is_some() {
         let pos = attrs.len();
         attrs.push(RadiusAttribute {

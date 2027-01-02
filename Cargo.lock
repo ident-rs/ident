@@ -542,6 +542,7 @@ dependencies = [
  "ident-expose",
  "ident-factor",
  "ident-jose",
+ "ident-testkit",
  "serde",
  "serde_json",
  "sha2",

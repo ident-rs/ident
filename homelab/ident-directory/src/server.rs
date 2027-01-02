@@ -4,7 +4,7 @@ use std::net::{SocketAddr, TcpStream, UdpSocket};
 use std::time::Duration;
 
 use ident_base::{Entropy, SecretBytes, UnixTime};
-use zeroize::Zeroize;
+use zeroize::Zeroizing;
 
 use crate::auth::{AuthenticatedIdentity, DirectoryAuthenticator, UserProfile};
 use crate::ldap::{
@@ -183,10 +183,10 @@ fn handle_bind(
     };
     let identity = parse_bind_identity(name)
         .map_err(|_| (ResultCode::InvalidCredentials, "invalid credentials"))?;
-    let credential = auth
+    let (effective_identity, credential) = auth
         .parse_raw_credential(&identity, raw_secret, config.app_identity_prefix.as_deref())
         .map_err(|_| (ResultCode::InvalidCredentials, "invalid credentials"))?;
-    auth.authenticate(&identity, &credential, now, entropy)
+    auth.authenticate(&effective_identity, &credential, now, entropy)
         .map_err(|e| match e.kind() {
             ErrorKind::Throttled => (ResultCode::UnwillingToPerform, "temporarily throttled"),
             _ => (ResultCode::InvalidCredentials, "invalid credentials"),
@@ -249,7 +249,7 @@ pub fn handle_radius_once(
     now: UnixTime,
     entropy: &mut impl Entropy,
 ) -> Result<Option<(SocketAddr, PacketCode)>, Error> {
-    let mut buf = vec![0u8; MAX_RADIUS_PACKET_LEN];
+    let mut buf = Zeroizing::new(vec![0u8; MAX_RADIUS_PACKET_LEN]);
     let (len, peer) = socket
         .recv_from(&mut buf)
         .map_err(|_| Error::new(ErrorKind::Io))?;
@@ -257,7 +257,6 @@ pub fn handle_radius_once(
         .get(..len)
         .ok_or_else(|| Error::new(ErrorKind::Malformed))?;
     let response = process_radius_packet(packet_bytes, auth, config, now, entropy);
-    buf.zeroize();
 
     let Some((code, raw_reply)) = response else {
         return Ok(None);
@@ -326,13 +325,13 @@ pub fn process_radius_packet(
     else {
         return reject("invalid credentials");
     };
-    let Ok(credential) =
+    let Ok((effective_identity, credential)) =
         auth.parse_raw_credential(identity, &raw_secret, config.app_identity_prefix.as_deref())
     else {
         return reject("invalid credentials");
     };
 
-    match auth.authenticate(identity, &credential, now, entropy) {
+    match auth.authenticate(&effective_identity, &credential, now, entropy) {
         Ok(_) => {
             let reply = encode_response(
                 PacketCode::AccessAccept,
@@ -396,11 +395,24 @@ mod tests {
         Ok(auth)
     }
 
+    #[expect(clippy::disallowed_methods, reason = "loopback test TCP listener")]
+    fn bind_tcp_loopback() -> Result<TcpListener, crate::Error> {
+        TcpListener::bind("127.0.0.1:0").map_err(|_| crate::Error::new(ErrorKind::Io))
+    }
+
+    #[expect(clippy::disallowed_methods, reason = "loopback test TCP client")]
+    fn connect_tcp_loopback(addr: std::net::SocketAddr) -> Result<TcpStream, crate::Error> {
+        TcpStream::connect(addr).map_err(|_| crate::Error::new(ErrorKind::Io))
+    }
+
+    #[expect(clippy::disallowed_methods, reason = "loopback test UDP socket")]
+    fn bind_udp_loopback() -> Result<UdpSocket, crate::Error> {
+        UdpSocket::bind("127.0.0.1:0").map_err(|_| crate::Error::new(ErrorKind::Io))
+    }
+
     #[test]
-    #[allow(clippy::disallowed_methods)]
     fn ldap_loopback_enforces_mfa_and_blocks_anonymous_search() -> Result<(), crate::Error> {
-        let listener =
-            TcpListener::bind("127.0.0.1:0").map_err(|_| crate::Error::new(ErrorKind::Io))?;
+        let listener = bind_tcp_loopback()?;
         let addr = listener
             .local_addr()
             .map_err(|_| crate::Error::new(ErrorKind::Io))?;
@@ -420,7 +432,7 @@ mod tests {
             )
         });
 
-        let mut client = TcpStream::connect(addr).map_err(|_| crate::Error::new(ErrorKind::Io))?;
+        let mut client = connect_tcp_loopback(addr)?;
 
         // 1. Search BEFORE bind must fail with InsufficientAccessRights.
         let search = LdapMessage {
@@ -559,10 +571,8 @@ mod tests {
     }
 
     #[test]
-    #[allow(clippy::disallowed_methods)]
     fn radius_loopback_enforces_mfa_and_message_authenticator() -> Result<(), crate::Error> {
-        let server_sock =
-            UdpSocket::bind("127.0.0.1:0").map_err(|_| crate::Error::new(ErrorKind::Io))?;
+        let server_sock = bind_udp_loopback()?;
         let server_addr = server_sock
             .local_addr()
             .map_err(|_| crate::Error::new(ErrorKind::Io))?;
@@ -606,8 +616,7 @@ mod tests {
             Ok(())
         });
 
-        let client_sock =
-            UdpSocket::bind("127.0.0.1:0").map_err(|_| crate::Error::new(ErrorKind::Io))?;
+        let client_sock = bind_udp_loopback()?;
 
         let send_and_recv =
             |id: u8, req_auth: [u8; 16], pw: &[u8]| -> Result<PacketCode, crate::Error> {
@@ -665,6 +674,115 @@ mod tests {
             PacketCode::AccessReject
         );
 
+        server
+            .join()
+            .map_err(|_| crate::Error::new(ErrorKind::Io))??;
+        Ok(())
+    }
+
+    #[test]
+    fn ldap_loopback_app_identity_prefix_strips_prefix_and_verifies_token()
+    -> Result<(), crate::Error> {
+        use crate::auth::AppTokenVerifier;
+        use ident_jose::{
+            AnyVerifyKey, Audience, EdDsa, Header, Issuer, Jwk, Leeway, SecretJwk, TokenKind, Typ,
+            Unsigned,
+        };
+        use serde::{Deserialize, Serialize};
+
+        #[derive(Serialize, Deserialize)]
+        struct TestClaims {
+            iss: String,
+            aud: String,
+            sub: String,
+            client_id: String,
+            scope: String,
+            exp: u64,
+        }
+
+        struct TestAccessToken;
+
+        impl TokenKind for TestAccessToken {
+            const TYP: Typ = Typ::ACCESS_TOKEN;
+            type Claims = TestClaims;
+        }
+
+        let jwk_json = r#"{"kty":"OKP","crv":"Ed25519","alg":"EdDSA","use":"sig","kid":"k1","x":"11qYAYKxCrfVS_7TyWQHOg7hcvPapiMlrwIaaPcHURo","d":"nWGxne_9WmC6hEr0kuwsxERJxWl7MmkZcDusAxyuf2A"}"#;
+        let secret_jwk = SecretJwk::decode(jwk_json.as_bytes())
+            .map_err(|_| crate::Error::new(ErrorKind::Malformed))?;
+        let public_jwk = Jwk::decode(
+            br#"{"kty":"OKP","crv":"Ed25519","alg":"EdDSA","use":"sig","kid":"k1","x":"11qYAYKxCrfVS_7TyWQHOg7hcvPapiMlrwIaaPcHURo"}"#,
+        )
+        .map_err(|_| crate::Error::new(ErrorKind::Malformed))?;
+        let signer = secret_jwk
+            .signing_key::<EdDsa>()
+            .map_err(|_| crate::Error::new(ErrorKind::Malformed))?;
+        let verify_key = AnyVerifyKey::from_jwk(&public_jwk)
+            .map_err(|_| crate::Error::new(ErrorKind::Malformed))?;
+        let claims = TestClaims {
+            iss: "https://id.example.org".to_owned(),
+            aud: "directory".to_owned(),
+            sub: "app-sync".to_owned(),
+            client_id: "app-sync".to_owned(),
+            scope: "directory:bind".to_owned(),
+            exp: 2_000,
+        };
+        let compact = Unsigned::<EdDsa>::jwt::<TestAccessToken>(Header::new(), &claims)
+            .map_err(|_| crate::Error::new(ErrorKind::Malformed))?
+            .sign(&signer)
+            .map_err(|_| crate::Error::new(ErrorKind::Malformed))?;
+
+        let listener = bind_tcp_loopback()?;
+        let addr = listener
+            .local_addr()
+            .map_err(|_| crate::Error::new(ErrorKind::Io))?;
+        let server = thread::spawn(move || -> Result<(), crate::Error> {
+            let (mut stream, _) = listener
+                .accept()
+                .map_err(|_| crate::Error::new(ErrorKind::Io))?;
+            let verifier = AppTokenVerifier::new(
+                verify_key,
+                Issuer::new("https://id.example.org")
+                    .map_err(|_| crate::Error::new(ErrorKind::Malformed))?,
+                Audience::new("directory").map_err(|_| crate::Error::new(ErrorKind::Malformed))?,
+                Leeway::new(30).map_err(|_| crate::Error::new(ErrorKind::Malformed))?,
+                "directory:bind".to_owned(),
+            )?;
+            let mut auth = make_auth()?.with_app_token_verifier(verifier);
+            let mut rng = ident_testkit::seeded(12);
+            let cfg = LdapConfig {
+                app_identity_prefix: Some("app:".to_owned()),
+            };
+            handle_ldap_connection(&mut stream, &mut auth, &cfg, UnixTime::new(1_000), &mut rng)
+        });
+
+        let mut client = connect_tcp_loopback(addr)?;
+        write_message(
+            &mut client,
+            &LdapMessage {
+                message_id: 1,
+                op: LdapOp::BindRequest(BindRequest {
+                    version: 3,
+                    name: "uid=app:app-sync,dc=example,dc=org".to_owned(),
+                    auth: BindAuth::Simple(SecretBytes::new(compact.as_str().as_bytes().to_vec())),
+                }),
+            },
+        )?;
+        let Some(LdapMessage {
+            op: LdapOp::BindResponse(res),
+            ..
+        }) = read_message(&mut client)?
+        else {
+            return Err(crate::Error::new(ErrorKind::Malformed));
+        };
+        assert_eq!(res.code, ResultCode::Success);
+        write_message(
+            &mut client,
+            &LdapMessage {
+                message_id: 2,
+                op: LdapOp::UnbindRequest,
+            },
+        )?;
         server
             .join()
             .map_err(|_| crate::Error::new(ErrorKind::Io))??;

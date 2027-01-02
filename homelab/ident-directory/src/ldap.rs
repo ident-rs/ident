@@ -7,7 +7,7 @@ use core::fmt;
 use std::io::{Read, Write};
 
 use ident_base::SecretBytes;
-use zeroize::Zeroize;
+use zeroize::Zeroizing;
 
 use crate::ber::{MAX_LDAP_FRAME_LEN, Reader, TAG_SEQUENCE, Writer, decode_len};
 use crate::{Error, ErrorKind};
@@ -570,7 +570,7 @@ pub fn read_message<R: Read>(reader: &mut R) -> Result<Option<LdapMessage>, Erro
         return Err(Error::new(ErrorKind::TooLarge));
     }
 
-    let mut frame = vec![0u8; total_len];
+    let mut frame = Zeroizing::new(vec![0u8; total_len]);
     if let Some(dst) = frame.get_mut(..header.len()) {
         dst.copy_from_slice(&header);
     }
@@ -580,20 +580,16 @@ pub fn read_message<R: Read>(reader: &mut R) -> Result<Option<LdapMessage>, Erro
             .map_err(|_| Error::new(ErrorKind::Malformed))?;
     }
 
-    let result = decode_message(&frame);
-    frame.zeroize();
-    result.map(Some)
+    decode_message(&frame).map(Some)
 }
 
 /// Writes one bounded LDAPv3 message to `writer` and flushes it.
 pub fn write_message<W: Write>(writer: &mut W, msg: &LdapMessage) -> Result<(), Error> {
-    let mut encoded = encode_message(msg)?;
-    let res = writer
+    let encoded = Zeroizing::new(encode_message(msg)?);
+    writer
         .write_all(&encoded)
         .and_then(|()| writer.flush())
-        .map_err(|_| Error::new(ErrorKind::Io));
-    encoded.zeroize();
-    res
+        .map_err(|_| Error::new(ErrorKind::Io))
 }
 
 #[cfg(test)]

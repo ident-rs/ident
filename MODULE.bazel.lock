@@ -497,7 +497,7 @@
   "facts": {
     "@@rules_rust+//crate_universe:extensions.bzl%crate": {
       "crates": {
-        "checksum": "0e0017eca5a8bd4671bb60bbc33bd8d4d3fa1b5ee21d722cc563b29b61ca7e50",
+        "checksum": "f779c7300e5a7457a12f40c8e26fd0886eac037d28f99e614b5d0b4e92d42b6e",
         "crates": {
           "aead 0.6.1": "{\"common_attrs\":{\"crate_features\":[\"alloc\"],\"deps\":[{\"alias\":\"common\",\"id\":\"crypto-common 0.2.2\",\"target\":\"crypto_common\"},{\"id\":\"inout 0.2.6\",\"target\":\"inout\"}],\"edition\":\"2024\"},\"license\":\"MIT OR Apache-2.0\",\"repository\":{\"Http\":{\"sha256\":\"1973cfbc1a2daf9cf550e74e1f088c28e7f7d8c1e1418fb6c9dc5184b7e84c99\",\"url\":\"https://static.crates.io/crates/aead/0.6.1/download\"}},\"targets\":[{\"Library\":{\"crate_name\":\"aead\",\"crate_root\":\"src/lib.rs\"}}]}",
           "aes 0.9.4": "{\"common_attrs\":{\"crate_features\":[\"zeroize\"],\"deps\":{\"common\":[{\"id\":\"cipher 0.5.2\",\"target\":\"cipher\"},{\"id\":\"cpubits 0.1.1\",\"target\":\"cpubits\"},{\"id\":\"zeroize 1.9.2\",\"target\":\"zeroize\"}],\"selects\":{\"cfg(any(target_arch = \\\"aarch64\\\", target_arch = \\\"x86_64\\\", target_arch = \\\"x86\\\"))\":[{\"id\":\"cpufeatures 0.3.2\",\"target\":\"cpufeatures\"}]}},\"edition\":\"2024\"},\"license\":\"MIT OR Apache-2.0\",\"repository\":{\"Http\":{\"sha256\":\"fc0fc36d7440d015b45468ba08a21e80e056ebbd014c611c6298bb7503e04bd1\",\"url\":\"https://static.crates.io/crates/aes/0.9.4/download\"}},\"targets\":[{\"Library\":{\"crate_name\":\"aes\",\"crate_root\":\"src/lib.rs\"}}]}",
@@ -680,7 +680,7 @@
           "cargo_config": "\"sha256:74234e98afe7498fb5daf1f36ac2d78acc339464f950703b8c019892f982b90b\"",
           "cargo_lock": "\"sha256:321e39c766bb07647f717b3f500a3c4d5d07a774027a689d4fb20b4cd8f03ac0\"",
           "direct_packages": "\"sha256:44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a\"",
-          "manifests": "\"sha256:823020ae842e0c0313d7672c771eff87984403d83669dc05585a8d0ff222b75a\"",
+          "manifests": "\"sha256:e4f6d77f874ea08f078b083f402f11d4c66d68cdeea2358af0d83bcb4e881962\"",
           "resolution": "\"sha256:d164624361caa51e9f09ea1e97c7921a3edf98b10f7b98ca86db6ed983bbbd8f\"",
           "resolver_version": "\"2\"",
           "rustc_cfgs": "\"sha256:d80c34b2ecd56da5d143a996abb84aad1fb01565d8623c7ee929bbc891c4a53e\"",

@@ -13,8 +13,8 @@ use hmac::{Hmac, KeyInit as _, Mac as _};
 use ident_base::{Entropy, Row, SecretBytes, UnixTime, Version};
 use ident_expose::Expose as _;
 use ident_factor::{
-    Attempts, Backoff, Cap, Digits, FreeAttempts, OtpCode, Record as FactorRecord, Throttle, Totp,
-    TotpStep, Wait,
+    Attempts, Backoff, Cap, Digits, FreeAttempts, Key as FactorKey, OtpCode,
+    Record as FactorRecord, Throttle, Totp, TotpStep, Wait,
 };
 use ident_jose::{AnyVerifyKey, Audience, Issuer, Jwt, Leeway, Policy, TokenKind, Typ};
 use serde::Deserialize;
@@ -253,6 +253,12 @@ impl AppTokenVerifier {
             return Err(Error::new(ErrorKind::InvalidCredentials));
         }
 
+        if let Some(ref client_id) = claims.client_id
+            && !bool::from(client_id.as_bytes().ct_eq(claims.sub.as_bytes()))
+        {
+            return Err(Error::new(ErrorKind::InvalidCredentials));
+        }
+
         let token_id = claims.client_id.as_deref().unwrap_or(&claims.sub);
         if !bool::from(token_id.as_bytes().ct_eq(identity.as_bytes())) {
             return Err(Error::new(ErrorKind::InvalidCredentials));
@@ -319,24 +325,33 @@ impl DirectoryAuthenticator {
         self.users.values().map(|u| &u.profile)
     }
 
-    /// Parses a raw bind/RADIUS credential string.
+    /// Parses a raw bind/RADIUS credential string and resolves the effective identity.
     ///
-    /// Identities matching `app_prefix` (if configured) are verified as scoped
-    /// `at+jwt` tokens; every other identity **must** supply password + TOTP.
+    /// Identities matching a non-empty `app_prefix` (if configured) strip the
+    /// prefix and verify as scoped `at+jwt` tokens; every other identity **must**
+    /// supply password + TOTP. Empty prefixes are ignored so human logins can
+    /// never be routed to app-token verification.
     pub fn parse_raw_credential(
         &self,
         identity: &str,
         raw: &SecretBytes,
         app_prefix: Option<&str>,
-    ) -> Result<Credential, Error> {
-        if let Some(prefix) = app_prefix
-            && identity.starts_with(prefix)
+    ) -> Result<(String, Credential), Error> {
+        if let Some(prefix) = app_prefix.filter(|p| !p.is_empty())
+            && let Some(stripped) = identity.strip_prefix(prefix)
         {
-            return Ok(Credential::AppToken(SecretBytes::new(
-                raw.expose().to_vec(),
-            )));
+            if stripped.is_empty() {
+                return Err(Error::new(ErrorKind::InvalidCredentials));
+            }
+            return Ok((
+                stripped.to_owned(),
+                Credential::AppToken(SecretBytes::new(raw.expose().to_vec())),
+            ));
         }
-        split_password_and_totp(raw, self.code_digits)
+        Ok((
+            identity.to_owned(),
+            split_password_and_totp(raw, self.code_digits)?,
+        ))
     }
 
     /// Authenticates `identity` using either a password + TOTP pair or a scoped app token.
@@ -384,19 +399,45 @@ impl DirectoryAuthenticator {
                     .totp
                     .verify(permit, code, step_row, entropy)
                     .map_err(|_| Error::new(ErrorKind::InvalidCredentials))?;
+
+                let mut next_step_record: Option<TotpStep> = None;
+                let mut next_attempts_record: Option<Attempts> = None;
+                for (key, record, _) in pending.effect().puts() {
+                    match (key, record) {
+                        (FactorKey::TotpStep, FactorRecord::TotpStep(step)) => {
+                            next_step_record = Some(*step);
+                        }
+                        (FactorKey::Attempts, FactorRecord::Attempts(attempts)) => {
+                            next_attempts_record = Some(*attempts);
+                        }
+                        _ => {}
+                    }
+                }
+
+                // Always validate guards against our stored rows before minting receipt.
+                pending
+                    .effect()
+                    .check(|key| match key {
+                        FactorKey::Attempts => user.attempts.as_ref().map(Row::version),
+                        FactorKey::TotpStep => user.last_step.as_ref().map(Row::version),
+                        _ => None,
+                    })
+                    .map_err(|_| Error::new(ErrorKind::InvalidCredentials))?;
+
                 let receipt = mint_local_receipt(pending.effect());
                 let otp_verdict = pending
                     .settle(receipt)
                     .map_err(|_| Error::new(ErrorKind::InvalidCredentials))?;
 
                 match (pw_ok, otp_verdict) {
-                    (true, Ok(matched)) => {
+                    (true, Ok(_)) => {
+                        let step =
+                            next_step_record.ok_or_else(|| Error::new(ErrorKind::Malformed))?;
                         let next_ver = user
                             .last_step
                             .as_ref()
                             .map_or(1u64, |r| r.version().get().saturating_add(1));
-                        let encoded = encode_totp_step_record(matched.step())?;
-                        user.last_step = Some(Row::new(encoded, Version::new(next_ver)));
+                        user.last_step = Some(Row::new(step, Version::new(next_ver)));
                         user.attempts = None;
                         Ok(AuthenticatedIdentity::User {
                             username: user.profile.username.clone(),
@@ -406,14 +447,13 @@ impl DirectoryAuthenticator {
                         })
                     }
                     _ => {
-                        let (prev_count, next_ver) =
-                            user.attempts.as_ref().map_or((0u32, 1u64), |r| {
-                                let c = decode_attempt_count(r.record()).unwrap_or(0);
-                                (c, r.version().get().saturating_add(1))
-                            });
-                        let next_attempts =
-                            encode_attempts_record(prev_count.saturating_add(1), now)?;
-                        user.attempts = Some(Row::new(next_attempts, Version::new(next_ver)));
+                        let attempts =
+                            next_attempts_record.ok_or_else(|| Error::new(ErrorKind::Malformed))?;
+                        let next_ver = user
+                            .attempts
+                            .as_ref()
+                            .map_or(1u64, |r| r.version().get().saturating_add(1));
+                        user.attempts = Some(Row::new(attempts, Version::new(next_ver)));
                         Err(Error::new(ErrorKind::InvalidCredentials))
                     }
                 }
@@ -422,48 +462,14 @@ impl DirectoryAuthenticator {
     }
 }
 
-#[allow(clippy::disallowed_methods)]
+#[expect(
+    clippy::disallowed_methods,
+    reason = "in-process state checked guards and applied effect puts before minting receipt"
+)]
 const fn mint_local_receipt(
-    effect: &ident_base::Effect<ident_factor::Key, FactorRecord>,
+    effect: &ident_base::Effect<FactorKey, FactorRecord>,
 ) -> ident_base::Receipt {
     effect.host_applied()
-}
-
-fn encode_totp_step_record(step: u64) -> Result<TotpStep, Error> {
-    let mut bytes = [0u8; 10];
-    if let Some(hdr) = bytes.get_mut(..2) {
-        hdr.copy_from_slice(&[1, 1]);
-    }
-    if let Some(body) = bytes.get_mut(2..) {
-        body.copy_from_slice(&step.to_be_bytes());
-    }
-    match FactorRecord::decode(&bytes) {
-        Ok(FactorRecord::TotpStep(s)) => Ok(s),
-        _ => Err(Error::new(ErrorKind::Malformed)),
-    }
-}
-
-fn encode_attempts_record(count: u32, now: UnixTime) -> Result<Attempts, Error> {
-    let mut bytes = [0u8; 14];
-    if let Some(hdr) = bytes.get_mut(..2) {
-        hdr.copy_from_slice(&[1, 0]);
-    }
-    if let Some(c) = bytes.get_mut(2..6) {
-        c.copy_from_slice(&count.to_be_bytes());
-    }
-    if let Some(t) = bytes.get_mut(6..14) {
-        t.copy_from_slice(&now.secs().to_be_bytes());
-    }
-    match FactorRecord::decode(&bytes) {
-        Ok(FactorRecord::Attempts(a)) => Ok(a),
-        _ => Err(Error::new(ErrorKind::Malformed)),
-    }
-}
-
-fn decode_attempt_count(attempts: &Attempts) -> Option<u32> {
-    let encoded = FactorRecord::Attempts(*attempts).encode();
-    let count_bytes = encoded.get(2..6)?.first_chunk::<4>()?;
-    Some(u32::from_be_bytes(*count_bytes))
 }
 
 #[cfg(test)]
@@ -630,6 +636,74 @@ mod tests {
     }
 
     #[test]
+    fn throttle_keeps_monotonic_last_timestamp_under_backward_clock_skew()
+    -> Result<(), crate::Error> {
+        let mut auth = make_auth()?;
+        let mut rng = ident_testkit::seeded(20);
+        let bad = Credential::PasswordAndTotp {
+            password: SecretBytes::new(b"wrong".to_vec()),
+            code: OtpCode::parse("000000").map_err(|_| crate::Error::new(ErrorKind::Malformed))?,
+        };
+        for _ in 0..4 {
+            assert_eq!(
+                auth.authenticate("alice", &bad, UnixTime::new(1_000), &mut rng)
+                    .err()
+                    .map(|e| e.kind()),
+                Some(ErrorKind::InvalidCredentials)
+            );
+        }
+        // 5th failure under backward clock skew must keep `last = max(1000, 990) = 1000`,
+        // so Wait(2) keeps the account throttled through 1001.
+        assert_eq!(
+            auth.authenticate("alice", &bad, UnixTime::new(990), &mut rng)
+                .err()
+                .map(|e| e.kind()),
+            Some(ErrorKind::InvalidCredentials)
+        );
+        assert_eq!(
+            auth.authenticate("alice", &bad, UnixTime::new(995), &mut rng)
+                .err()
+                .map(|e| e.kind()),
+            Some(ErrorKind::Throttled)
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn app_identity_prefix_strips_prefix_and_ignores_empty_prefix() -> Result<(), crate::Error> {
+        let auth = make_auth()?;
+        let raw_token = SecretBytes::new(b"tok".to_vec());
+        let (id, cred) = auth.parse_raw_credential("app:app-sync", &raw_token, Some("app:"))?;
+        assert_eq!(id, "app-sync");
+        assert!(matches!(cred, Credential::AppToken(_)));
+
+        // Bare prefix with no client_id rejected.
+        assert_eq!(
+            auth.parse_raw_credential("app:", &raw_token, Some("app:"))
+                .err()
+                .map(|e| e.kind()),
+            Some(ErrorKind::InvalidCredentials)
+        );
+
+        // Empty prefix ignored so human logins cannot be routed to AppToken.
+        let bare_pw = SecretBytes::new(b"correct-horse-battery".to_vec());
+        assert_eq!(
+            auth.parse_raw_credential("alice", &bare_pw, Some(""))
+                .err()
+                .map(|e| e.kind()),
+            Some(ErrorKind::InvalidCredentials)
+        );
+        let (user_id, user_cred) = auth.parse_raw_credential(
+            "alice",
+            &SecretBytes::new(format!("correct-horse-battery{TOTP_CODE_6}").into_bytes()),
+            Some(""),
+        )?;
+        assert_eq!(user_id, "alice");
+        assert!(matches!(user_cred, Credential::PasswordAndTotp { .. }));
+        Ok(())
+    }
+
+    #[test]
     fn verifies_scoped_app_token_and_rejects_wrong_scope_or_identity() -> Result<(), crate::Error> {
         #[derive(Serialize, Deserialize)]
         struct TestClaims {
@@ -712,6 +786,30 @@ mod tests {
         // Token bound to another client_id rejected.
         assert_eq!(
             auth.authenticate("other-app", &good, now, &mut rng)
+                .err()
+                .map(|e| e.kind()),
+            Some(ErrorKind::InvalidCredentials)
+        );
+
+        // User-delegated token where sub != client_id rejected.
+        let mismatched = TestClaims {
+            iss: "https://id.example.org".to_owned(),
+            aud: "directory".to_owned(),
+            sub: "alice".to_owned(),
+            client_id: "app-sync".to_owned(),
+            scope: "directory:bind".to_owned(),
+            exp: 2_000,
+        };
+        let mismatched_compact =
+            Unsigned::<EdDsa>::jwt::<TestAccessToken>(Header::new(), &mismatched)
+                .map_err(|_| crate::Error::new(ErrorKind::Malformed))?
+                .sign(&signer)
+                .map_err(|_| crate::Error::new(ErrorKind::Malformed))?;
+        let mismatched_cred = Credential::AppToken(SecretBytes::new(
+            mismatched_compact.as_str().as_bytes().to_vec(),
+        ));
+        assert_eq!(
+            auth.authenticate("app-sync", &mismatched_cred, now, &mut rng)
                 .err()
                 .map(|e| e.kind()),
             Some(ErrorKind::InvalidCredentials)
