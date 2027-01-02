@@ -1,7 +1,7 @@
 use http::StatusCode;
 use ident_base::{Slot, UnixTime};
 
-use crate::authorize::{Authn, Ctx, Entry, client_row, entry, page};
+use crate::authorize::{Authn, Ctx, Entry, client_row, entry, page, same_session};
 use crate::client::client_key;
 use crate::interaction::Browser;
 use crate::names::Ticket;
@@ -63,10 +63,10 @@ impl Provider {
             if record.stage != Stage::Consent || !record.binding.ct_eq(&ctx.binding) {
                 return page();
             }
-            let Some(who) = record.authn.as_ref() else {
+            let Some((who, current)) = record.authn.as_ref().zip(ctx.login.as_ref()) else {
                 return page();
             };
-            if ctx.login.as_ref() != Some(&who.0) {
+            if !same_session(who, current) {
                 return page();
             }
             let Requested::Authorization(request) = &record.request else {
@@ -76,7 +76,7 @@ impl Provider {
                 ctx.clone(),
                 ticket.clone(),
                 request.as_ref().clone(),
-                who.clone(),
+                current.clone(),
                 None,
             ))
         }))
@@ -95,16 +95,13 @@ fn consent_load(
         let Some((_, client)) = client_row(rows, &ckey) else {
             return page();
         };
-        if client.owner(&request.client) != request.owner || !client.registers(&request.redirect_uri)
+        if client.owner(&request.client) != request.owner
+            || !client.registers(&request.redirect_uri)
         {
             return page();
         }
-        let (again_ctx, again_ticket, again_request, again_who) = (
-            ctx.clone(),
-            ticket.clone(),
-            request.clone(),
-            who.clone(),
-        );
+        let (again_ctx, again_ticket, again_request, again_who) =
+            (ctx.clone(), ticket.clone(), request.clone(), who.clone());
         match entry(client, &who, groups.as_deref(), move |groups| {
             consent_load(
                 again_ctx,

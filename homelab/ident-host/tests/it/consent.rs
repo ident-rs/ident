@@ -249,7 +249,9 @@ fn the_page_is_told_the_client_the_scopes_and_the_resource() -> Check {
     let got = site.question(&ticket_body(&plain), &site.cookies(), 203)?;
     assert_eq!(
         shape(&got),
-        told(r#"{"client_id":"app","client_name":"Mum's <b>notes</b>","scope":"openid","remember":true}"#)
+        told(
+            r#"{"client_id":"app","client_name":"Mum's <b>notes</b>","scope":"openid","remember":true}"#
+        )
     );
 
     let session = site.rig.session_cookie(site.live.token());
@@ -270,13 +272,9 @@ fn the_page_is_told_the_client_the_scopes_and_the_resource() -> Check {
         );
     }
     let login = site.send(authorize_request(&[], &[browser_cookie(7)])?, 206)?;
-    let login_ticket = ok(login
-        .headers()
-        .get(LOCATION)
-        .ok_or("no Location")?
-        .to_str())?
-    .strip_prefix("/login#ticket=")
-    .ok_or("not the login page")?;
+    let login_ticket = ok(login.headers().get(LOCATION).ok_or("no Location")?.to_str())?
+        .strip_prefix("/login#ticket=")
+        .ok_or("not the login page")?;
     assert_eq!(
         shape(&site.question(&ticket_body(login_ticket), &site.cookies(), 207)?),
         problem(400, REJECTED),
@@ -646,5 +644,72 @@ fn a_round_trip_that_fails_or_a_row_that_moves_never_reads_as_no_consent() -> Ch
     assert_eq!(shape(&site.kept(302)?), problem(500, SERVER));
     assert_eq!(shape(&site.withdraw(&id, 303)?), problem(500, SERVER));
     assert_eq!(site.row(name)?, Some(other));
+    Ok(())
+}
+
+#[test]
+fn a_consent_ticket_follows_its_session_and_current_method() -> Check {
+    let rig = with_ring(&full()?)?;
+    let browser = BrowserToken::generate(&mut seeded(7));
+    let mut device = Authenticator::new();
+    let live = staff_in(&rig, &browser, &mut device, T0)?;
+    let list = format!(
+        r#"{{"clients":[{{"client_id":"app","client_name":"Notes","redirect_uris":["{CB}"],
+        "token_endpoint_auth_method":"none","id_token_signed_response_alg":"ES256",
+        "groups":["staff"],"passkey_only":true}}]}}"#
+    );
+    let deployment = Deployment::new(
+        address(ID)?,
+        ok(default_lifetimes().build())?,
+        pages::none()?,
+    );
+    let site = Site {
+        rig,
+        live,
+        deployment: ok(deployment.with_clients(&list))?,
+    };
+    let stored = site.send(request("GET", &format!("{ID}/userinfo"), &[])?, 310)?;
+    assert_eq!(stored.status().as_u16(), 401);
+
+    let ticket = site.ticket(&[], 311)?;
+    let second = login(
+        &site.rig.mem,
+        &site.rig.core,
+        &browser,
+        &mut device,
+        site.live.token().account(),
+        3,
+        T0 + 6,
+    )?;
+    let other_session = vec![browser_cookie(7), site.rig.session_cookie(second.token())];
+    assert_eq!(
+        shape(&site.question(&ticket_body(&ticket), &other_session, 312)?),
+        problem(400, REJECTED)
+    );
+    let allow = format!(r#"{{"ticket":"{ticket}","scope":"openid"}}"#);
+    assert_eq!(
+        shape(&site.decide(&allow, &other_session, 313)?),
+        problem(400, REJECTED)
+    );
+
+    let mut jar = common::enrol::Jar::default();
+    jar.set(
+        ident_accounts::BROWSER_COOKIE,
+        &browser.display().to_string(),
+    );
+    jar.set(
+        ident_accounts::SESSION_COOKIE,
+        &site.live.token().display().to_string(),
+    );
+    let opened = jar.send(&site.rig, "/api/v1/enrol", "{}", 314)?;
+    assert_eq!(opened.status().as_u16(), 200);
+    let app = common::pair::enrolled(&site.rig, &mut jar, 315)?;
+    let now = site.rig.mem.now.get() + 30;
+    site.rig.mem.now.set(now);
+    let step = common::pair::form("ada", common::pair::PASSWORD, &app.code(now)?);
+    let stepped = jar.send(&site.rig, common::pair::STEP_UP, &step, 318)?;
+    assert_eq!(stepped.status().as_u16(), 200);
+    let to = resumed_to(&site.decide(&allow, &jar.lines(), 319)?)?;
+    assert!(to.starts_with("/login#ticket="), "{to}");
     Ok(())
 }

@@ -125,6 +125,32 @@ fn a_consent_to_a_client_that_wants_the_amr_since_leads_to_another_login() -> Re
 }
 
 #[test]
+fn a_consent_checks_the_current_sessions_amr_for_code_and_device_grants() -> Result {
+    let mut rig = wanting(ConsentPolicy::Ask)?;
+    let (passkey, password) = (browser(Some(by(PASSKEY)?)), browser(Some(by(PASSWORD)?)));
+    let asked = consent(rig.get(&query(&[], &[])?, &passkey, NOW)?)?;
+    let need = login(rig.resume(asked.ticket(), &password, grant("openid", None)?, NOW)?)?;
+    assert_eq!(need.reauth(), Reauth::NotRequired);
+
+    let mut d = DeviceRig::new()?;
+    device_wants(&mut d, PASSKEY)?;
+    let code = UserCode::parse(&d.start("openid")?.user_code)?;
+    let step = d.f.rig.provider.device_verify(&code, &passkey, NOW);
+    let asked = consent(d.f.rig.run(step, NOW)?)?;
+    let before = d.f.rows(NOW);
+    turned_away(
+        d.f.rig
+            .resume(asked.ticket(), &password, allow("openid")?, NOW)?,
+    )?;
+    assert_eq!(d.f.rows(NOW), before);
+    let end =
+        d.f.rig
+            .resume(asked.ticket(), &passkey, allow("openid")?, NOW)?;
+    assert_eq!(ended(end)?, DeviceEnd::Allowed);
+    Ok(())
+}
+
+#[test]
 fn the_page_that_signs_in_learns_the_amr_of_a_client_without_a_name() -> Result {
     for amr in [None, Some(PASSKEY)] {
         let mut rig = Rig::new()?;
