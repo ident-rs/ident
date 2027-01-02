@@ -5,6 +5,8 @@
 //! synchronous `TcpStream` helpers, and EAP-TLS MSK keying material export
 //! (RFC 5216 and RFC 9190).
 
+mod node_interop;
+
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::sync::Arc;
@@ -19,7 +21,7 @@ use rustls::crypto::CryptoProvider;
 use rustls::{
     CipherSuite, ClientConfig, ClientConnection, NamedGroup, ServerConfig, ServerConnection,
 };
-use rustls_pki_types::{CertificateDer, PrivateKeyDer, ServerName};
+use rustls_pki_types::{CertificateDer, PrivateKeyDer, PrivateSec1KeyDer, ServerName};
 
 fn tlv(tag: u8, body: &[u8]) -> Vec<u8> {
     let mut out = vec![tag];
@@ -37,7 +39,7 @@ fn tlv(tag: u8, body: &[u8]) -> Vec<u8> {
     out
 }
 
-fn der_seq(parts: &[Vec<u8>]) -> Vec<u8> {
+pub(crate) fn der_seq(parts: &[Vec<u8>]) -> Vec<u8> {
     let mut body = Vec::new();
     for p in parts {
         body.extend_from_slice(p);
@@ -53,7 +55,7 @@ fn der_set(parts: &[Vec<u8>]) -> Vec<u8> {
     tlv(0x31, &body)
 }
 
-fn der_oid(bytes: &[u8]) -> Vec<u8> {
+pub(crate) fn der_oid(bytes: &[u8]) -> Vec<u8> {
     tlv(0x06, bytes)
 }
 
@@ -65,7 +67,7 @@ fn der_ia5_ctx(tag: u8, s: &str) -> Vec<u8> {
     tlv(tag, s.as_bytes())
 }
 
-fn der_bit_string(bytes: &[u8]) -> Vec<u8> {
+pub(crate) fn der_bit_string(bytes: &[u8]) -> Vec<u8> {
     let mut body = Vec::with_capacity(bytes.len().saturating_add(1));
     body.push(0);
     body.extend_from_slice(bytes);
@@ -95,7 +97,7 @@ fn alg_ed25519() -> Vec<u8> {
     der_seq(&[der_oid(&[0x2b, 0x65, 0x70])])
 }
 
-fn spki_p256(key: &p256::ecdsa::SigningKey) -> Vec<u8> {
+pub(crate) fn spki_p256(key: &p256::ecdsa::SigningKey) -> Vec<u8> {
     let alg = der_seq(&[
         // id-ecPublicKey
         der_oid(&[0x2a, 0x86, 0x48, 0xce, 0x3d, 0x02, 0x01]),
@@ -106,14 +108,25 @@ fn spki_p256(key: &p256::ecdsa::SigningKey) -> Vec<u8> {
     der_seq(&[alg, der_bit_string(&pub_bytes)])
 }
 
-fn spki_ed25519(key: &ed25519_dalek::SigningKey) -> Vec<u8> {
+pub(crate) fn spki_p384(key: &p384::ecdsa::SigningKey) -> Vec<u8> {
+    let alg = der_seq(&[
+        // id-ecPublicKey (1.2.840.10045.2.1)
+        der_oid(&[0x2a, 0x86, 0x48, 0xce, 0x3d, 0x02, 0x01]),
+        // secp384r1 (1.3.132.0.34)
+        der_oid(&[0x2b, 0x81, 0x04, 0x00, 0x22]),
+    ]);
+    let pub_bytes = key.verifying_key().to_sec1_bytes();
+    der_seq(&[alg, der_bit_string(&pub_bytes)])
+}
+
+pub(crate) fn spki_ed25519(key: &ed25519_dalek::SigningKey) -> Vec<u8> {
     der_seq(&[
         alg_ed25519(),
         der_bit_string(&key.verifying_key().to_bytes()),
     ])
 }
 
-fn ext_basic_constraints(is_ca: bool) -> Vec<u8> {
+pub(crate) fn ext_basic_constraints(is_ca: bool) -> Vec<u8> {
     let bc_val = if is_ca {
         der_seq(&[tlv(0x01, &[0xff])])
     } else {
@@ -126,7 +139,7 @@ fn ext_basic_constraints(is_ca: bool) -> Vec<u8> {
     ])
 }
 
-fn ext_san(dns: Option<&str>, email: Option<&str>) -> Vec<u8> {
+pub(crate) fn ext_san(dns: Option<&str>, email: Option<&str>) -> Vec<u8> {
     let mut names = Vec::new();
     if let Some(d) = dns {
         names.push(der_ia5_ctx(0x82, d));
@@ -141,7 +154,7 @@ fn ext_san(dns: Option<&str>, email: Option<&str>) -> Vec<u8> {
     ])
 }
 
-fn sign_cert_p256(
+pub(crate) fn sign_cert_p256(
     serial: u8,
     issuer_cn: &str,
     subject_cn: &str,
@@ -193,12 +206,32 @@ fn sign_cert_ed25519(
     CertificateDer::from(cert)
 }
 
-fn p256_key(seed: u8) -> Result<p256::ecdsa::SigningKey, ident_tls::Error> {
+pub(crate) fn p256_key(seed: u8) -> Result<p256::ecdsa::SigningKey, ident_tls::Error> {
     p256::ecdsa::SigningKey::from_slice(&[seed; 32])
         .map_err(|_| ident_tls::Error::new(ErrorKind::Config))
 }
 
-fn p256_pkcs8_der(key: &p256::ecdsa::SigningKey) -> PrivateKeyDer<'static> {
+pub(crate) fn p256_sec1_key(
+    seed: u8,
+) -> Result<(p256::ecdsa::SigningKey, PrivateKeyDer<'static>), ident_tls::Error> {
+    let secret = p256::SecretKey::from_slice(&[seed; 32])
+        .map_err(|_| ident_tls::Error::new(ErrorKind::Config))?;
+    let sec1 = secret
+        .to_sec1_der()
+        .map_err(|_| ident_tls::Error::new(ErrorKind::Config))?;
+    let signing = p256::ecdsa::SigningKey::from(&secret);
+    Ok((
+        signing,
+        PrivateKeyDer::Sec1(PrivateSec1KeyDer::from(sec1.to_vec())),
+    ))
+}
+
+pub(crate) fn p384_key(seed: u8) -> Result<p384::ecdsa::SigningKey, ident_tls::Error> {
+    p384::ecdsa::SigningKey::from_slice(&[seed; 48])
+        .map_err(|_| ident_tls::Error::new(ErrorKind::Config))
+}
+
+pub(crate) fn p256_pkcs8_der(key: &p256::ecdsa::SigningKey) -> PrivateKeyDer<'static> {
     use pkcs8::EncodePrivateKey as _;
     let doc = key.to_pkcs8_der();
     PrivateKeyDer::Pkcs8(
@@ -208,7 +241,7 @@ fn p256_pkcs8_der(key: &p256::ecdsa::SigningKey) -> PrivateKeyDer<'static> {
     )
 }
 
-fn ed25519_pkcs8_der(key: &ed25519_dalek::SigningKey) -> PrivateKeyDer<'static> {
+pub(crate) fn p384_pkcs8_der(key: &p384::ecdsa::SigningKey) -> PrivateKeyDer<'static> {
     use pkcs8::EncodePrivateKey as _;
     let doc = key.to_pkcs8_der();
     PrivateKeyDer::Pkcs8(
@@ -218,7 +251,17 @@ fn ed25519_pkcs8_der(key: &ed25519_dalek::SigningKey) -> PrivateKeyDer<'static> 
     )
 }
 
-fn pem_block(label: &str, der: &[u8]) -> String {
+pub(crate) fn ed25519_pkcs8_der(key: &ed25519_dalek::SigningKey) -> PrivateKeyDer<'static> {
+    use pkcs8::EncodePrivateKey as _;
+    let doc = key.to_pkcs8_der();
+    PrivateKeyDer::Pkcs8(
+        doc.map(|d| d.as_bytes().to_vec())
+            .unwrap_or_default()
+            .into(),
+    )
+}
+
+pub(crate) fn pem_block(label: &str, der: &[u8]) -> String {
     let mut out = format!("-----BEGIN {label}-----\n");
     const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
     let mut line = String::new();
@@ -299,15 +342,15 @@ fn exchange_data(
     Ok(())
 }
 
-struct TestPki {
-    ca_cert: CertificateDer<'static>,
-    server_cert: CertificateDer<'static>,
-    server_key: PrivateKeyDer<'static>,
-    client_cert: CertificateDer<'static>,
-    client_key: PrivateKeyDer<'static>,
+pub(crate) struct TestPki {
+    pub(crate) ca_cert: CertificateDer<'static>,
+    pub(crate) server_cert: CertificateDer<'static>,
+    pub(crate) server_key: PrivateKeyDer<'static>,
+    pub(crate) client_cert: CertificateDer<'static>,
+    pub(crate) client_key: PrivateKeyDer<'static>,
 }
 
-fn make_p256_pki(seed_base: u8) -> Result<TestPki, ident_tls::Error> {
+pub(crate) fn make_p256_pki(seed_base: u8) -> Result<TestPki, ident_tls::Error> {
     let ca_key = p256_key(seed_base)?;
     let srv_key = p256_key(seed_base.saturating_add(1))?;
     let cli_key = p256_key(seed_base.saturating_add(2))?;
@@ -551,12 +594,12 @@ fn ed25519_cert_chain_and_pem_helpers_round_trip() -> Result<(), Box<dyn std::er
 }
 
 #[expect(clippy::disallowed_methods, reason = "loopback test TCP listener")]
-fn bind_loopback() -> Result<TcpListener, std::io::Error> {
+pub(crate) fn bind_loopback() -> Result<TcpListener, std::io::Error> {
     TcpListener::bind("127.0.0.1:0")
 }
 
 #[expect(clippy::disallowed_methods, reason = "loopback test TCP client")]
-fn connect_loopback(addr: std::net::SocketAddr) -> Result<TcpStream, std::io::Error> {
+pub(crate) fn connect_loopback(addr: std::net::SocketAddr) -> Result<TcpStream, std::io::Error> {
     TcpStream::connect(addr)
 }
 

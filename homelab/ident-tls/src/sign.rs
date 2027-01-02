@@ -29,13 +29,14 @@ pub(crate) static SUPPORTED_SIG_ALGS: WebPkiSupportedAlgorithms = WebPkiSupporte
         &RSA_PKCS1_SHA512,
     ],
     mapping: &[
+        // Index 0 enforces TLS 1.3 curve-hash binding (RFC 8446 §4.2.3); TLS 1.2 tries the full slice (RFC 5246 §7.4.1.4.1).
         (
             SignatureScheme::ECDSA_NISTP256_SHA256,
-            &[&ECDSA_P256_SHA256],
+            &[&ECDSA_P256_SHA256, &ECDSA_P384_SHA256],
         ),
         (
             SignatureScheme::ECDSA_NISTP384_SHA384,
-            &[&ECDSA_P384_SHA384],
+            &[&ECDSA_P384_SHA384, &ECDSA_P256_SHA384],
         ),
         (SignatureScheme::ED25519, &[&ED25519_VERIFY]),
         (SignatureScheme::RSA_PSS_SHA256, &[&RSA_PSS_SHA256]),

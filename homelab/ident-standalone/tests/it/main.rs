@@ -847,3 +847,60 @@ fn serves_discovery_over_native_https() -> Result<(), Box<dyn Error>> {
     handle.join().map_err(|_| "server thread panicked")??;
     Ok(())
 }
+
+struct ReadyAnswers;
+
+impl ident_standalone::Answers for ReadyAnswers {
+    fn handle(&mut self, _request: &http::Request<Vec<u8>>, _now: UnixTime) -> Response<Vec<u8>> {
+        Response::new(b"ready".to_vec())
+    }
+}
+
+#[test]
+#[expect(
+    clippy::disallowed_methods,
+    reason = "integration test binds loopback TLS listener"
+)]
+fn https_sends_close_notify_before_eof() -> Result<(), Box<dyn Error>> {
+    let (ca, cert, key) = make_localhost_pki()?;
+    let mut roots = ident_tls::rustls::RootCertStore::empty();
+    roots.add(ca)?;
+    let tls_server = ident_tls::server_config(vec![cert], key)?;
+    let tls_client = ident_tls::client_config(roots)?;
+
+    let listener = TcpListener::bind("127.0.0.1:0")?;
+    let addr = listener.local_addr()?;
+    let stop = Arc::new(AtomicBool::new(false));
+    let stop_bg = Arc::clone(&stop);
+    let handle = thread::spawn(move || {
+        let host = Mutex::new(ReadyAnswers);
+        let sink = Mutex::new(io::sink());
+        ident_standalone::serve_tls_until(&listener, tls_server, &host, &sink, &stop_bg)
+    });
+
+    let tcp = connect_loopback(addr)?;
+    tcp.set_read_timeout(Some(TIMEOUT))?;
+    let server_name = ident_tls::rustls_pki_types::ServerName::try_from("localhost")?.to_owned();
+    let mut tls = ident_tls::connect_tls(tcp, tls_client, server_name)?;
+    let req = format!("GET /ready HTTP/1.1\r\nhost: {addr}\r\nconnection: close\r\n\r\n");
+    tls.write_all(req.as_bytes())?;
+    tls.flush()?;
+
+    let mut answer = Vec::new();
+    let read_result = tls.read_to_end(&mut answer);
+    stop.store(true, Ordering::Release);
+    let _ = connect_loopback(addr);
+    handle.join().map_err(|_| "server thread panicked")??;
+
+    read_result?;
+    let text = String::from_utf8(answer)?;
+    assert!(
+        text.starts_with("HTTP/1.1 200 OK\r\n"),
+        "unexpected response head: {text}"
+    );
+    assert!(
+        text.ends_with("\r\n\r\nready"),
+        "unexpected response body: {text}"
+    );
+    Ok(())
+}
