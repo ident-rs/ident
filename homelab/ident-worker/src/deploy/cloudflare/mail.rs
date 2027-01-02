@@ -1342,6 +1342,7 @@ const READ_ONLY: &str = "This only read. Nothing was changed.";
 pub(in crate::deploy) fn parse_domain_flag(given: &str) -> Result<String, String> {
     let cleaned = given.trim().to_ascii_lowercase();
     if cleaned.is_empty()
+        || !cleaned.contains('.')
         || cleaned.contains(['@', '/', ':'])
         || RpId::parse(&cleaned).ok().is_none()
     {
@@ -1360,18 +1361,20 @@ fn sender_of_text(from: &str) -> Option<(String, String)> {
 
 fn issue_matches_record(issue: &Issue, rec: &Record) -> bool {
     if issue.is_missing() {
-        issue.missing.as_ref().is_some_and(|m| m.same_as(rec))
-            || rec
-                .role()
-                .is_some_and(|role| issue.code == format!("{role}.missing"))
-    } else {
-        issue.missing.as_ref().is_some_and(|m| m.same_as(rec))
-            || issue.existing.as_ref().is_some_and(|e| e.same_slot(rec))
-            || issue.multiple.iter().any(|e| e.same_slot(rec))
-            || rec
-                .role()
-                .is_some_and(|role| issue.code.starts_with(&format!("{role}.")))
+        if let Some(missing) = &issue.missing {
+            return missing.same_as(rec);
+        }
+        return rec
+            .role()
+            .is_some_and(|role| issue.code == format!("{role}.missing"));
     }
+    if issue.missing.is_some() || issue.existing.is_some() || !issue.multiple.is_empty() {
+        return issue.missing.as_ref().is_some_and(|m| m.same_as(rec))
+            || issue.existing.as_ref().is_some_and(|e| e.same_slot(rec))
+            || issue.multiple.iter().any(|e| e.same_slot(rec));
+    }
+    rec.role()
+        .is_some_and(|role| issue.code.starts_with(&format!("{role}.")))
 }
 
 struct CheckedRecords {

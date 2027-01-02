@@ -2301,9 +2301,11 @@ fn dns_check_reports_missing_mismatched_disabled_unboarded_and_refuses_bad_domai
         .unwrap_or_default();
     assert!(why.contains("Account, Email Sending: Edit"), "{why}");
 
-    // 6. Invalid --domain values are refused before making any request.
+    // 6. Invalid --domain values (including single-label hostnames) are refused before making any request.
     for bad in [
         "../other",
+        "localhost",
+        "mail",
         "signin@id.example.org",
         "id.example.org/path",
         "id.example.org:443",
@@ -2318,6 +2320,34 @@ fn dns_check_reports_missing_mismatched_disabled_unboarded_and_refuses_bad_domai
             "{bad}: {why}"
         );
         assert!(check.requests.is_empty(), "{bad}: {:?}", check.requests);
+    }
+
+    // 7. Multiple MX records where only one is missing: the other two must report OK, not MISSING.
+    const THREE_MX: &str = concat!(
+        r#"{"success":true,"errors":[],"messages":[],"result":{"records":["#,
+        r#"{"type":"MX","name":"cf-bounce.id.example.org","content":"route1.mx.cloudflare.net","priority":10,"ttl":1},"#,
+        r#"{"type":"MX","name":"cf-bounce.id.example.org","content":"route2.mx.cloudflare.net","priority":20,"ttl":1},"#,
+        r#"{"type":"MX","name":"cf-bounce.id.example.org","content":"route3.mx.cloudflare.net","priority":30,"ttl":1}"#,
+        r#"],"errors":["#,
+        r#"{"code":"mx.missing","missing":{"type":"MX","name":"cf-bounce.id.example.org","content":"route3.mx.cloudflare.net","priority":30,"ttl":1}}"#,
+        "]}}\n200",
+    );
+    let mut multi_mx = with_mail_zone(settled()?);
+    multi_mx.dns = Some(true);
+    run(&mut multi_mx, "--yes --mail-from signin@id.example.org")?;
+    multi_mx.broken = (1, "subdomains/preview", THREE_MX);
+    multi_mx.changes.clear();
+    multi_mx.said.clear();
+    let why = typed(&mut multi_mx, "cloudflare dns-check")
+        .err()
+        .unwrap_or_default();
+    assert!(why.contains("not ready for sending"), "{why}");
+    for word in [
+        "  OK          MX cf-bounce.id.example.org 10 route1.mx.cloudflare.net",
+        "  OK          MX cf-bounce.id.example.org 20 route2.mx.cloudflare.net",
+        "  MISSING     MX cf-bounce.id.example.org 30 route3.mx.cloudflare.net",
+    ] {
+        assert!(multi_mx.said.contains(word), "{word}:\n{}", multi_mx.said);
     }
     Ok(())
 }
