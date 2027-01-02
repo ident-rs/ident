@@ -497,7 +497,7 @@
   "facts": {
     "@@rules_rust+//crate_universe:extensions.bzl%crate": {
       "crates": {
-        "checksum": "63e9bba7a370d8698221ba4fb400d7a399b4dd31b18acfbedd3be9fd2296d58d",
+        "checksum": "22709521bcba05c815a14b86823c52849697d81fbb5c80bb8fc06d0627ba6320",
         "crates": {
           "aead 0.6.1": "{\"common_attrs\":{\"crate_features\":[\"alloc\"],\"deps\":[{\"alias\":\"common\",\"id\":\"crypto-common 0.2.2\",\"target\":\"crypto_common\"},{\"id\":\"inout 0.2.6\",\"target\":\"inout\"}],\"edition\":\"2024\"},\"license\":\"MIT OR Apache-2.0\",\"repository\":{\"Http\":{\"sha256\":\"1973cfbc1a2daf9cf550e74e1f088c28e7f7d8c1e1418fb6c9dc5184b7e84c99\",\"url\":\"https://static.crates.io/crates/aead/0.6.1/download\"}},\"targets\":[{\"Library\":{\"crate_name\":\"aead\",\"crate_root\":\"src/lib.rs\"}}]}",
           "aes 0.9.4": "{\"common_attrs\":{\"crate_features\":[\"zeroize\"],\"deps\":{\"common\":[{\"id\":\"cipher 0.5.2\",\"target\":\"cipher\"},{\"id\":\"cpubits 0.1.1\",\"target\":\"cpubits\"},{\"id\":\"zeroize 1.9.2\",\"target\":\"zeroize\"}],\"selects\":{\"cfg(any(target_arch = \\\"aarch64\\\", target_arch = \\\"x86_64\\\", target_arch = \\\"x86\\\"))\":[{\"id\":\"cpufeatures 0.3.2\",\"target\":\"cpufeatures\"}]}},\"edition\":\"2024\"},\"license\":\"MIT OR Apache-2.0\",\"repository\":{\"Http\":{\"sha256\":\"fc0fc36d7440d015b45468ba08a21e80e056ebbd014c611c6298bb7503e04bd1\",\"url\":\"https://static.crates.io/crates/aes/0.9.4/download\"}},\"targets\":[{\"Library\":{\"crate_name\":\"aes\",\"crate_root\":\"src/lib.rs\"}}]}",
@@ -550,6 +550,7 @@
           "ident-accounts 0.1.2": "{\"common_attrs\":{\"deps\":[{\"id\":\"aes-gcm 0.11.1\",\"target\":\"aes_gcm\"},{\"id\":\"sha1 0.11.0\",\"target\":\"sha1\"},{\"id\":\"sha2 0.11.3\",\"target\":\"sha2\"},{\"id\":\"zeroize 1.9.2\",\"target\":\"zeroize\"}],\"edition\":\"2024\"},\"license\":\"MIT OR Apache-2.0\",\"package_url\":\"https://gitlab.com/ident-rs/ident\",\"repository\":null,\"targets\":[{\"Library\":{\"crate_name\":\"ident_accounts\",\"crate_root\":\"src/lib.rs\"}}]}",
           "ident-base 0.1.2": "{\"common_attrs\":{\"crate_features\":[\"rand_core\",\"std\"],\"deps\":[{\"id\":\"base64ct 1.8.3\",\"target\":\"base64ct\"},{\"id\":\"rand_core 0.10.1\",\"target\":\"rand_core\"},{\"id\":\"sha2 0.11.3\",\"target\":\"sha2\"},{\"id\":\"subtle 2.6.1\",\"target\":\"subtle\"},{\"id\":\"zeroize 1.9.2\",\"target\":\"zeroize\"}],\"deps_dev\":[{\"id\":\"proptest 1.12.0\",\"target\":\"proptest\"},{\"id\":\"serde 1.0.230\",\"target\":\"serde\"},{\"id\":\"serde_json 1.0.157\",\"target\":\"serde_json\"}],\"edition\":\"2024\"},\"license\":\"MIT OR Apache-2.0\",\"package_url\":\"https://gitlab.com/ident-rs/ident\",\"repository\":null,\"targets\":[{\"Library\":{\"crate_name\":\"ident_base\",\"crate_root\":\"src/lib.rs\"}}]}",
           "ident-conformance 0.1.2": "{\"common_attrs\":{\"deps\":[{\"id\":\"getrandom 0.4.4\",\"target\":\"getrandom\"},{\"id\":\"hkdf 0.13.0\",\"target\":\"hkdf\"},{\"id\":\"http 1.6.0\",\"target\":\"http\"},{\"id\":\"serde 1.0.230\",\"target\":\"serde\"},{\"id\":\"serde_json 1.0.157\",\"target\":\"serde_json\"},{\"id\":\"sha2 0.11.3\",\"target\":\"sha2\"}],\"edition\":\"2024\"},\"license\":\"MIT OR Apache-2.0\",\"repository\":null,\"targets\":[{\"Library\":{\"crate_name\":\"ident_conformance\",\"crate_root\":\"src/lib.rs\"}},{\"Binary\":{\"crate_name\":\"demo\",\"crate_root\":\"src/bin/demo.rs\"}},{\"Binary\":{\"crate_name\":\"oidf-host\",\"crate_root\":\"src/main.rs\"}}]}",
+          "ident-directory 0.1.2": "{\"common_attrs\":{\"deps\":[{\"id\":\"hmac 0.13.0\",\"target\":\"hmac\"},{\"id\":\"serde 1.0.230\",\"target\":\"serde\"},{\"id\":\"serde_json 1.0.157\",\"target\":\"serde_json\"},{\"id\":\"sha2 0.11.3\",\"target\":\"sha2\"},{\"id\":\"subtle 2.6.1\",\"target\":\"subtle\"},{\"id\":\"zeroize 1.9.2\",\"target\":\"zeroize\"}],\"edition\":\"2024\"},\"license\":\"MIT OR Apache-2.0\",\"package_url\":\"https://gitlab.com/ident-rs/ident\",\"repository\":null,\"targets\":[{\"Library\":{\"crate_name\":\"ident_directory\",\"crate_root\":\"src/lib.rs\"}}]}",
           "ident-expose 0.1.2": "{\"common_attrs\":{\"edition\":\"2024\"},\"license\":\"MIT OR Apache-2.0\",\"package_url\":\"https://gitlab.com/ident-rs/ident\",\"repository\":null,\"targets\":[{\"Library\":{\"crate_name\":\"ident_expose\",\"crate_root\":\"src/lib.rs\"}}]}",
           "ident-factor 0.1.2": "{\"common_attrs\":{\"crate_features\":[\"std\"],\"deps\":[{\"id\":\"argon2 0.6.0\",\"target\":\"argon2\"},{\"id\":\"hmac 0.13.0\",\"target\":\"hmac\"},{\"id\":\"sha1 0.11.0\",\"target\":\"sha1\"},{\"id\":\"sha2 0.11.3\",\"target\":\"sha2\"},{\"id\":\"subtle 2.6.1\",\"target\":\"subtle\"},{\"id\":\"zeroize 1.9.2\",\"target\":\"zeroize\"}],\"deps_dev\":[{\"id\":\"proptest 1.12.0\",\"target\":\"proptest\"},{\"id\":\"serde 1.0.230\",\"target\":\"serde\"}],\"edition\":\"2024\"},\"license\":\"MIT OR Apache-2.0\",\"package_url\":\"https://gitlab.com/ident-rs/ident\",\"repository\":null,\"targets\":[{\"Library\":{\"crate_name\":\"ident_factor\",\"crate_root\":\"src/lib.rs\"}}]}",
           "ident-host 0.1.2": "{\"common_attrs\":{\"deps\":[{\"id\":\"aes-gcm 0.11.1\",\"target\":\"aes_gcm\"},{\"id\":\"base64ct 1.8.3\",\"target\":\"base64ct\"},{\"id\":\"chacha20poly1305 0.11.0\",\"target\":\"chacha20poly1305\"},{\"id\":\"hkdf 0.13.0\",\"target\":\"hkdf\"},{\"id\":\"hmac 0.13.0\",\"target\":\"hmac\"},{\"id\":\"http 1.6.0\",\"target\":\"http\"},{\"id\":\"ml-dsa 0.1.3\",\"target\":\"ml_dsa\"},{\"id\":\"p256 0.14.0\",\"target\":\"p256\"},{\"id\":\"rand_core 0.10.1\",\"target\":\"rand_core\"},{\"id\":\"rsa 0.10.0\",\"target\":\"rsa\"},{\"id\":\"serde 1.0.230\",\"target\":\"serde\"},{\"id\":\"serde_json 1.0.157\",\"target\":\"serde_json\"},{\"id\":\"sha2 0.11.3\",\"target\":\"sha2\"},{\"id\":\"x-wing 0.1.1\",\"target\":\"x_wing\"},{\"id\":\"zeroize 1.9.2\",\"target\":\"zeroize\"}],\"deps_dev\":[{\"id\":\"sha1 0.11.0\",\"target\":\"sha1\"}],\"edition\":\"2024\"},\"license\":\"MIT OR Apache-2.0\",\"package_url\":\"https://gitlab.com/ident-rs/ident\",\"repository\":null,\"targets\":[{\"Library\":{\"crate_name\":\"ident_host\",\"crate_root\":\"src/lib.rs\"}}]}",
@@ -678,10 +679,10 @@
         "inputs": {
           "cargo_bazel_version": "\"0.18.0\"",
           "cargo_config": "\"sha256:74234e98afe7498fb5daf1f36ac2d78acc339464f950703b8c019892f982b90b\"",
-          "cargo_lock": "\"sha256:e97e56ae83b2626cb005e88566c6f35d9f8a8047000873b10f1b7c4af746a640\"",
+          "cargo_lock": "\"sha256:e6bc137322a80808a399bbcb291dbade2aa9837673a10dbe9aea787cec773a27\"",
           "direct_packages": "\"sha256:44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a\"",
-          "manifests": "\"sha256:2c2cbf0b4fcda77248bb8a3148b5e977c49f4767a7c26759029aa8c41495dbd6\"",
-          "resolution": "\"sha256:dd28056602e64280fbfc9fac72100717501e0bbb2457bc13cac4fe57d586d3b0\"",
+          "manifests": "\"sha256:e3724ec9eceb204cb1c5ac86ac128da8c8cef9b90ca9d75a184bcea2e0276061\"",
+          "resolution": "\"sha256:715dd0516ceda5879117ef92cdab5f2762a79170384f45553473832baa4e997c\"",
           "resolver_version": "\"2\"",
           "rustc_cfgs": "\"sha256:d80c34b2ecd56da5d143a996abb84aad1fb01565d8623c7ee929bbc891c4a53e\"",
           "rustc_release": "\"1.100.1\"",
@@ -691,6 +692,7 @@
           "ident-accounts 0.1.2": "\"homelab/ident-accounts\"",
           "ident-base 0.1.2": "\"crates/ident-base\"",
           "ident-conformance 0.1.2": "\"homelab/ident-conformance\"",
+          "ident-directory 0.1.2": "\"homelab/ident-directory\"",
           "ident-expose 0.1.2": "\"crates/ident-expose\"",
           "ident-factor 0.1.2": "\"crates/ident-factor\"",
           "ident-host 0.1.2": "\"homelab/ident-host\"",
