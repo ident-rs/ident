@@ -1,0 +1,52 @@
+[package]
+name = "ident-directory"
+description = "Minimal LDAPv3/LDAPS and RADIUS/EAP-TLS sidecar helper for ident"
+authors.workspace = true
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+readme = "README.md"
+publish = false
+
+[[bin]]
+name = "directory"
+path = "src/main.rs"
+
+[dependencies]
+ident-base = { workspace = true, features = ["std"] }
+ident-expose.workspace = true
+ident-factor = { workspace = true, features = ["std"] }
+ident-jose.workspace = true
+ident-tls = { path = "../ident-tls" }
+ed25519-dalek = { workspace = true, features = ["pkcs8", "pem", "zeroize"] }
+getrandom.workspace = true
+hmac = { workspace = true, features = ["zeroize"] }
+sha2.workspace = true
+subtle.workspace = true
+zeroize.workspace = true
+serde = { workspace = true, features = ["derive", "std"] }
+serde_json = { workspace = true, features = ["std"] }
+
+[dev-dependencies]
+ident-testkit.workspace = true
+p256 = { workspace = true, features = ["ecdsa", "pkcs8", "std"] }
+
+# a shell: its TCP/UDP listeners open OS sockets, so disallowed_methods is deny for those narrow expects
+[lints.rust]
+unsafe_code = "forbid"
+unreachable_pub = "forbid"
+renamed_and_removed_lints = "forbid"
+
+[lints.clippy]
+unwrap_used = "forbid"
+expect_used = "forbid"
+panic = "forbid"
+indexing_slicing = "forbid"
+as_conversions = "forbid"
+print_stdout = "forbid"
+dbg_macro = "forbid"
+disallowed_methods = "deny"
+disallowed_types = "deny"
+disallowed_macros = "deny"

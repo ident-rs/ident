@@ -8,7 +8,7 @@ use ident_oidc_provider::{
 };
 
 use crate::authorize::{claimed, moved, unbound, unsupported};
-use crate::consents::{called, spelt};
+use crate::consents::spelt;
 use crate::ended::{Next, Place, Said, next};
 use crate::pair::body;
 use crate::posted::Posted;
@@ -72,7 +72,7 @@ async fn ended<S: Shell>(
     Ok(end.into_response())
 }
 
-fn address(need: &NeedLogout, request: &Request<Vec<u8>>) -> Option<String> {
+fn address(request: &Request<Vec<u8>>) -> Option<String> {
     let form = if request.method() == Method::POST {
         request.body().as_slice()
     } else {
@@ -80,13 +80,11 @@ fn address(need: &NeedLogout, request: &Request<Vec<u8>>) -> Option<String> {
     };
     let target = again::target(request.uri().path(), form, MAX_TARGET)?;
     let fields = target.split_once('?').map_or("", |(_, fields)| fields);
-    let mut to = format!("{}#request={}", Page::SignOut.path(), spelt(fields));
-    if let Some(client) = need.client() {
-        to.push_str("&client_id=");
-        to.push_str(&spelt(client.as_str()));
-        to.push_str(&called(need.client_name()));
-    }
-    Some(to)
+    Some(format!(
+        "{}#request={}",
+        Page::SignOut.path(),
+        spelt(fields)
+    ))
 }
 
 pub(crate) async fn end_session<S: Shell>(
@@ -111,7 +109,7 @@ pub(crate) async fn end_session<S: Shell>(
             Ok(_) => cleared(moved(format!("{}?out", Page::Login.path()))),
             Err(answer) => answer,
         },
-        (Next::Ask, Reply::Ask(need)) => match address(&need, request) {
+        (Next::Ask, Reply::Ask(_)) => match address(request) {
             Some(to) => moved(to),
             None => provider
                 .respond(ProviderRoute::TargetTooLong)
@@ -129,6 +127,41 @@ fn answer_of(posted: &Posted) -> Option<(String, bool)> {
 
 fn written(said: &api::SignedOut) -> Response<Vec<u8>> {
     offered(serde_json::to_vec(said).ok(), None)
+}
+
+pub(crate) async fn sign_out_question<S: Shell>(
+    shell: &S,
+    provider: &Provider,
+    posted: &Posted,
+) -> Response<Vec<u8>> {
+    let Some(fields) = body::<api::SignOutQuestionRequest>(posted)
+        .map(api::SignOutQuestionRequest::read)
+        .filter(|fields| fields.len() <= MAX_TARGET)
+    else {
+        return refused(ProblemType::Malformed);
+    };
+    let now = shell.now();
+    let mut e = shell.entropy();
+    let mut again = Request::new(fields.into_bytes());
+    *again.method_mut() = Method::POST;
+    let reply = match reply(shell, provider, &again, None, now, &mut e).await {
+        Ok(reply) => reply,
+        Err(answer) => return answer,
+    };
+    let body = match reply {
+        Reply::Ask(need) => api::SignOutQuestion {
+            client_id: need.client().map(|client| client.as_str().to_owned()),
+            client_name: need.client_name().map(|name| name.as_str().to_owned()),
+        },
+        Reply::Refuse(response) => {
+            return match told(response.status().as_u16(), 0) {
+                Told::Refused(kind) => refused(kind),
+                Told::Go => unsupported(),
+            };
+        }
+        Reply::End(_) => return unsupported(),
+    };
+    offered(serde_json::to_vec(&body).ok(), None)
 }
 
 pub(crate) async fn sign_out<S: Shell>(

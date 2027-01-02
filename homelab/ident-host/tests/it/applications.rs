@@ -245,6 +245,22 @@ impl Home {
         code.map(str::to_owned).ok_or(to.clone())
     }
 
+    fn question(&self, to: &str) -> Result<String, String> {
+        let ticket = to
+            .strip_prefix("/consent#ticket=")
+            .filter(|ticket| !ticket.contains('&'))
+            .ok_or_else(|| format!("no consent page: {to}"))?;
+        let got = self.post("/api/v1/consent/question", &common::ticket_body(ticket))?;
+        if got.status().as_u16() != 200 {
+            return Err(format!(
+                "question failed {}: {}",
+                got.status(),
+                String::from_utf8_lossy(got.body())
+            ));
+        }
+        Ok(String::from_utf8_lossy(got.body()).into_owned())
+    }
+
     fn withdraw(&self, id: &str) -> Result<u16, String> {
         let path = format!("/api/v1/account/consents/{id}");
         let asked = resume_request("DELETE", &path, &[ID], &[], "", &self.cookies())?;
@@ -259,14 +275,14 @@ fn place(got: &Response<Vec<u8>>) -> Result<String, String> {
     }
 }
 
-pub(crate) fn told(to: &str) -> bool {
-    told_of(to, "app")
+pub(crate) fn told(home: &Home, to: &str) -> bool {
+    told_of(home, to, "app")
 }
 
-fn told_of(to: &str, id: &str) -> bool {
-    to.starts_with("/consent#ticket=")
-        && to.contains(&format!("&client_id={id}"))
-        && !to.contains("&scope=")
+fn told_of(home: &Home, to: &str, id: &str) -> bool {
+    home.question(to).is_ok_and(|body| {
+        body.contains(&format!(r#""client_id":"{id}""#)) && !body.contains(r#""scope""#)
+    })
 }
 
 fn at_member(member: &'static str, why: EntryError) -> ApplicationError {
@@ -280,16 +296,16 @@ fn an_application_lets_in_nobody_until_it_names_a_group_of_theirs() -> Check {
         let ask = format!(r#"{more},"preauthorized":true"#);
         home.add("app", &ask)?;
         let to = home.enters("app")?;
-        assert!(told(&to), "the administrator enters: {to}");
+        assert!(told(&home, &to), "the administrator enters: {to}");
         let ticket = home.ticket("app")?;
-        assert!(told(&resumed_to(&home.resume(&ticket)?)?));
+        assert!(told(&home, &resumed_to(&home.resume(&ticket)?)?));
 
         ok(home.try_replace(&text("app", r#","preauthorized":true,"groups":["ops"]"#))?)?;
-        assert!(told(&home.enters("app")?));
+        assert!(told(&home, &home.enters("app")?));
         ok(home.try_replace(&text("app", TRUSTED))?)?;
         code_in(&home.asked("app", &home.cookies())?)?;
         ok(home.try_replace(&text("app", &ask))?)?;
-        assert!(told(&home.enters("app")?));
+        assert!(told(&home, &home.enters("app")?));
     }
     let mut home = Home::new()?;
     let own = entry_of("own");
@@ -301,7 +317,11 @@ fn an_application_lets_in_nobody_until_it_names_a_group_of_theirs() -> Check {
     ] {
         let own = own.replace(r#","groups":["staff"]"#, groups);
         home.list = listing(&format!(r#"{{"clients":[{own}]}}"#))?;
-        assert_eq!(told_of(&home.enters("own")?, "own"), !enters, "{groups}");
+        assert_eq!(
+            told_of(&home, &home.enters("own")?, "own"),
+            !enters,
+            "{groups}"
+        );
     }
     for groups in ["null", r#""staff""#, "true", "{}"] {
         let read = entry(&text("app", &format!(r#","groups":{groups}"#)));
@@ -327,8 +347,8 @@ fn a_change_of_the_groups_holds_at_each_step_of_a_sign_in_that_began_before() ->
     let ticket = home.ticket("app")?;
 
     ok(home.try_replace(&text("app", r#","preauthorized":true,"refresh":true"#))?)?;
-    assert!(told(&home.enters("app")?));
-    assert!(told(&resumed_to(&home.resume(&ticket)?)?));
+    assert!(told(&home, &home.enters("app")?));
+    assert!(told(&home, &resumed_to(&home.resume(&ticket)?)?));
     let refused = json(400, INVALID_GRANT);
     assert_eq!(shape(&home.redeem(&secret, &code)?), refused);
     assert_eq!(shape(&home.refresh(&secret, &refresh)?), refused);
@@ -547,15 +567,16 @@ fn the_consent_page_hears_when_another_application_has_the_name() -> Check {
     let named = |name: &str| format!(r#","groups":["staff"],"client_name":"{name}""#);
     home.add("photos", &named("Family photos"))?;
     home.add("notes", &named("Notes"))?;
-    assert!(!home.enters("photos")?.contains("alike"));
+    assert!(!home.question(&home.enters("photos")?)?.contains("alike"));
     home.add("other", &named("family\\u200b Photos."))?;
     for id in ["photos", "other"] {
-        let to = home.enters(id)?;
-        assert!(to.contains("&alike=yes&scope="), "{to}");
+        let body = home.question(&home.enters(id)?)?;
+        assert!(body.contains(r#""alike":true,"scope":"#), "{body}");
     }
-    assert!(!home.enters("notes")?.contains("alike"));
+    assert!(!home.question(&home.enters("notes")?)?.contains("alike"));
     home.list = listing(&format!(r#"{{"clients":[{}]}}"#, entry_of("Notes")))?;
-    assert!(home.enters("notes")?.contains("&alike=yes&scope="));
+    let body = home.question(&home.enters("notes")?)?;
+    assert!(body.contains(r#""alike":true,"scope":"#), "{body}");
     Ok(())
 }
 

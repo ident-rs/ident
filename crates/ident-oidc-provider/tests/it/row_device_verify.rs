@@ -374,7 +374,7 @@ fn an_approval_writes_who_when_and_the_scopes_granted_and_remembers_nothing() ->
         row_bytes(&scopes, true, &pending)?
     );
     let decision = allow("email openid")?;
-    let walk = resume(&mut rig, n.ticket(), &alice()?, decision, NOW)?;
+    let walk = resume(&mut rig, n.ticket(), &b, decision, NOW)?;
     assert_eq!(ended(walk.outcome)?, DeviceEnd::Allowed);
     let ticket = ticket_key(n.ticket());
     assert_eq!(
@@ -513,6 +513,26 @@ fn a_ticket_is_answered_only_in_its_browser_by_who_was_asked_and_for_its_stage()
             allow("openid")?,
         ),
         (question.ticket(), other_browser(), Decision::Denied),
+        (
+            question.ticket(),
+            browser_under(Some(("alice", T)), Generation::new(2))?,
+            allow("openid")?,
+        ),
+        (
+            question.ticket(),
+            browser_under(Some(("alice", T)), Generation::new(2))?,
+            Decision::Denied,
+        ),
+        (
+            question.ticket(),
+            browser(Some(("alice", T - 1)))?,
+            allow("openid")?,
+        ),
+        (
+            question.ticket(),
+            browser(Some(("alice", T - 301)))?,
+            allow("openid")?,
+        ),
     ] {
         let walk = resume(&mut rig, ticket, &b, decision, NOW)?;
         assert_eq!(walk.loaded, [ticket_key(ticket)], "no code is looked up");

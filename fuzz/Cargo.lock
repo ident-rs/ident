@@ -299,7 +299,7 @@ dependencies = [
 
 [[package]]
 name = "ident-base"
-version = "0.1.2"
+version = "0.1.3"
 dependencies = [
  "base64ct",
  "ident-expose",
@@ -310,7 +310,7 @@ dependencies = [
 
 [[package]]
 name = "ident-expose"
-version = "0.1.2"
+version = "0.1.3"
 
 [[package]]
 name = "ident-fuzz"
@@ -325,7 +325,7 @@ dependencies = [
 
 [[package]]
 name = "ident-jose"
-version = "0.1.2"
+version = "0.1.3"
 dependencies = [
  "ecdsa",
  "ed25519-dalek",
@@ -344,7 +344,7 @@ dependencies = [
 
 [[package]]
 name = "ident-webauthn-rp"
-version = "0.1.2"
+version = "0.1.3"
 dependencies = [
  "ed25519-dalek",
  "ident-base",

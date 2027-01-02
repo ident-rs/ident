@@ -6,6 +6,12 @@ import type { ReactNode } from 'react';
 import { asking } from '../script/asking.ts';
 import { Button, Choice } from './button.tsx';
 
+/** Where focus goes once a closed dialog's opener is no longer in the page: its own section heading if still shown, else search, resting target or main. */
+export const restoredFrom = (section: Element | null): HTMLElement | null => {
+    const heading = section?.isConnected ? section.querySelector<HTMLElement>('h2[tabindex="-1"]') : null;
+    return heading ?? document.querySelector<HTMLElement>('.all input[type="search"], [data-rests]') ?? document.getElementById('main');
+};
+
 let shut: (() => void) | null = null;
 const entry = asking(() => shut?.());
 /** The browser's Back closes what is open, as Escape does, and the focus goes back to where it was. Without `close` it has no entry for Back. */
@@ -16,6 +22,7 @@ const useTurn = (open: boolean, close: (() => void) | undefined): void => {
         if (!open) return undefined;
         const own = (): void => now.current?.();
         const opener = document.activeElement;
+        const section = opener instanceof HTMLElement ? opener.closest('section') : null;
         shut = own;
         if (close !== undefined) entry(true);
         return () => {
@@ -24,7 +31,10 @@ const useTurn = (open: boolean, close: (() => void) | undefined): void => {
             if (shut !== own) return;
             shut = null;
             // the act may have taken the opener away
-            setTimeout(() => { if (shut === null && document.activeElement === document.body) (document.querySelector<HTMLElement>('.all input[type="search"], [data-rests]') ?? document.getElementById('main'))?.focus(); });
+            setTimeout(() => {
+                if (shut !== null || document.activeElement !== document.body) return;
+                restoredFrom(section)?.focus();
+            });
             // one that opens in the place of another takes over its entry
             queueMicrotask(() => { if (shut === null) entry(false); });
         };

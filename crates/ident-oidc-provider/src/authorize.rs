@@ -38,11 +38,18 @@ pub(crate) struct Ctx {
     pub(crate) lifetimes: Lifetimes,
     pub(crate) now: UnixTime,
     pub(crate) binding: Digest,
-    pub(crate) login: Option<Subject>,
+    pub(crate) login: Option<Authn>,
     pub(crate) redirect: StatusCode,
 }
 
 pub(crate) type Authn = (Subject, UnixTime, Generation, Option<Session>);
+
+pub(crate) fn same_session(asked: &Authn, current: &Authn) -> bool {
+    asked.0 == current.0
+        && asked.2 == current.2
+        && current.1 >= asked.1
+        && asked.3.as_ref().map(|s| &s.sid) == current.3.as_ref().map(|s| &s.sid)
+}
 
 #[derive(Clone, Copy, Default)]
 struct Prompt {
@@ -453,7 +460,7 @@ impl Provider {
             lifetimes: self.lifetimes,
             now,
             binding: browser.digest(),
-            login: browser.authn_at(now).map(|(sub, ..)| sub),
+            login: browser.authn_at(now),
             redirect,
         }
     }

@@ -36,7 +36,11 @@ crate.from_cargo(
         "//crates/ident-wipe:Cargo.toml",
         "//homelab/ident-accounts:Cargo.toml",
         "//homelab/ident-conformance:Cargo.toml",
+        "//homelab/ident-directory:Cargo.toml",
         "//homelab/ident-host:Cargo.toml",
+        "//homelab/ident-mcp:Cargo.toml",
+        "//homelab/ident-standalone:Cargo.toml",
+        "//homelab/ident-tls:Cargo.toml",
         "//homelab/ident-worker:Cargo.toml",
     ],
     supported_platform_triples = [

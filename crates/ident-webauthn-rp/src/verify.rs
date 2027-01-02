@@ -6,26 +6,22 @@ use crate::authdata::{BE, BS, UP, UV};
 use crate::client_data::ClientData;
 use crate::error::{Error, ErrorKind, SpecStep};
 use crate::extensions::{
-    AppIdUsed, AuthenticationOutputs, Discoverability, LargeBlobOutcome, LargeBlobSupport,
-    PrfResult, RegistrationOutputs,
+    self, AppIdUsed, AuthenticationOutputs, Discoverability, LargeBlobOp, LargeBlobOutcome,
+    LargeBlobSupport, PrfRequest, PrfResult, RegistrationOutputs,
 };
 use crate::options::{
     Allow, AuthenticationOptions, CreationOptions, CredentialDescriptor, Mediation,
     RegistrationOptions, RequestOptions, Requirement, UserEntity, UserHandle,
 };
-use crate::policy::{CounterPolicy, CrossOrigin, RelyingParty, TrustPolicy, UnsolicitedExtensions};
+use crate::policy::{CounterPolicy, CrossOrigin, RelyingParty, TrustPolicy};
 use crate::record::{
     Aaguid, AuthenticationCeremony, Credential, CredentialId, Key, Record, RegistrationCeremony,
 };
 use crate::response::{AuthenticationResponse, RegistrationResponse, sha256, split};
 use crate::trust::{Attestation, Format, Trust, TrustDecision, TrustQuery, TrustSource};
-use crate::{Effect, MAX_LISTED_CREDENTIALS, Pending, Verdict};
+use crate::{Effect, MAX_LARGE_BLOB, MAX_LISTED_CREDENTIALS, Pending, Verdict};
 
 #[derive(Debug)]
-#[expect(
-    dead_code,
-    reason = "extensions is read by the accessors of the extensions"
-)]
 pub struct Registered {
     pub(crate) credential: Credential,
     pub(crate) user_verification: UserVerification,
@@ -33,10 +29,6 @@ pub struct Registered {
 }
 
 #[derive(Debug)]
-#[expect(
-    dead_code,
-    reason = "extensions is read by the accessors of the extensions"
-)]
 pub struct Assertion {
     pub(crate) credential_id: CredentialId,
     pub(crate) user: UserHandle,
@@ -141,6 +133,9 @@ impl RelyingParty {
         }
         if !opts.offered().iter().all(|alg| alg.built()) {
             return Err(Error::new(ErrorKind::Algorithm));
+        }
+        if let Some(PrfRequest::Eval(eval)) = &opts.extensions.prf {
+            eval.check_bounds()?;
         }
         let mut challenge = [0; 32];
         e.fill(&mut challenge);
@@ -280,9 +275,13 @@ impl RelyingParty {
         if met.is_none() && self.trust != TrustPolicy::AcceptUntrusted {
             return Err(refuse_registration(ErrorKind::Untrusted, 24));
         }
-        if auth.extensions.is_some() && self.unsolicited == UnsolicitedExtensions::Reject {
-            return Err(refuse_registration(ErrorKind::Extension, 28));
-        }
+        let extensions = extensions::verify_registration(
+            &ceremony.options.extensions,
+            &response.extensions,
+            auth.extensions.as_deref(),
+            self.unsolicited,
+        )
+        .map_err(|kind| refuse_registration(kind, 28))?;
         let user_verification = if verified {
             UserVerification::Verified
         } else {
@@ -312,11 +311,7 @@ impl RelyingParty {
         let registered = Registered {
             credential: credential.clone(),
             user_verification,
-            extensions: RegistrationOutputs {
-                discoverability: Discoverability::NotRequested,
-                prf: PrfResult::NotRequested,
-                large_blob: LargeBlobSupport::NotRequested,
-            },
+            extensions,
         };
         credential_fits(&credential)?;
         Ok((registered, credential))
@@ -335,7 +330,20 @@ impl RelyingParty {
             Allow::User { user, credentials } => (Some(user.clone()), credentials),
             Allow::Discoverable => (None, &[][..]),
         };
-        if listed.len() > MAX_LISTED_CREDENTIALS {
+        if listed.len() > MAX_LISTED_CREDENTIALS
+            || opts.extensions.prf_by_credential.len() > MAX_LISTED_CREDENTIALS
+        {
+            return Err(Error::new(ErrorKind::TooLarge));
+        }
+        if let Some(eval) = &opts.extensions.prf {
+            eval.check_bounds()?;
+        }
+        for (_, eval) in &opts.extensions.prf_by_credential {
+            eval.check_bounds()?;
+        }
+        if let Some(LargeBlobOp::Write(blob)) = &opts.extensions.large_blob
+            && blob.len() > MAX_LARGE_BLOB
+        {
             return Err(Error::new(ErrorKind::TooLarge));
         }
         let mut challenge = [0; 32];
@@ -430,7 +438,14 @@ impl RelyingParty {
             return Err(refuse(ErrorKind::ChallengeMismatch, 11));
         }
         self.check_origins(data, SpecStep::Authentication, [12, 13, 14])?;
-        if sha256(self.id.as_str().as_bytes()).as_bytes() != &auth.rp_id_hash {
+        let expected_rp = match (
+            &ceremony.options.extensions.app_id,
+            response.extensions.app_id,
+        ) {
+            (Some(app_id), Some(true)) => app_id.as_str(),
+            _ => self.id.as_str(),
+        };
+        if sha256(expected_rp.as_bytes()).as_bytes() != &auth.rp_id_hash {
             return Err(refuse(ErrorKind::RpIdHash, 15));
         }
         if auth.flags & UP == 0 {
@@ -465,9 +480,14 @@ impl RelyingParty {
                 _ => Counter::Regressed { stored, seen },
             },
         };
-        if auth.extensions.is_some() && self.unsolicited == UnsolicitedExtensions::Reject {
-            return Err(refuse(ErrorKind::Extension, 23));
-        }
+        let extensions = extensions::verify_authentication(
+            &ceremony.options.extensions,
+            &stored.id,
+            &response.extensions,
+            auth.extensions.as_deref(),
+            self.unsolicited,
+        )
+        .map_err(|kind| refuse(kind, 23))?;
         let user_verification = match (verified, stored.uv_initialized) {
             (false, _) => AssertionVerification::PresenceOnly,
             (true, UserVerification::Verified) => AssertionVerification::Verified,
@@ -488,11 +508,7 @@ impl RelyingParty {
             user_verification,
             backup,
             counter,
-            extensions: AuthenticationOutputs {
-                app_id: AppIdUsed::NotUsed,
-                prf: PrfResult::NotRequested,
-                large_blob: LargeBlobOutcome::NotRequested,
-            },
+            extensions,
         };
         Ok((assertion, credential))
     }
@@ -554,6 +570,18 @@ impl Registered {
     pub fn user_verification(&self) -> UserVerification {
         self.user_verification
     }
+
+    pub fn discoverability(&self) -> Discoverability {
+        self.extensions.discoverability
+    }
+
+    pub fn prf(&self) -> &PrfResult {
+        &self.extensions.prf
+    }
+
+    pub fn large_blob(&self) -> LargeBlobSupport {
+        self.extensions.large_blob
+    }
 }
 
 impl Assertion {
@@ -575,6 +603,18 @@ impl Assertion {
 
     pub fn counter(&self) -> Counter {
         self.counter
+    }
+
+    pub fn app_id(&self) -> AppIdUsed {
+        self.extensions.app_id
+    }
+
+    pub fn prf(&self) -> &PrfResult {
+        &self.extensions.prf
+    }
+
+    pub fn large_blob(&self) -> &LargeBlobOutcome {
+        &self.extensions.large_blob
     }
 }
 

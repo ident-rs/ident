@@ -1,0 +1,17 @@
+load("//.bazel:defs.bzl", "ident_crate")
+
+ident_crate(
+    name = "ident-mcp",
+    bins = {
+        "mcp": "src/main.rs",
+    },
+    dev_deps = [
+        "//crates/ident-testkit",
+        "//homelab/ident-accounts",
+    ],
+    deps = [
+        "//crates/ident-base",
+        "//homelab/ident-host",
+        "//homelab/ident-tls",
+    ],
+)

@@ -1,6 +1,7 @@
 import { member, posting, refused } from './answer.ts';
 import type { Refusal } from './api.ts';
-import { called, decoded, isName, spend, taken } from './resume.ts';
+import { text } from './own.ts';
+import { called, isName, spend, taken } from './resume.ts';
 import type { ResumePorts } from './resume.ts';
 import { sayingOf } from './saying.ts';
 import type { Browser, Fields, Saying } from './saying.ts';
@@ -12,16 +13,28 @@ export type Question = { ticket: string; client: string; name: string; alike: ''
 
 export type Decision = { allow: boolean; remember: boolean };
 
-const WHOLE = /^#ticket=([A-Za-z0-9_-]{43})&client_id=([A-Za-z0-9._~%-]+)(?:&client_name=([A-Za-z0-9._~%-]+)(&alike=yes)?)?(?:&scope=([A-Za-z0-9._~%-]+)(?:&resource=([A-Za-z0-9._~%-]+))?(&remember=no)?)?$/;
+const WHOLE = /^#ticket=([A-Za-z0-9_-]{43})$/;
 const DESCRIBED = ['openid', 'profile', 'email', 'groups', 'other', 'offline_access'];
 
-export const questionOf = (address: string): Question | null => {
-    const [, ticket = '', client_id = '', client_name, twin, ...values] = WHOLE.exec(new URL(address).hash) ?? [];
-    const remember = values.pop() === undefined ? '' : 'no';
-    const alike = twin === undefined ? '' : 'yes';
-    const [client = '', name = '', scope = '', resource = ''] = [client_id, client_name, ...values].map((value) => value && decoded(value));
-    const whole = /^[!-~]+$/.test(client) && (values[0] === undefined || /^[!-~]+(?: [!-~]+)*$/.test(scope)) && (client_name === undefined || isName(name)) && (values[1] === undefined || /^[!-~]+$/.test(resource));
-    return whole ? { ticket, client, name, alike, scope, resource, remember } : null;
+export const ticketOf = (address: string): string | null => WHOLE.exec(new URL(address).hash)?.[1] ?? null;
+
+export const questionOf = (ticket: string, body: unknown): Question | null => {
+    try {
+        if (typeof body !== 'object' || body === null) return null;
+        const client = text(body, 'client_id');
+        const hasName = Object.hasOwn(body, 'client_name');
+        const hasScope = Object.hasOwn(body, 'scope');
+        const hasResource = Object.hasOwn(body, 'resource');
+        const name = hasName ? text(body, 'client_name') : '';
+        const scope = hasScope ? text(body, 'scope') : '';
+        const resource = hasResource ? text(body, 'resource') : '';
+        const alike = member(body, 'alike') === true ? 'yes' : '';
+        const remember = member(body, 'remember') === true ? '' : 'no';
+        const whole = /^[!-~]+$/.test(client) && (!hasName || isName(name)) && (!hasScope || /^[!-~]+(?: [!-~]+)*$/.test(scope)) && (!hasResource || (hasScope && /^[!-~]+$/.test(resource)));
+        return whole ? { ticket, client, name, alike, scope, resource, remember } : null;
+    } catch {
+        return null;
+    }
 };
 
 export const described = (scope: string): { name: string; scope: string }[] =>
@@ -70,22 +83,28 @@ export const headingOf = ({ asked }: Seen): string | undefined => (asked !== nul
 export type Presses = { load: () => Promise<void>; open: (address: string) => void; show: (state: State, fields?: Fields) => void; press: (decision: Decision) => void };
 
 export const consenting = ({ draw, request, lead }: Browser<Seen>): Presses => {
-    const question = questionOf(taken(location, history));
-    let seen: Seen | null = question === null ? null : { ...seenOf(null, 'loading'), other: `/login#ticket=${question.ticket}` };
+    const ticket = ticketOf(taken(location, history));
+    let seen: Seen | null = ticket === null ? null : { ...seenOf(null, 'loading'), other: `/login#ticket=${ticket}` };
     const show = (state: State, fields?: Fields): void => draw((seen = seenOf(seen, state, fields)));
-    const press = question === null ? null : deciding(question, { request: posting(request), here: () => location.href, go: lead, show });
+    const post = posting(request);
+    let press: ((decision: Decision) => Promise<void>) | null = null;
     return {
         show,
         load: async () => {
-            if (question === null) return show('missing');
-            const { ticket: _, ...asked } = question;
-            show('loading', asked);
+            if (ticket === null) return show('missing');
+            show('loading');
+            const asked = await post('/api/v1/consent/question', { ticket });
+            if ('refusal' in asked) return show(...refused<State>(asked.refusal, { rejected: 'gone', gone: 'gone', anonymous: 'signed-out' }));
+            const question = questionOf(ticket, asked.body);
+            if (question === null) return show('failed');
+            press = deciding(question, { request: post, here: () => location.href, go: lead, show });
             const answer = await request('GET', '/api/v1/account');
             const username = 'body' in answer ? member(answer.body, 'username') : undefined;
-            show(asked.scope === '' ? 'closed' : 'ready', { ...asked, username: typeof username === 'string' ? username : '' });
+            const { ticket: _, ...fields } = question;
+            show(fields.scope === '' ? 'closed' : 'ready', { ...fields, username: typeof username === 'string' ? username : '' });
         },
         // a new question for a tab that has the page open changes the fragment and loads nothing
-        open: (address) => { if (questionOf(address) !== null) location.reload(); },
+        open: (address) => { if (ticketOf(address) !== null) location.reload(); },
         press: (decision) => void press?.(decision),
     };
 };

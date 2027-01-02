@@ -5,7 +5,7 @@ use ident_base::{BrowserBinding, Digest, Entropy, Rows, Slot, UnixTime};
 
 use crate::authorize::{
     Authn, Ctx, Entry, Freshness, OFFLINE, Seen, ask, client_row, closed, consent_key, entry,
-    granted, issue, page, refuse, refuse_closed, remembered,
+    granted, issue, page, refuse, refuse_closed, remembered, same_session,
 };
 use crate::client::client_key;
 use crate::device_approve;
@@ -212,7 +212,13 @@ fn decide(
     }
     let asked = ticket.authn.as_ref().map(|(sub, ..)| sub);
     let answers = !matches!(decision, Decision::LoggedIn(_));
-    if ticket.stage == Stage::Consent && answers && (asked.is_none() || asked != ctx.login.as_ref())
+    if ticket.stage == Stage::Consent
+        && answers
+        && !ticket
+            .authn
+            .as_ref()
+            .zip(ctx.login.as_ref())
+            .is_some_and(|(asked, current)| same_session(asked, current))
     {
         return page();
     }
@@ -283,7 +289,7 @@ fn decide(
             }
         }
         (Stage::Consent, Decision::Consented(grant)) if grant.device.is_none() => {
-            let Some(who) = &ticket.authn else {
+            let Some(who) = ctx.login.as_ref() else {
                 return page();
             };
             if !request.scopes.covers(&grant.scopes) || !grant.scopes.has("openid") {

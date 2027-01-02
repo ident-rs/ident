@@ -364,8 +364,12 @@ const HEADS: [ProviderKey; 4] = [
     ProviderKey::Applications,
 ];
 
-/// The accounts are read before the services, and a group may be renamed in between.
-const GROUPS: [ProviderKey; 2] = [ProviderKey::Groups, ProviderKey::Regroup];
+/// The accounts are read before the provider, so a concurrent group rename or pending purge must stop the backup.
+const GROUPS: [ProviderKey; 3] = [
+    ProviderKey::Groups,
+    ProviderKey::Regroup,
+    ProviderKey::Purges,
+];
 
 async fn versions<S: Shell>(
     shell: &S,

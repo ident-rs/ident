@@ -1,14 +1,29 @@
 use crate::common;
+use crate::logouts;
+use crate::token::{BROWSER, Tokens, code_in, userinfo};
 
 use common::custody::{entry_with, held, kek, kid_of, names, open, seal};
-use common::{Check, block_on, ok};
-use ident_accounts::KeyVersion;
-use ident_base::{Entropy, b64url_encode};
-use ident_host::{CustodyError, Generated, KeyCustody, RingEntry, SoftCustody, WrappedKey};
-use ident_jose::{ErrorKind, Jwk, Kid, MlDsa65};
-use ident_oidc_provider::{KeyPurpose, TokenAlg};
+use common::passkey::{Authenticator, staff_in};
+use common::ring::rs;
+use common::{
+    CB, Check, Rig, T0, address, admitted, at, authorize_request, block_on, browser_cookie, lent,
+    ok, pages, provider, request, undressed,
+};
+use http::Request;
+use http::header::{AUTHORIZATION, CONTENT_TYPE};
+use ident_accounts::{BrowserToken, KeyVersion};
+use ident_base::{Entropy, Store, b64url_decode, b64url_encode};
+use ident_host::{
+    CustodyError, Deployment, Generated, KeyCustody, ProviderKey, Ring, RingEntry, SignIn,
+    SoftCustody, Tried, WrappedKey, run_notice, serve, tell_applications,
+};
+use ident_jose::{AnyVerifyKey, ErrorKind, Jwk, JwkEntry, JwkSet, Jws, Kid, MlDsa65};
+use ident_oidc_provider::{
+    BackchannelLogout, Client, ClientId, ConsentPolicy, Ended, IssuerUrl, KeyLead, KeyPurpose,
+    Pkce, Provider, RedirectUri, Refresh, Registration, TokenAlg, register,
+};
 use ident_testkit::vectors::{Outcome, run};
-use ident_testkit::{Counted, seeded, unhex, vector};
+use ident_testkit::{Counted, form, seeded, unhex, vector};
 use p256::pkcs8::EncodePrivateKey as _;
 
 const ID: KeyPurpose = KeyPurpose::IdToken;
@@ -148,5 +163,258 @@ fn only_the_seed_form_of_an_ml_dsa_65_key_signs() -> Check {
         let refused = signed(&a, &sealed(wrong)?, 1)?;
         assert_eq!(refused, Err(CustodyError::Unwrap), "{what}");
     }
+    Ok(())
+}
+
+#[test]
+fn ml_dsa_65_signs_id_tokens_refreshes_and_back_channel_logouts_end_to_end() -> Check {
+    let mut rig = Rig::new()?;
+    let custody = held(&[(1, 7)])?;
+    let mldsa = ok(block_on(custody.generate(ID, ML, &mut seeded(41)))?)?;
+    let es = ok(block_on(custody.generate(
+        ID,
+        TokenAlg::Es256,
+        &mut seeded(42),
+    ))?)?;
+    let entries = vec![
+        rs(
+            vector!("rfc7638/thumbprint.json"),
+            "s31-rsa",
+            KeyPurpose::AccessToken,
+        )?,
+        rs(
+            vector!("rfc7515/jws.json"),
+            "a2-rs256-valid",
+            KeyPurpose::IdToken,
+        )?,
+        ok(RingEntry::new(
+            es,
+            KeyPurpose::IdToken,
+            TokenAlg::Es256,
+            KeyLead::Standard,
+            at(1_000),
+        ))?,
+        ok(RingEntry::new(
+            mldsa,
+            KeyPurpose::IdToken,
+            TokenAlg::MlDsa65,
+            KeyLead::Standard,
+            at(1_000),
+        ))?,
+    ];
+    let start = ok(Ring::start(entries, &mut seeded(43)))?;
+    ok(ok(rig.mem.store.borrow_mut().apply(&start, at(T0)))?)?;
+    let ring = ok(block_on(Ring::read(&rig.mem, rig.mem.clock()))?)?.ok_or("no ring")?;
+    rig.provider = ok(Provider::new(
+        ok(IssuerUrl::parse(crate::token::ID))?,
+        provider()?.lifetimes(),
+        ok(ring.signing_keys())?,
+    ))?;
+
+    let mut reg_e = seeded(44);
+    let registration = ok(Registration::new(
+        ok(ClientId::parse("lattice"))?,
+        vec![ok(RedirectUri::parse(CB))?],
+        Refresh::Allowed,
+        TokenAlg::MlDsa65,
+        admitted("staff")?,
+    ))?;
+    let registration = ok(
+        registration.with_backchannel_logout(ok(BackchannelLogout::new(
+            "https://lattice.example/bye",
+            true,
+        ))?),
+    )?;
+    let (client, secret) = Client::confidential(
+        registration,
+        Pkce::Required,
+        ConsentPolicy::Preauthorized,
+        &mut reg_e,
+    );
+    let effect = register(client, &mut reg_e);
+    let lifted = ok(effect.lift(ProviderKey::Provider, |record| {
+        ident_base::Codec::encode(&record)
+    }))?;
+    ok(ok(rig.mem.store.borrow_mut().apply(&lifted, at(T0)))?)?;
+    let secret = secret.to_text();
+
+    let mut device = Authenticator::new();
+    let live = staff_in(
+        &rig,
+        &BrowserToken::generate(&mut seeded(BROWSER)),
+        &mut device,
+        T0,
+    )?;
+    let account = live.token().account().clone();
+    let deployment = Deployment::new(
+        address(crate::token::ID)?,
+        provider()?.lifetimes(),
+        pages::none()?,
+    );
+    let send = |req: &Request<Vec<u8>>, seed: u64| -> Result<http::Response<Vec<u8>>, String> {
+        rig.mem.seed.set(seed);
+        rig.mem.forget();
+        let shell = lent(&rig.mem, &custody);
+        undressed(block_on(serve(
+            &shell,
+            &rig.core,
+            &deployment,
+            req.clone(),
+        ))?)
+    };
+
+    #[derive(serde::Deserialize)]
+    struct Header {
+        alg: String,
+        typ: Option<String>,
+    }
+    #[derive(serde::Deserialize)]
+    struct AkpJwk {
+        kty: String,
+        alg: String,
+    }
+    #[derive(serde::Deserialize)]
+    struct JwtClaims {
+        sub: String,
+        aud: String,
+        nonce: Option<String>,
+    }
+    #[derive(serde::Deserialize)]
+    struct UserInfoBody {
+        sub: String,
+    }
+
+    // 1. /jwks.json publishes the ML-DSA-65 AKP key
+    let jwks_resp = send(
+        &request("GET", &format!("{}/jwks.json", crate::token::ID), &[])?,
+        50,
+    )?;
+    assert_eq!(jwks_resp.status().as_u16(), 200);
+    let jwks = ok(JwkSet::decode_public(jwks_resp.body()))?;
+    let verify_mldsa = |jwt: &str, expected_typ: Option<&str>| -> Result<JwtClaims, String> {
+        let jws = ok(Jws::parse(jwt))?;
+        let head: Header = ok(serde_json::from_slice(&ok(b64url_decode(
+            jwt.split('.').next().ok_or("no header")?,
+        ))?))?;
+        assert_eq!(head.alg, "ML-DSA-65");
+        if let Some(typ) = expected_typ {
+            assert_eq!(head.typ.as_deref(), Some(typ));
+        }
+        let [kid] = jws.kids() else {
+            return Err("expected one kid".to_owned());
+        };
+        let Some(JwkEntry::Public(jwk)) = jwks.find(kid) else {
+            return Err("kid not published in jwks".to_owned());
+        };
+        let jwk_json: AkpJwk = ok(serde_json::from_slice(&ok(serde_json::to_vec(jwk))?))?;
+        assert_eq!(jwk_json.kty, "AKP");
+        assert_eq!(jwk_json.alg, "ML-DSA-65");
+        ok(jws.verify_any(&ok(AnyVerifyKey::from_jwk(jwk))?))?;
+
+        // Tampering 1 byte of the signature must fail verification
+        let mut parts: Vec<String> = jwt.split('.').map(str::to_owned).collect();
+        let mut sig = ok(b64url_decode(parts.get(2).ok_or("no sig")?))?;
+        if let Some(first) = sig.first_mut() {
+            *first ^= 1;
+        }
+        if let Some(slot) = parts.get_mut(2) {
+            *slot = b64url_encode(&sig);
+        }
+        let forged = parts.join(".");
+        let forged_jws = ok(Jws::parse(&forged))?;
+        assert_eq!(
+            forged_jws
+                .verify_any(&ok(AnyVerifyKey::from_jwk(jwk))?)
+                .err()
+                .map(|e| e.kind()),
+            Some(ErrorKind::BadSignature)
+        );
+        ok(serde_json::from_slice(&ok(b64url_decode(
+            jwt.split('.').nth(1).ok_or("no payload")?,
+        ))?))
+    };
+
+    // 2. Authorize + PKCE -> Token exchange -> ML-DSA-65 ID token
+    let auth_req = authorize_request(
+        &[
+            ("client_id", "lattice"),
+            ("scope", "openid offline_access"),
+            ("nonce", "mldsa-nonce-1"),
+        ],
+        &[browser_cookie(BROWSER), rig.session_cookie(live.token())],
+    )?;
+    let code = code_in(&send(&auth_req, 51)?)?;
+    let redirect = CB.replace(':', "%3A").replace('/', "%2F");
+    let token_body = format!(
+        "grant_type=authorization_code&code={code}&redirect_uri={redirect}&code_verifier={}",
+        vector!("rfc7636/pkce.json").string("b-valid", "verifier")
+    );
+    let token_req = ok(Request::builder()
+        .method("POST")
+        .uri(format!("{}/token", crate::token::ID))
+        .header(CONTENT_TYPE, "application/x-www-form-urlencoded")
+        .header(AUTHORIZATION, form::basic("lattice", &secret))
+        .body(token_body.into_bytes()))?;
+    let token_resp = send(&token_req, 52)?;
+    assert_eq!(token_resp.status().as_u16(), 200);
+    let issued: Tokens = ok(serde_json::from_slice(token_resp.body()))?;
+    let claims = verify_mldsa(&issued.id_token, None)?;
+    assert_eq!(claims.sub, account.to_string());
+    assert_eq!(claims.aud, "lattice");
+    assert_eq!(claims.nonce.as_deref(), Some("mldsa-nonce-1"));
+
+    // 3. UserInfo with access token + Refresh token -> refreshed ML-DSA-65 ID token
+    let ui_resp = send(&userinfo(Some(&issued.access_token))?, 53)?;
+    assert_eq!(ui_resp.status().as_u16(), 200);
+    let ui_json: UserInfoBody = ok(serde_json::from_slice(ui_resp.body()))?;
+    assert_eq!(ui_json.sub, account.to_string());
+
+    let refresh = issued.refresh_token.ok_or("no refresh token")?;
+    let refresh_req = ok(Request::builder()
+        .method("POST")
+        .uri(format!("{}/token", crate::token::ID))
+        .header(CONTENT_TYPE, "application/x-www-form-urlencoded")
+        .header(AUTHORIZATION, form::basic("lattice", &secret))
+        .body(format!("grant_type=refresh_token&refresh_token={refresh}").into_bytes()))?;
+    let refresh_resp = send(&refresh_req, 54)?;
+    assert_eq!(refresh_resp.status().as_u16(), 200);
+    let refreshed: Tokens = ok(serde_json::from_slice(refresh_resp.body()))?;
+    let refreshed_claims = verify_mldsa(&refreshed.id_token, None)?;
+    assert_eq!(refreshed_claims.sub, account.to_string());
+
+    // 4. Back-channel logout token signed with ML-DSA-65 and verified against /jwks.json
+    rig.mem.post.open(&[1]);
+    rig.mem.post.hears.set(Some(204));
+    rig.mem.seed.set(55);
+    let shell = lent(&rig.mem, &custody);
+    let count = ok(block_on(tell_applications(
+        &shell,
+        &deployment,
+        &account,
+        Ended::All,
+        SignIn::Shut,
+    ))?)?;
+    assert!(count >= 1);
+    let notices = rig.mem.post.notices.take();
+    for sealed_notice in &notices {
+        rig.mem.seed.set(56);
+        assert_eq!(
+            block_on(run_notice(&shell, &deployment, sealed_notice, 1))?,
+            Tried::Done
+        );
+    }
+    let delivered = rig.mem.post.told.take();
+    assert_eq!(delivered.len(), notices.len());
+    for (uri, media, form_body) in delivered {
+        assert_eq!(uri, "https://lattice.example/bye");
+        assert_eq!(media, "application/x-www-form-urlencoded");
+        let token = form_body
+            .strip_prefix("logout_token=")
+            .ok_or("missing logout_token")?;
+        let logout_claims = verify_mldsa(token, Some("logout+jwt"))?;
+        assert_eq!(logout_claims.aud, "lattice");
+        assert_eq!(logout_claims.sub, account.to_string());
+    }
+    let _ = logouts::OUTSIDE;
     Ok(())
 }

@@ -1011,6 +1011,7 @@ fn deploy_to(
             domain,
             zone,
             pending,
+            dmarc,
             ..
         } => {
             let mut prep_marks = mail.old_marks.clone();
@@ -1030,6 +1031,7 @@ fn deploy_to(
                     domain: domain.clone(),
                     zone: zone.clone(),
                     id: None,
+                    dmarc: *dmarc,
                 });
                 mail::write_marks(&mut prep_vars, &with_pending);
                 main.own.variables = prep_vars.clone();
@@ -1066,10 +1068,15 @@ fn deploy_to(
                 domain: domain.clone(),
                 zone: zone.clone(),
                 id: Some(tag),
+                dmarc: *dmarc,
             });
         }
         mail::Make::Finish {
-            domain, zone, tag, ..
+            domain,
+            zone,
+            tag,
+            dmarc,
+            ..
         } => {
             let what = format!("Setting up DNS records for the mail domain {domain}");
             step(machine, &what, |machine| {
@@ -1079,6 +1086,7 @@ fn deploy_to(
                 domain: domain.clone(),
                 zone: zone.clone(),
                 id: Some(tag.clone()),
+                dmarc: *dmarc,
             });
         }
         mail::Make::None

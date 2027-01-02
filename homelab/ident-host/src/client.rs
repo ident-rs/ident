@@ -118,6 +118,12 @@ struct List {
     resources: Vec<ListedResource>,
 }
 
+/// Validates an `apps.json` document against `issuer` using the host's own parser.
+pub fn validate_clients(text: &str, issuer: &str) -> Result<(), ClientsError> {
+    let issuer = IssuerUrl::parse(issuer).map_err(|_| ClientsError::Malformed)?;
+    Clients::read(text, &issuer).map(|_| ())
+}
+
 /// What is wrong with the form of a list, without a value of it.
 pub fn misread(text: &str) -> Option<String> {
     let error = serde_json::from_str::<Members<List>>(text).err()?;

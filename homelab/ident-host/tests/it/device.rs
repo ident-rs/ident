@@ -332,8 +332,25 @@ fn a_device_of_an_application_with_passkey_only_is_allowed_after_the_passkey_alo
     assert_eq!(site.send(asked)?, problem(403, PASSKEY));
     site.live = site.again(3)?;
     let question = site.asked(&codes)?;
-    assert_eq!(site.say(APPROVE, &yes(&question.ticket, "tv"))?.0, DONE);
-    assert_eq!(site.poll(&codes, 60)?.0, 200);
+    let approve = yes(&question.ticket, "tv");
+    let swapped = post(APPROVE, approve.as_bytes(), &jar.lines())?;
+    assert_eq!(site.send(swapped)?, problem(403, PASSKEY));
+    assert_eq!(site.poll(&codes, 40)?, error("authorization_pending"));
+    site.live = site.again(4)?;
+    assert_eq!(site.say(APPROVE, &approve)?.0, DONE);
+    let (status, body) = site.poll(&codes, 60)?;
+    assert_eq!(status, 200, "{body}");
+    #[derive(Deserialize)]
+    struct Claims {
+        auth_time: u64,
+        sid: String,
+    }
+    let tokens: Tokens = ok(serde_json::from_str(&body))?;
+    let payload = tokens.id_token.split('.').nth(1).ok_or("no payload")?;
+    let claims = ok(ident_base::b64url_decode(payload))?;
+    let claims: Claims = ok(serde_json::from_slice(&claims))?;
+    assert_eq!(claims.auth_time, site.live.context().auth_time().secs());
+    assert_eq!(claims.sid, site.live.context().session().to_string());
     Ok(())
 }
 

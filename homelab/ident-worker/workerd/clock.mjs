@@ -61,6 +61,7 @@ export default {
       const { outcome, retryBatch, explicitAcks, retryMessages } = await deliver(env.SHIP, batch);
       return Response.json({ outcome, whole: retryBatch.retry, acked: [...explicitAcks], again: retryMessages.map(({ msgId }) => msgId), ...(queue === "operator-commands" ? {} : { waits: retryMessages.map(({ delaySeconds }) => delaySeconds ?? null) }) });
     }
+    if (url.protocol === "https:") return elsewhere(request, url);
     const { outcome } = await env.SHIP.scheduled({ cron: query.get("cron"), scheduledTime: new Date(Number(query.get("time"))) });
     return new Response(outcome);
   },

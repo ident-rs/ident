@@ -63,7 +63,7 @@ release: worker (_out "//homelab/ident-worker:ident" "homelab/ident-worker/ident
     cargo cyclonedx --manifest-path homelab/ident-worker/Cargo.toml --features cli --target x86_64-unknown-linux-gnu --override-filename ident-command.cdx --no-build-deps --format json --spec-version 1.5
     cargo cyclonedx --manifest-path homelab/ident-worker/Cargo.toml --features cli --target aarch64-apple-darwin --override-filename ident-command-macos.cdx --no-build-deps --format json --spec-version 1.5
     cp homelab/ident-worker/ident-worker.cdx.json homelab/ident-worker/ident-command.cdx.json homelab/ident-worker/ident-command-macos.cdx.json {{ target }}/release-files/
-    cargo package --locked --workspace --exclude ident-wipe --exclude ident-worker --exclude ident-conformance
+    cargo package --locked --workspace --exclude ident-wipe --exclude ident-worker --exclude ident-conformance --exclude ident-tls --exclude ident-standalone --exclude ident-directory --exclude ident-mcp
     cp {{ target }}/package/*.crate {{ target }}/release-files/
     cd {{ target }}/release-files && sha256sum * > SHA256SUMS
 

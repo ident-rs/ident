@@ -79,10 +79,10 @@ const Passkeys = ({ seen, own, presses }: Given) => {
                     id,
                     name: <>{name}{usedHere(own, id) && ', used here'}</>,
                     small: <>Added {twin ? `${day(added)}, ${clock(added)}` : day(added)}{last && `. Signed in: ${last.browser}, last seen ${day(last.last_seen)}`}</>,
-                    acts: <Choice><Button about={name} busy={going} does={() => presses.act({ does: 'rename', id, label: name, to: '' })}>Rename</Button><Button look="away" about={name} busy={going} does={() => presses.act({ does: 'remove', id, label: name })}>Remove</Button></Choice>,
+                    acts: <Choice><Button opens about={name} busy={going} does={() => presses.act({ does: 'rename', id, label: name, to: '' })}>Rename</Button><Button opens look="away" about={name} busy={going} does={() => presses.act({ does: 'remove', id, label: name })}>Remove</Button></Choice>,
                 };
             })} />
-            <Box><Line name="A phone, tablet or another computer" small="Scan a code or open a link there. You stay signed in here."><Button busy={going} does={() => presses.act({ does: 'device' })}>Set up another device</Button></Line></Box>
+            <Box><Line name="A phone, tablet or another computer" small="Scan a code or open a link there. You stay signed in here."><Button opens busy={going} does={() => presses.act({ does: 'device' })}>Set up another device</Button></Line></Box>
             <Form send={() => presses.act({ does: 'add', label })}>
                 <Field label="Name of a new passkey" kind="line" rule={LINE} wrong={wrong === 'label' ? LINE : ''} value={label} type={type} beside={<Send busy={going}>Add a passkey</Send>} />
             </Form>
@@ -99,7 +99,7 @@ const Password = ({ seen, own, presses }: Given) => {
     }
     return (
         <Section title="Password">
-            {own.pair && <Box><Line name="Password and one-time codes"><Button look="away" about="the password" busy={going} does={() => presses.act({ does: 'unpair' })}>Remove</Button></Line></Box>}
+            {own.pair && <Box><Line name="Password and one-time codes"><Button opens look="away" about="the password" busy={going} does={() => presses.act({ does: 'unpair' })}>Remove</Button></Line></Box>}
             <Passwords>
                 <Form send={() => presses.act({ does: 'pair', password })}>
                     <p>{own.pair ? 'A new password replaces this one and its key in your authenticator app, and ends the other sessions that this one opened.' : 'You also need an authenticator app, for one-time codes.'}</p>
@@ -126,12 +126,12 @@ const Sessions = ({ seen: { going }, own, presses }: Given) => {
                     id,
                     name: <>{browser}{current && ', this one'}</>,
                     small: <>Signed in {since} with {withOf(one, own, names.get(passkey)?.name ?? '')}{!current && `, last used ${day(last_seen)}`}</>,
-                    acts: !current && <Button look="away" about={`the session in ${browser}, signed in ${since}`} busy={going} does={() => presses.act({ does: 'end', id, label: browser, since })}>End</Button>,
+                    acts: !current && <Button opens look="away" about={`the session in ${browser}, signed in ${since}`} busy={going} does={() => presses.act({ does: 'end', id, label: browser, since })}>End</Button>,
                 };
             })} />
             <Choice>
-                {own.sessions.length > 1 && <Button look="away" busy={going} does={() => presses.act({ does: 'others' })}>End all others</Button>}
-                <Button look="away" busy={going} does={() => presses.act({ does: 'all' })}>End all, here too</Button>
+                {own.sessions.length > 1 && <Button opens look="away" busy={going} does={() => presses.act({ does: 'others' })}>End all others</Button>}
+                <Button opens look="away" busy={going} does={() => presses.act({ does: 'all' })}>End all, here too</Button>
             </Choice>
         </Section>
     );
@@ -144,7 +144,7 @@ const Allowed = ({ seen: { going }, own, presses }: Given) => (
                 id,
                 name: <><Client of={of} />{resource !== '' && ` for ${resource}`}</>,
                 small: `Until ${day(expires)}`,
-                acts: <Button look="away" about={<>what you allowed <Client of={{ ...of, beside: '' }} /></>} busy={going} does={() => presses.act({ does: 'revoke', id, ...of })}>Withdraw</Button>,
+                acts: <Button opens look="away" about={<>what you allowed <Client of={{ ...of, beside: '' }} /></>} busy={going} does={() => presses.act({ does: 'revoke', id, ...of })}>Withdraw</Button>,
             };
         })} />
     </Section>
@@ -165,7 +165,7 @@ const Everything = ({ seen, own, presses }: Given) => {
             {own.pair ? <Password seen={seen} own={own} presses={presses} /> : <Passwords><Password seen={seen} own={own} presses={presses} /></Passwords>}
             <Sessions seen={seen} own={own} presses={presses} />
             <Section title="Recovery codes" notes={['If you lose your device, one of these lets you back in.']}>
-                <Box><Line name={`${codes_left} left${codes_made === null ? '' : `, made ${day(codes_made)}, ${clock(codes_made)}`}`}><Button busy={going} does={() => presses.act({ does: 'codes' })}>Make new codes</Button></Line></Box>
+                <Box><Line name={`${codes_left} left${codes_made === null ? '' : `, made ${day(codes_made)}, ${clock(codes_made)}`}`}><Button opens busy={going} does={() => presses.act({ does: 'codes' })}>Make new codes</Button></Line></Box>
             </Section>
             {own.consents.length > 0 && <Allowed seen={seen} own={own} presses={presses} />}
             <Section title="What administrators see" notes={[

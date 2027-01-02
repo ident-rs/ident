@@ -239,8 +239,9 @@ export const stay = async () => {
   const page = new URL(asked.headers.get("location"), ORIGIN);
   if (page.pathname !== "/consent") throw new Error(`/authorize sent the browser to ${page}`);
   const loaded = await load(page.pathname);
-  const question = new URLSearchParams(page.hash.slice(1));
-  const decision = { ticket: question.get("ticket"), scope: question.get("scope"), remember: true };
+  const ticket = new URLSearchParams(page.hash.slice(1)).get("ticket");
+  const { scope } = await json("/api/v1/consent/question", JSON.stringify({ ticket }));
+  const decision = { ticket, scope, remember: true };
   const { location } = await json("/api/v1/consent", JSON.stringify(decision));
   const given = [await redeem(location, verifier)];
   for (let i = 0; i < 2; i += 1) given.push(await token({ grant_type: "refresh_token", refresh_token: given.at(-1).refresh_token }));

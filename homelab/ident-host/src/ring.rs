@@ -169,6 +169,10 @@ impl RingEntry {
         &self.public
     }
 
+    pub(crate) fn jwk(&self) -> Result<Jwk, RingError> {
+        Jwk::decode(&self.jwk).map_err(|_| RingError::Key)
+    }
+
     pub const fn kek(&self) -> KeyVersion {
         self.wrapped.kek()
     }
@@ -528,6 +532,7 @@ pub enum ProviderKey {
     Groups,
     Regroup,
     Hidden,
+    Purges,
     Turned,
     /// The number is below `LOG_END`.
     Log(u64),
@@ -560,6 +565,7 @@ const MESSAGE: &[u8; 15] = b"ident/messages/";
 const GROUPS: &[u8; 16] = b"ident/groups/all";
 const REGROUP: &[u8; 16] = b"ident/groups/now";
 const HIDDEN: &[u8; 16] = b"ident/hidden/all";
+const PURGES: &[u8; 16] = b"ident/purges/all";
 
 /// Six bytes of a number follow. Those of the head are the highest, so that a backup, which goes
 /// by the keys, reads it after every entry that it counts.
@@ -570,6 +576,7 @@ fn under(id: [u8; 16]) -> ProviderKey {
         _ if id == *GROUPS => ProviderKey::Groups,
         _ if id == *REGROUP => ProviderKey::Regroup,
         _ if id == *HIDDEN => ProviderKey::Hidden,
+        _ if id == *PURGES => ProviderKey::Purges,
         Some(&[slot]) if slot < MESSAGES => ProviderKey::Message(slot),
         _ => logged(id).unwrap_or(ProviderKey::Command(id)),
     }
@@ -641,6 +648,7 @@ impl ProviderKey {
             | Self::Groups
             | Self::Regroup
             | Self::Hidden
+            | Self::Purges
             | Self::Log(_)
             | Self::LogHead => true,
             Self::Restore | Self::Command(_) | Self::Message(_) | Self::Turned => false,
@@ -668,6 +676,7 @@ impl Codec for ProviderKey {
             Self::Groups => (TAG_COMMAND, GROUPS.to_vec()),
             Self::Regroup => (TAG_COMMAND, REGROUP.to_vec()),
             Self::Hidden => (TAG_COMMAND, HIDDEN.to_vec()),
+            Self::Purges => (TAG_COMMAND, PURGES.to_vec()),
             Self::Turned => (TAG_TURNED, Vec::new()),
             Self::Log(number) => (TAG_COMMAND, log_key(*number)),
             Self::LogHead => (TAG_COMMAND, log_key(Self::LOG_END)),
@@ -730,6 +739,7 @@ impl StoreKey for ProviderKey {
             | Self::Groups
             | Self::Regroup
             | Self::Hidden
+            | Self::Purges
             | Self::Turned
             | Self::Log(_)
             | Self::LogHead => Scope::Global,

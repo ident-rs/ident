@@ -30,7 +30,9 @@ pub(crate) const TABLE: &[(Route, &str, &str)] = &[
     (Route::Consents, "GET", "/account/consents"),
     (Route::ConsentRevoke, "DELETE", "/account/consents/{id}"),
     (Route::Consent, "POST", "/consent"),
+    (Route::ConsentQuestion, "POST", "/consent/question"),
     (Route::SignOut, "POST", "/sign-out"),
+    (Route::SignOutQuestion, "POST", "/sign-out/question"),
     (Route::Users, "GET", "/admin/users"),
     (Route::Invite, "POST", "/admin/users"),
     (Route::User, "GET", "/admin/users/{id}"),
@@ -98,6 +100,23 @@ pub(crate) const TABLE: &[(Route, &str, &str)] = &[
     (Route::MessageRemove, "DELETE", "/admin/messages/{id}"),
     (Route::DeviceVerify, "POST", "/device/verify"),
     (Route::DeviceApprove, "POST", "/device/approve"),
+    (Route::DirectoryRoster, "GET", "/directory/roster"),
+    (Route::DirectoryGroupMake, "POST", "/directory/groups"),
+    (
+        Route::DirectoryGroupRename,
+        "PATCH",
+        "/directory/groups/{id}",
+    ),
+    (
+        Route::DirectoryGroupRemove,
+        "DELETE",
+        "/directory/groups/{id}",
+    ),
+    (
+        Route::DirectorySetMemberships,
+        "PUT",
+        "/directory/memberships/{id}",
+    ),
 ];
 
 pub(crate) fn path_of(row: &str) -> String {

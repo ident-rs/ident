@@ -1,0 +1,52 @@
+[package]
+name = "ident-standalone"
+description = "A standalone non-Cloudflare host for ident with atomic file-backed storage"
+authors.workspace = true
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+
+[[bin]]
+name = "standalone"
+path = "src/main.rs"
+
+[dependencies]
+ident-base = { workspace = true, features = ["rand_core", "std"] }
+ident-factor = { workspace = true, features = ["std"] }
+ident-accounts.workspace = true
+ident-host.workspace = true
+ident-oidc-provider.workspace = true
+ident-webauthn-rp.workspace = true
+ident-tls = { path = "../ident-tls" }
+hkdf = { version = "0.13", default-features = false }
+http.workspace = true
+serde = { workspace = true, features = ["derive", "std"] }
+serde_json = { workspace = true, features = ["std"] }
+sha2.workspace = true
+getrandom.workspace = true
+
+[dev-dependencies]
+ident-jose.workspace = true
+# test equipment for passkey registration and sign-in; not linked into the binary
+ident-testkit = { workspace = true, features = ["authenticator"] }
+p256 = { workspace = true, features = ["ecdsa", "pkcs8", "std"] }
+
+# a shell: it opens sockets and files and reads the OS clock and randomness, so those disallowed paths are deny for its expects
+[lints.rust]
+unsafe_code = "forbid"
+unreachable_pub = "forbid"
+renamed_and_removed_lints = "forbid"
+
+[lints.clippy]
+unwrap_used = "forbid"
+expect_used = "forbid"
+panic = "forbid"
+indexing_slicing = "forbid"
+as_conversions = "forbid"
+print_stdout = "forbid"
+dbg_macro = "forbid"
+disallowed_methods = "deny"
+disallowed_types = "deny"
+disallowed_macros = "deny"

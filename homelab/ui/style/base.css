@@ -44,6 +44,7 @@ button[aria-disabled="true"], button[aria-disabled="true"]:hover { border-color:
 .quiet { display: inline-flex; align-items: center; border-radius: .375rem; font-size: .8125rem; font-weight: 400; text-decoration: none; }
 .quiet:hover { background: var(--hover); color: var(--ink); }
 input { width: 100%; min-height: 2.125rem; padding: 0 .6rem; border: 1px solid var(--edge); border-radius: .375rem; background: var(--up); color: inherit; font: inherit; letter-spacing: inherit; }
+::placeholder { color: var(--quiet); opacity: 1; }
 select { width: 100%; min-height: 2.125rem; padding: 0 .4rem; border: 1px solid var(--edge); border-radius: .375rem; background: var(--up); color: inherit; font: inherit; letter-spacing: inherit; }
 input:is([type="checkbox"], [type="radio"]) { flex: none; width: 1rem; min-height: 1rem; margin: 0; accent-color: var(--act); }
 :is(input, textarea)[aria-invalid="true"] { border-color: var(--bad); }
@@ -97,8 +98,8 @@ ol.shown-once { padding-inline-start: 2.5rem; line-height: 1.7; }
 :focus-visible { outline: 2px solid var(--act); outline-offset: 2px; }
 input:focus-visible { outline-offset: 0; }
 #main:focus, #alert:focus, h2:focus, p:focus { outline: none; }
-.skip { position: absolute; left: -100vw; z-index: 2; }
-.skip:focus { top: 1rem; left: 1rem; padding: .5rem; background: var(--page); }
+.skip { position: fixed; inset-block-start: 1rem; inset-inline-start: 1rem; z-index: 4; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+.skip:focus { width: auto; height: auto; overflow: visible; clip-path: none; padding: .5rem .75rem; border: 1px solid var(--rim); border-radius: .375rem; background: var(--up); color: var(--ink); text-decoration: none; }
 [role="status"]:empty { margin: 0; }
 [role="alert"]:not(:empty) { margin: 1rem 0; padding: .1rem 1rem; border-left: 4px solid var(--bad); }
 @media (max-width: 48rem) {
@@ -287,13 +288,13 @@ body main:has(#admin) > h1 { align-self: start; }
   }
   &.full { & > .head, & > .all { display: none; } & #half { border: 0; } }
 }
-body main:has(#admin.full #half:not([hidden])) { grid-template: auto minmax(0, 1fr) / minmax(0, 1fr); grid-template-areas: "say" "half"; & > h1 { display: none; } }
+body main:has(#admin.full #half:not([hidden])) { grid-template: auto minmax(0, 1fr) / minmax(0, 1fr); grid-template-areas: "say" "half"; & > h1 { position: absolute; width: 1px; height: 1px; padding: 0; overflow: hidden; opacity: 0; } }
 @media (max-width: 89rem) { #admin dl { grid-template-columns: 1fr 1fr; justify-content: stretch; } }
 @media (max-width: 48rem) {
-  body main:has(#half:not([hidden])) { grid-template: auto minmax(0, 1fr) / minmax(0, 1fr); grid-template-areas: "say" "half"; & > h1, .head, .all { display: none; } }
+  body main:has(#half:not([hidden])) { grid-template: auto minmax(0, 1fr) / minmax(0, 1fr); grid-template-areas: "say" "half"; & > h1 { position: absolute; width: 1px; height: 1px; padding: 0; overflow: hidden; opacity: 0; } & .head, & .all { display: none; } }
   #admin {
     & #half { padding: .5rem 1rem 3rem; border: 0; }
-    & .sorts { flex-wrap: nowrap; overflow-x: auto; margin-inline: 0; padding: 1px 1rem .5rem; scrollbar-width: none; & button { flex: none; } }
+    & .sorts { flex-wrap: nowrap; overflow-x: auto; margin-inline: 0; padding: 4px 1rem .5rem; scrollbar-width: none; & button { flex: none; } }
     & :is(.sorts, th) button { min-height: 2.75rem; }
     & .tabs button { min-height: 2.75rem; }
     & .narrow { padding-inline: 1rem; }

@@ -45,7 +45,7 @@ const Told = ({ shown, presses, entry }: Given & { entry: Entry }) => {
             <p><Dot is={outcome.is}>{outcome.word}</Dot> {outcome.says}</p>
             <Facts all={[
                 { name: 'When', lines: [time(at)] },
-                { name: 'By', lines: [who.kind === 'operator' ? byOf(shown, entry) : <Link key="by" to={`/admin#person=${who.id}`}>{byOf(shown, entry)}</Link>] },
+                { name: 'By', lines: [who.kind === 'operator' || who.kind === 'machine' ? byOf(shown, entry) : <Link key="by" to={`/admin#person=${who.id}`}>{byOf(shown, entry)}</Link>] },
                 ...(who.browser === '' ? [] : [{ name: 'Browser', lines: [who.browser] }]),
             ]} />
             {changes.length > 0 && <Versions label="What was changed" heads={['What', 'Before', end !== null && end.why !== null ? 'Asked for' : 'After']} rows={changes.map(({ name, old, new: now }) => ({ name, small: '', cells: [old, now] }))} />}

@@ -56,7 +56,9 @@ pub enum Route {
     Consents,
     ConsentRevoke,
     Consent,
+    ConsentQuestion,
     SignOut,
+    SignOutQuestion,
     Users,
     Invite,
     User,
@@ -108,6 +110,11 @@ pub enum Route {
     MessageRemove,
     DeviceVerify,
     DeviceApprove,
+    DirectoryRoster,
+    DirectoryGroupMake,
+    DirectoryGroupRename,
+    DirectoryGroupRemove,
+    DirectorySetMemberships,
 }
 
 #[non_exhaustive]
@@ -208,7 +215,9 @@ impl Route {
             Self::Consents => ("GET", "/account/consents"),
             Self::ConsentRevoke => ("DELETE", "/account/consents/{id}"),
             Self::Consent => ("POST", "/consent"),
+            Self::ConsentQuestion => ("POST", "/consent/question"),
             Self::SignOut => ("POST", "/sign-out"),
+            Self::SignOutQuestion => ("POST", "/sign-out/question"),
             Self::Users => ("GET", "/admin/users"),
             Self::Invite => ("POST", "/admin/users"),
             Self::User => ("GET", "/admin/users/{id}"),
@@ -260,6 +269,11 @@ impl Route {
             Self::MessageRemove => ("DELETE", "/admin/messages/{id}"),
             Self::DeviceVerify => ("POST", "/device/verify"),
             Self::DeviceApprove => ("POST", "/device/approve"),
+            Self::DirectoryRoster => ("GET", "/directory/roster"),
+            Self::DirectoryGroupMake => ("POST", "/directory/groups"),
+            Self::DirectoryGroupRename => ("PATCH", "/directory/groups/{id}"),
+            Self::DirectoryGroupRemove => ("DELETE", "/directory/groups/{id}"),
+            Self::DirectorySetMemberships => ("PUT", "/directory/memberships/{id}"),
         }
     }
 }
@@ -352,7 +366,14 @@ impl Route {
             | Self::Consents
             | Self::ConsentRevoke
             | Self::Consent
-            | Self::SignOut => LimitName::Account,
+            | Self::ConsentQuestion
+            | Self::SignOut
+            | Self::SignOutQuestion
+            | Self::DirectoryRoster
+            | Self::DirectoryGroupMake
+            | Self::DirectoryGroupRename
+            | Self::DirectoryGroupRemove
+            | Self::DirectorySetMemberships => LimitName::Account,
         }
     }
 }

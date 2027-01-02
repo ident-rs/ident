@@ -315,7 +315,8 @@ async fn followed<S: Shell>(
             return Ok(None);
         }
         let (now, mut e) = (shell.now(), shell.entropy());
-        let step = Core::regroup(account, seen, regroup.clone(), &moving.actor, now);
+        let actor = (moving.actor.as_bytes() != &[0; 16]).then_some(&moving.actor);
+        let step = Core::regroup(account, seen, regroup.clone(), actor, now);
         match rpc::operate(shell, step, now, &mut e).await? {
             Ok(Regrouped::Followed) => return Ok(Some(true)),
             Ok(Regrouped::Unread) => return Ok(Some(passed(shell))),
@@ -407,7 +408,7 @@ pub(crate) async fn follow<S: Shell>(shell: &S, most: Most) -> Result<bool, Halt
         .map_err(|_| Halt::Undecided)
 }
 
-async fn settled<S: Shell>(shell: &S) -> Answer<()> {
+pub(crate) async fn settled<S: Shell>(shell: &S) -> Answer<()> {
     match follow(shell, Most::BESIDE).await {
         Ok(true) => Ok(()),
         Ok(false) => Err(refused(ProblemType::Busy)),
@@ -487,7 +488,7 @@ async fn flipped<S: Shell>(
 
 /// One effect renames the group wherever it is named and leaves the row of `Moving`. Before it
 /// nothing is changed, after it everybody reads as renamed, and what is left is only to follow.
-async fn regrouped<S: Shell>(
+pub(crate) async fn regrouped<S: Shell>(
     shell: &S,
     deployment: &Deployment,
     actor: &AccountId,
@@ -590,6 +591,47 @@ pub(crate) async fn make<S: Shell>(
         acting.recorded(deed, act).await
     };
     changed(made.await)
+}
+
+pub(crate) async fn make_machine<S: Shell>(
+    shell: &S,
+    deployment: &Deployment,
+    name: &Group,
+) -> Answer<()> {
+    settled(shell).await?;
+    let keys = [ProviderKey::Groups, ProviderKey::Regroup];
+    for _ in 0..ATTEMPTS {
+        let rows = load(shell, &keys).await?;
+        let stored = Stored::of(&rows)?;
+        if stored.holds(name) {
+            return Err(refused(ProblemType::Taken));
+        }
+        let seen = version(&gathered(shell, deployment, &rows).await?)?;
+        let builder = Effect::builder(&mut shell.entropy());
+        let builder = stored.written(builder, None, Some(name))?;
+        let builder = builder.expect_absent(ProviderKey::Regroup);
+        let effect = builder.build();
+        let effect = effect.map_err(|_| refused(ProblemType::Server))?;
+        on(shell, deployment, &rows, &seen).await?;
+        match rpc::apply(shell, &Object::Provider, &effect, shell.now()).await {
+            Ok(Ok(_)) => return Ok(()),
+            Ok(Err(_)) => {}
+            Err(failed) => return Err(rpc::lost_to(&failed)),
+        }
+    }
+    Err(refused(ProblemType::Busy))
+}
+
+pub(crate) async fn regroup_machine<S: Shell>(
+    shell: &S,
+    deployment: &Deployment,
+    regroup: &Regroup,
+) -> Answer<()> {
+    let actor =
+        AccountId::parse(&b64url_encode(&[0; 16])).map_err(|_| refused(ProblemType::Server))?;
+    let rows = load(shell, &[ProviderKey::Groups, ProviderKey::Regroup]).await?;
+    let seen = version(&gathered(shell, deployment, &rows).await?)?;
+    regrouped(shell, deployment, &actor, (&seen, regroup)).await
 }
 
 async fn added<S: Shell>(

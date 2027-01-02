@@ -5,7 +5,8 @@ use crate::common;
 use common::enrol::{FINISH, Jar, challenged, finish_of, linked, opened};
 use common::member::Member;
 use common::passkey::{Authenticator, run};
-use common::{Check, Mem, Rig, Script, T0, bare, block_on, deployed, ok};
+use common::ring::{full, seeded_ring};
+use common::{Check, Mem, Rig, Script, T0, at, bare, block_on, deployed, ok};
 use http::Response;
 use http::header::SET_COOKIE;
 use ident_accounts::{
@@ -14,7 +15,7 @@ use ident_accounts::{
 use ident_base::{PURGE_FRAME, UnixTime, b64url_decode, b64url_encode};
 use ident_host::{
     Answer, Counter, FOLLOWUP_MAX_AGE_SECS, Notices, Object, OutboxError, QueuedFollowup, Route,
-    RpcError, followup_wait, queue_followups, run_followup,
+    RpcError, Sweep, followup_wait, queue_followups, run_followup, run_sweep,
 };
 use ident_testkit::seeded;
 
@@ -404,5 +405,172 @@ fn a_deleted_accounts_partition_is_purged() -> Check {
     assert!(mem.core_contents(&home).is_empty());
     assert!(others.map(|object| mem.core_contents(&object)) == before);
     assert_eq!(mem.post.mailed.borrow().len(), 0);
+    // The normal queue delivery cleared the durable pending purge, so a later sweep does nothing.
+    let swept = ok(block_on(run_sweep(
+        mem,
+        Some(&deployed()?),
+        at(T0 + 86_401),
+    ))?)?;
+    assert_eq!(swept.purged, 0);
+    Ok(())
+}
+
+#[test]
+fn a_purge_lost_after_a_day_is_carried_out_by_a_later_sweep() -> Check {
+    let member = Member::new()?;
+    let mem = member.mem();
+    seeded_ring(mem, &full()?)?;
+    let home = Object::Account(member.account.clone());
+    let path = format!("/api/v1/admin/users/{}", member.account);
+    assert_eq!(
+        member.site.delete(&path, &member.site.first, 820)?,
+        bare(204)
+    );
+    let deleted_at = mem.now.get();
+    let sealed = mem.post.sealed();
+    let [one] = sealed.as_slice() else {
+        return Err(format!("{} followups", sealed.len()));
+    };
+    assert!(!mem.core_contents(&home).is_empty());
+
+    // After a day, the queued followup expires and is dropped without purging.
+    mem.now.set(deleted_at + FOLLOWUP_MAX_AGE_SECS + 1);
+    mem.counted.borrow_mut().clear();
+    assert_eq!(ran(mem, one)?, Ok(()));
+    assert_eq!(*mem.counted.borrow(), [Counter::FollowupExpired]);
+    assert!(
+        !mem.core_contents(&home).is_empty(),
+        "expired queue message did not purge"
+    );
+
+    // If the deployment is missing on one sweep, it fails cleanly and keeps the purge pending.
+    let failed = ok(block_on(run_sweep(
+        mem,
+        None,
+        at(deleted_at + FOLLOWUP_MAX_AGE_SECS + 3_600),
+    ))?)?;
+    assert_eq!(failed.purged, 0);
+    assert!(failed.failed >= 1, "{failed:?}");
+    assert!(!mem.core_contents(&home).is_empty());
+
+    // Once a later hourly sweep runs with the deployment ready, the purge is carried out.
+    let swept = ok(block_on(run_sweep(
+        mem,
+        Some(&deployed()?),
+        at(deleted_at + FOLLOWUP_MAX_AGE_SECS + 7_200),
+    ))?)?;
+    assert_eq!(swept.purged, 1, "{swept:?}");
+    assert_eq!(swept.failed, 0, "{swept:?}");
+    assert!(mem.core_contents(&home).is_empty());
+
+    // Subsequent sweeps have no pending purge left (after due settles too).
+    let _ = ok(block_on(run_sweep(
+        mem,
+        Some(&deployed()?),
+        at(deleted_at + FOLLOWUP_MAX_AGE_SECS + 10_800),
+    ))?)?;
+    let next = ok(block_on(run_sweep(
+        mem,
+        Some(&deployed()?),
+        at(deleted_at + FOLLOWUP_MAX_AGE_SECS + 14_400),
+    ))?)?;
+    assert_eq!(next, Sweep::default());
+    Ok(())
+}
+
+#[test]
+fn a_purge_whose_queue_send_failed_or_kek_is_gone_is_carried_out_by_sweep() -> Check {
+    // 1. Outbox fails on delete (HTTP 503): even without a retry, sweep purges the account.
+    let member = Member::new()?;
+    let mem = member.mem();
+    seeded_ring(mem, &full()?)?;
+    let home = Object::Account(member.account.clone());
+    let path = format!("/api/v1/admin/users/{}", member.account);
+    mem.post.fails.set(Some(0));
+    assert_eq!(member.site.delete(&path, &member.site.first, 830)?.0, 503);
+    mem.post.fails.set(None);
+    let deleted_at = mem.now.get();
+    assert!(!mem.core_contents(&home).is_empty());
+
+    let swept = ok(block_on(run_sweep(
+        mem,
+        Some(&deployed()?),
+        at(deleted_at + 3_600),
+    ))?)?;
+    assert_eq!(swept.purged, 1, "{swept:?}");
+    assert_eq!(swept.failed, 0, "{swept:?}");
+    assert!(mem.core_contents(&home).is_empty());
+
+    // 2. KEK rotated before queue delivery: message is unopenable, sweep still carries out purge.
+    let member = Member::new()?;
+    let mem = member.mem();
+    seeded_ring(mem, &full()?)?;
+    let home = Object::Account(member.account.clone());
+    let path = format!("/api/v1/admin/users/{}", member.account);
+    assert_eq!(
+        member.site.delete(&path, &member.site.first, 831)?,
+        bare(204)
+    );
+    let deleted_at = mem.now.get();
+    let sealed = mem.post.sealed();
+    let [one] = sealed.as_slice() else {
+        return Err(format!("{} followups", sealed.len()));
+    };
+    mem.post.hold(&[2]);
+    mem.counted.borrow_mut().clear();
+    assert_eq!(ran(mem, one)?, Ok(()));
+    assert_eq!(*mem.counted.borrow(), [Counter::FollowupUnopenable]);
+    assert!(!mem.core_contents(&home).is_empty());
+
+    let swept = ok(block_on(run_sweep(
+        mem,
+        Some(&deployed()?),
+        at(deleted_at + 90_000),
+    ))?)?;
+    assert_eq!(swept.purged, 1, "{swept:?}");
+    assert_eq!(swept.failed, 0, "{swept:?}");
+    assert!(mem.core_contents(&home).is_empty());
+    Ok(())
+}
+
+#[test]
+fn transient_mail_retries_preserve_notice_cap_and_drop_expired_recovery_links() -> Check {
+    // 1. A queued Notice failing transiently does not burn the daily notice cap
+    //    and succeeds once the mail binding recovers.
+    let (rig, _, sealed_notice) = notice(&[1])?;
+    let mem = &rig.mem;
+    mem.post.mails.set(false);
+    for attempt in 0..5 {
+        mem.seed.set(50_000 + attempt);
+        assert_eq!(ran(mem, &sealed_notice)?, Err(OutboxError::Unavailable));
+    }
+    assert_eq!(mem.post.mailed.borrow().len(), 0);
+    mem.post.mails.set(true);
+    mem.seed.set(50_100);
+    assert_eq!(ran(mem, &sealed_notice)?, Ok(()));
+    assert_eq!(mem.post.mailed.borrow().len(), 1);
+    assert_eq!(mem.counted.take(), []);
+
+    // 2. A queued Recovery link failing transiently retries while valid, then drops
+    //    with Counter::LinkEnded if EMAIL_LINK_SECS elapses during the retry backoff.
+    let mem = Mem::new();
+    mem.post.open(&[2]);
+    let sealed_recovery = vector()?;
+    let created = 1_000_005;
+    mem.now.set(created + 30);
+    mem.post.mails.set(false);
+    assert_eq!(ran(&mem, &sealed_recovery)?, Err(OutboxError::Unavailable));
+    assert_eq!(mem.post.mailed.borrow().len(), 0);
+    assert_eq!(mem.counted.take(), []);
+
+    // Mail service recovers after the 15-minute recovery link has already expired.
+    mem.post.mails.set(true);
+    mem.now.set(created + EMAIL_LINK_SECS);
+    dropped(
+        &mem,
+        &sealed_recovery,
+        Counter::LinkEnded,
+        "expired during retry delay",
+    )?;
     Ok(())
 }

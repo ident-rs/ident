@@ -184,8 +184,7 @@
    "recipe": "https://example.org/ then 'a' bytes, bound+excess bytes in all",
    "expect": {
     "ok": true
-   },
-   "unbuilt": "webauthn-14"
+   }
   },
   {
    "id": "exclude-list-at-bound",
@@ -354,8 +353,7 @@
    },
    "expect": {
     "ok": true
-   },
-   "unbuilt": "webauthn-14"
+   }
   },
   {
    "id": "prf-salt-auth-at-bound",
@@ -373,8 +371,7 @@
    },
    "expect": {
     "ok": true
-   },
-   "unbuilt": "webauthn-14"
+   }
   },
   {
    "id": "origins-at-bound",
@@ -479,8 +476,7 @@
    "recipe": "the byte 0x03 repeated bound+excess times, returned as the largeBlob `blob` after a Read request",
    "expect": {
     "ok": true
-   },
-   "unbuilt": "webauthn-14"
+   }
   },
   {
    "id": "attestation-object-one-past",
@@ -581,8 +577,7 @@
    "expect": {
     "ok": false,
     "kind": "TooLarge"
-   },
-   "unbuilt": "webauthn-14"
+   }
   },
   {
    "id": "exclude-list-one-past",
@@ -756,8 +751,7 @@
    "expect": {
     "ok": false,
     "kind": "TooLarge"
-   },
-   "unbuilt": "webauthn-14"
+   }
   },
   {
    "id": "prf-salt-auth-one-past",
@@ -776,8 +770,7 @@
    "expect": {
     "ok": false,
     "kind": "TooLarge"
-   },
-   "unbuilt": "webauthn-14"
+   }
   },
   {
    "id": "origins-one-past",
@@ -889,8 +882,7 @@
    "expect": {
     "ok": false,
     "kind": "TooLarge"
-   },
-   "unbuilt": "webauthn-14"
+   }
   },
   {
    "id": "record-large-blob-half-bound",
@@ -906,8 +898,7 @@
    },
    "expect": {
     "ok": true
-   },
-   "unbuilt": "webauthn-14"
+   }
   },
   {
    "id": "trust-anchor-one-certificate",

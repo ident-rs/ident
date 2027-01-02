@@ -1,0 +1,22 @@
+load("//.bazel:defs.bzl", "ident_crate")
+
+ident_crate(
+    name = "ident-standalone",
+    bins = {
+        "standalone": "src/main.rs",
+    },
+    deps = [
+        "//crates/ident-base",
+        "//crates/ident-factor",
+        "//crates/ident-oidc-provider",
+        "//crates/ident-webauthn-rp",
+        "//homelab/ident-accounts",
+        "//homelab/ident-host",
+        "//homelab/ident-tls",
+    ],
+    dev_deps = [
+        "//crates/ident-jose",
+        "//crates/ident-testkit",
+        "//crates/ident-base",
+    ],
+)

@@ -93,26 +93,32 @@ pub(crate) fn resume(
         return page();
     }
     let who = ticket.authn.as_ref();
+    let current = ctx.login.as_ref();
     let wait = match ticket.stage {
         Stage::Login(_) => Wait::Login {
             issued: ticket.issued.secs(),
         },
         Stage::Consent => Wait::Consent {
-            asked: who.is_some_and(|(sub, ..)| ctx.login.as_ref() == Some(sub)),
+            asked: who.zip(current).is_some_and(|(who, cur)| {
+                who.0 == cur.0
+                    && who.2 == cur.2
+                    && (!matches!(decision, Decision::Consented(_))
+                        || (cur.1 >= who.1 && kernel::fresh(cur.1.secs(), ctx.now.secs())))
+            }),
         },
     };
-    let (answer, deed) = match (decision, who) {
-        (Decision::LoggedIn(claim), _) => {
+    let (answer, deed) = match (decision, who, current) {
+        (Decision::LoggedIn(claim), _, _) => {
             let who = claim.authn();
             let auth_time = who.1.secs();
             (Answer::LoggedIn { auth_time }, Deed::Ask(who))
         }
-        (Decision::Consented(grant), Some(who)) => {
-            let deed = Deed::Approve(who.clone(), grant.clone());
+        (Decision::Consented(grant), Some(_), Some(cur)) => {
+            let deed = Deed::Approve(cur.clone(), grant.clone());
             (Answer::Decided, deed)
         }
-        (Decision::Consented(_), None) => return page(),
-        (Decision::Denied, _) => (Answer::Decided, Deed::Deny),
+        (Decision::Consented(_), ..) => return page(),
+        (Decision::Denied, ..) => (Answer::Decided, Deed::Deny),
     };
     match kernel::turn(wait, answer, ctx.now.secs()) {
         Turn::Refuse => page(),

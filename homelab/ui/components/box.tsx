@@ -10,6 +10,24 @@ export const Box = ({ on = true, children }: { on?: boolean; children: ReactNode
     useHeaded(on);
     return on ? <div className="box">{children}</div> : null;
 };
+/** Where focus goes after adding or removing an item in `Repeating`. */
+export const repeatingTarget = (list: HTMLElement | null, button: HTMLElement | null, removed: boolean): HTMLElement | null => {
+    const field = [...(list?.children ?? [])].at(-1)?.querySelector<HTMLElement>('select, input, textarea') ?? null;
+    return removed ? (field ?? button?.querySelector<HTMLElement>('button') ?? null) : field;
+};
+
+/** A few boxes that grow or shrink at a press. Adding moves the focus to the first field of the new one, and removing keeps it nearby. */
+export const Repeating = ({ count, add, more, children }: { count: number; add: string; more: () => void; children: ReactNode }) => {
+    const list = useRef<HTMLDivElement>(null);
+    const button = useRef<HTMLDivElement>(null);
+    const before = useRef(count);
+    useEffect(() => {
+        if (count === before.current + 1 && button.current?.contains(document.activeElement)) repeatingTarget(list.current, button.current, false)?.focus();
+        if (count < before.current && document.activeElement === document.body) repeatingTarget(list.current, button.current, true)?.focus();
+        before.current = count;
+    }, [count]);
+    return <><div ref={list}>{children}</div><div ref={button}><Button does={more}>{add}</Button></div></>;
+};
 /** A line of a box: what it is about, and the button for it. */
 export const Line = ({ name, small, children }: { name: ReactNode; small?: string; children?: ReactNode }) => <div><div>{name}{small !== undefined && <small>{small}</small>}</div>{children}</div>;
 /** Things line by line, each with what can be done with it. */

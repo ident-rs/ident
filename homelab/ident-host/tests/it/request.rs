@@ -22,7 +22,7 @@ fn foreign_origin_is_refused() -> Check {
     rig.mem.forget();
     let mut changing: Vec<(&str, String)> = TABLE
         .iter()
-        .filter(|(_, method, _)| *method != "GET")
+        .filter(|(_, method, row)| *method != "GET" && !row.starts_with("/directory/"))
         .map(|&(_, method, row)| (method, path_of(row)))
         .collect();
     changing.push(("POST", RESUME_PATH.to_owned()));

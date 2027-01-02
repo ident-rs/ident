@@ -1,6 +1,6 @@
 # Applications
 
-For a deployment made as [DEPLOY.md](DEPLOY.md) says.
+For a deployment made as [DEPLOY.md](DEPLOY.md) says. Ready-made recipes for Grafana, Immich, Nextcloud, Open WebUI, Forgejo/Gitea, Home Assistant and oauth2-proxy are in [APP-GUIDES.md](APP-GUIDES.md).
 
 ## Add one on the page
 
@@ -160,6 +160,10 @@ The token is `access_token`. Keep it for `expires_in` seconds.
 ## What a service checks
 
 The token's signature by `/jwks.json`, that `typ` is `at+jwt`, `iss` the sign-in address and `aud` **its own address**, and `exp` and `scope`. A token whose `sub` equals its `client_id` is a program's. Groups are in a token only if the scope `groups` was asked for; without them, take the person for one of no group.
+
+A machine client registered with resource `<issuer>/api/v1/directory` and scope `directory:read` can call `GET /api/v1/directory/roster` with its `client_credentials` bearer token to read a minimal roster (`username`, `name`, `email`, `active`, `groups`). User tokens are refused.
+
+To allow automated group management, explicitly add `groups:write` to the resource and machine `scope` in `apps.json`. That opt-in scope enables only `POST /api/v1/directory/groups`, `PATCH /api/v1/directory/groups/{name}`, `DELETE /api/v1/directory/groups/{name}`, and `PUT /api/v1/directory/memberships/{username}`. Every mutation is recorded in the audit log under the machine `client_id` before it is applied.
 
 ## Known problems
 

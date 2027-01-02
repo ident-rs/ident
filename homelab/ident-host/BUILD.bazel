@@ -3,6 +3,7 @@ load("//.bazel:defs.bzl", "ident_crate")
 ident_crate(
     name = "ident-host",
     dev_deps = ["//crates/ident-testkit"],
+    test_data = ["//homelab:APP-GUIDES.md"],
     deps = [
         "//crates/ident-base",
         "//crates/ident-expose",

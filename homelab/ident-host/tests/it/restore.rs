@@ -760,3 +760,47 @@ fn an_account_that_is_not_stored_is_told_of_too() -> Check {
     assert_eq!(rows, 0);
     Ok(())
 }
+
+#[test]
+fn a_restore_never_purges_a_restored_account_and_keeps_unrestored_purges() -> Check {
+    use ident_base::Codec as _;
+    use ident_host::run_sweep;
+
+    let old = Old::new()?;
+    let gone = ok(AccountId::parse("BwcHBwcHBwcHBwcHBwcHBw"))?;
+    let mut ids = [old.site.account.clone(), gone.clone()];
+    ids.sort();
+    let mut record = vec![1];
+    for id in &ids {
+        record.extend_from_slice(id.as_bytes());
+    }
+    let key = ProviderKey::Purges.encode();
+    let more = [&[3][..], &row(&key, &record)?].concat();
+    let clear = ended(&old.clear, 0, 1, &more)?;
+    let new = New::of(&old, &old.planned(&clear)?);
+    assert_eq!(new.run()?, Ok(DONE));
+
+    let ada = Object::Account(old.site.account.clone());
+    assert!(!new.mem.core_contents(&ada).is_empty());
+
+    let stored = new.mem.store.borrow().contents(new.mem.clock());
+    let mut expected = vec![1];
+    expected.extend_from_slice(gone.as_bytes());
+    assert_eq!(stored.get(&ProviderKey::Purges), Some(&expected));
+
+    let swept = ok(block_on(run_sweep(
+        &new.mem,
+        Some(&deployment()?),
+        new.mem.clock(),
+    ))?)?;
+    assert_eq!(swept.purged, 1, "{swept:?}");
+    assert!(!new.mem.core_contents(&ada).is_empty());
+    assert!(
+        !new.mem
+            .store
+            .borrow()
+            .contents(new.mem.clock())
+            .contains_key(&ProviderKey::Purges)
+    );
+    Ok(())
+}

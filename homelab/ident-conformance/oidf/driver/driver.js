@@ -35,7 +35,9 @@ on("login-submit", function () {
     return post("/login/resume", { ticket: asked.get("ticket") });
 });
 on("allow", function () {
-    return post("/api/v1/consent", { ticket: asked.get("ticket"), scope: asked.get("scope") });
+    const ticket = asked.get("ticket");
+    const question = post("/api/v1/consent/question", { ticket: ticket });
+    return post("/api/v1/consent", { ticket: ticket, scope: question.scope });
 });
 on("deny", function () {
     return post("/api/v1/consent", { ticket: asked.get("ticket") });

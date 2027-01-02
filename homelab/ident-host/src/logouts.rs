@@ -191,6 +191,15 @@ pub(crate) async fn forgotten<S: Shell>(
     if let Ok(None) = Ring::read(shell, now).await {
         return Ok(());
     }
+    forgotten_with_ring(shell, deployment, account, now).await
+}
+
+pub(crate) async fn forgotten_with_ring<S: Shell>(
+    shell: &S,
+    deployment: &Deployment,
+    account: &AccountId,
+    now: UnixTime,
+) -> Result<(), Halt> {
     let e = &mut shell.entropy();
     hand_on(shell, deployment, account, now, e).await?;
     let (_, provider) = provider(shell, deployment).await.ok_or(Halt::Undecided)?;

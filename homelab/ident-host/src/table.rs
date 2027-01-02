@@ -166,8 +166,16 @@ const fn first_party(rest: &[&[u8]]) -> Entries {
             post: api(Route::Consent),
             ..NONE
         },
+        [b"consent", b"question"] => Entries {
+            post: api(Route::ConsentQuestion),
+            ..NONE
+        },
         [b"sign-out"] => Entries {
             post: api(Route::SignOut),
+            ..NONE
+        },
+        [b"sign-out", b"question"] => Entries {
+            post: api(Route::SignOutQuestion),
             ..NONE
         },
         [b"admin", b"users"] => Entries {
@@ -336,6 +344,23 @@ const fn first_party(rest: &[&[u8]]) -> Entries {
         },
         [b"device", b"approve"] => Entries {
             post: api(Route::DeviceApprove),
+            ..NONE
+        },
+        [b"directory", b"roster"] => Entries {
+            get: api(Route::DirectoryRoster),
+            ..NONE
+        },
+        [b"directory", b"groups"] => Entries {
+            post: api(Route::DirectoryGroupMake),
+            ..NONE
+        },
+        [b"directory", b"groups", [_, ..]] => Entries {
+            patch: api(Route::DirectoryGroupRename),
+            delete: api(Route::DirectoryGroupRemove),
+            ..NONE
+        },
+        [b"directory", b"memberships", [_, ..]] => Entries {
+            put: api(Route::DirectorySetMemberships),
             ..NONE
         },
         _ => NONE,

@@ -19,6 +19,7 @@ mod cookie;
 mod count;
 mod custody;
 mod device;
+mod directory;
 mod ended;
 mod enrol;
 mod event;
@@ -100,7 +101,9 @@ pub use backup::{
 };
 pub use breach::MAX_RANGE_BYTES;
 pub use bundle::{Bundle, BundleError};
-pub use client::{ClientsError, EntryError, EntryRefusal, MAX_LIST_BYTES, MAX_LISTED, misread};
+pub use client::{
+    ClientsError, EntryError, EntryRefusal, MAX_LIST_BYTES, MAX_LISTED, misread, validate_clients,
+};
 pub use cookie::{CookieName, SameSite, SetCookie};
 pub use custody::{CustodyError, Generated, KeyCustody, SoftCustody, WrappedKey, wrap_aad};
 pub use event::{Cause, Event, Fault, Reached, RequestId};

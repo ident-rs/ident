@@ -2,12 +2,12 @@ use core::fmt;
 use std::collections::BTreeSet;
 
 use ident_accounts::{AccountId, CopyError, Domain, Restored};
-use ident_base::{Entropy, Secret, UnixTime, b64url_decode, b64url_encode};
+use ident_base::{Codec as _, Entropy, Secret, UnixTime, b64url_decode, b64url_encode};
 use zeroize::Zeroizing;
 
 use super::file::{BackupFile, Cut, Line, account};
 use crate::backup::{ACCOUNT, DIRECTORY, PASSKEYS, PROVIDER, ROW};
-use crate::{BackupMac, Object, SignIn, backup_key, sealed};
+use crate::{BackupMac, Object, ProviderKey, SignIn, backup_key, followup, sealed};
 
 pub const RESTORE_PREFIX: &str = "restore/";
 
@@ -144,7 +144,21 @@ fn pieces(
             _ => objects.push((domain, vec![line])),
         }
     }
-    objects.push((Domain::Provider, provider));
+    let live: BTreeSet<&AccountId> = restored.every_account().iter().collect();
+    let purges_key = ProviderKey::Purges.encode();
+    let provider: Vec<Line> = provider
+        .into_iter()
+        .filter_map(|mut line| {
+            if line.key != purges_key {
+                return Some(line);
+            }
+            line.record = followup::strip_purges(&line.record, &live)?;
+            Some(line)
+        })
+        .collect();
+    if !provider.is_empty() {
+        objects.push((Domain::Provider, provider));
+    }
     let mut full = Vec::new();
     let mut piece = Zeroizing::new(Vec::new());
     for (domain, lines) in &objects {

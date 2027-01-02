@@ -118,6 +118,35 @@ await plant({ mails: { "panic@example.com": "panic" } });
 const ended = [await deliver(["panic", "behind"].map((id) => message(id, seal(mail(`${id}@example.com`)), 101))), logged(LAST), logged(LOST)];
 row("a_followup_lost_after_its_last_retry_is_said", same([...tries, ended], [[answer([], ["bad"], "ok", [10_800]), 0, 0], [answer(["bad"]), 0, 1], [answer([], [], "exception"), 2, 1]]), JSON.stringify([tries, ended]));
 
+await plant({
+  mails: {
+    "notready@example.com": "E_EMAIL_SENDING_NOT_READY",
+    "ratelimited@example.com": "E_RATE_LIMIT_EXCEEDED",
+    "transient@example.com": "E_DELIVERY_FAILED",
+    "invalid@example.com": "E_VALIDATION_ERROR",
+  },
+});
+const retryBatch = [
+  message("nr", seal(mail("notready@example.com")), 1),
+  message("rl", seal(mail("ratelimited@example.com")), 2),
+  message("df", seal(mail("transient@example.com")), 3),
+  message("ve", seal(mail("invalid@example.com")), 1),
+];
+const firstTry = await since(() => deliver(retryBatch));
+await plant({});
+const secondTry = await since(() =>
+  deliver(retryBatch.slice(0, 3).map((m) => ({ ...m, attempts: m.attempts + 1 }))),
+);
+row(
+  "transient_mail_errors_retry_with_backoff_and_succeed_once_cleared",
+  same(firstTry, [answer(["ve"], ["nr", "rl", "df"], "ok", [30, 60, 120]), []]) &&
+    same(secondTry, [
+      answer(["nr", "rl", "df"]),
+      ["notready@example.com", "ratelimited@example.com", "transient@example.com"],
+    ]),
+  JSON.stringify([firstTry, secondTry]),
+);
+
 await plant({});
 const other = await since(() => deliver([message("other", seal(mail("other@example.com")))], "ident-operator"));
 const unknown = logged('nothing runs for the queue "ident-operator"');
@@ -202,9 +231,26 @@ for (const how of [{ lines: 1 }, { answers: 2 }]) {
 }
 row("an_error_of_javascript_is_answered_with_an_id_and_a_line_too", same(thrown, [[500, true, 1, 200], [500, true, 1, 200]]), JSON.stringify(thrown));
 
+const lateMade = await drive.frame("8", 1, secs(), "never", "eight");
+await drive.apply("8", lateMade);
+const lateBefore = await drive.row("8", 1, secs());
+const queuedBefore = (await queued()).length;
+const lateAsked = good("the late purge", await send("/followups/purge/8", {}, HAND)).body;
+const lateSent = (await queued()).slice(queuedBefore);
+const latePurge = Buffer.concat([Buffer.from([2]), Buffer.from(lateMade.at.split("/")[1], "base64url")]);
+const expiredPurge = await deliver([message("p-late", seal(latePurge, { at: now - 90_000 }))]);
+const stillThere = await drive.row("8", 1, secs());
+const sweptLate = await event(cron, now);
+const lateAfter = await drive.row("8", 1, secs());
+row(
+  "a_purge_lost_after_a_day_is_carried_out_by_the_sweep",
+  lateAsked === "Ok(())" && lateSent.length === 1 && same(expiredPurge, answer(["p-late"])) && sweptLate === "ok" && same([lateBefore, stillThere, lateAfter], ["1 eight", "1 eight", "none"]),
+  JSON.stringify([lateAsked, lateSent.length, expiredPurge, sweptLate, lateBefore, stillThere, lateAfter]),
+);
+
 const log = site.log();
 const forms = bodies.flatMap((body) => [body, Buffer.from(body, "base64url").toString("base64"), Buffer.from(body, "base64url").toString("hex")]);
 const leaked = [...tokens, "@example.com", "gate@example.org", ...Object.values(secrets), ...forms].filter((text) => log.includes(text));
-row("no_line_of_the_log_holds_a_mail", leaked.length === 0 && tokens.length === 6 && logged("a mail was not sent: E_DELIVERY_FAILED") === 3, `${leaked.length} of them`);
+row("no_line_of_the_log_holds_a_mail", leaked.length === 0 && tokens.length === 6 && logged("a mail was not sent: E_DELIVERY_FAILED") === 4, `${leaked.length} of them`);
 await site.stop();
 end();

@@ -265,7 +265,7 @@ fn a_renamed_group_is_kept_and_nobody_told_and_a_removed_one_is_lost() -> Check 
         let Membership::Held(seen) = in_staff(w)? else {
             return Err("not in the group".into());
         };
-        let step = || Core::regroup(&ada_id, seen, regroup.clone(), &boss, at(NOW));
+        let step = || Core::regroup(&ada_id, seen, regroup.clone(), Some(&boss), at(NOW));
         let followed = ok(w.drive(step())?.0.into_parts().0)?;
         assert_eq!(followed, Regrouped::Followed);
         let now = w.rows();

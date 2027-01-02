@@ -4,7 +4,10 @@ use ident_base::Entropy;
 
 use crate::cose::CoseAlgorithm;
 use crate::error::{Error, ErrorKind};
-use crate::extensions::{AuthenticationExtensions, RegistrationExtensions};
+use crate::extensions::{
+    AppId, AuthenticationExtensions, LargeBlobOp, LargeBlobRequest, PrfEval, PrfRequest,
+    RegistrationExtensions,
+};
 use crate::policy::RpId;
 use crate::record::CredentialId;
 use crate::trust::Format;
@@ -334,6 +337,35 @@ impl AuthenticationOptions {
         keep_once(&mut self.hints, hint);
         self
     }
+
+    pub fn app_id(mut self, app_id: AppId) -> Self {
+        self.extensions.app_id = Some(app_id);
+        self
+    }
+
+    pub fn prf(mut self, eval: PrfEval) -> Self {
+        self.extensions.prf = Some(eval);
+        self
+    }
+
+    pub fn prf_for(mut self, id: CredentialId, eval: PrfEval) -> Self {
+        if let Some((_, existing)) = self
+            .extensions
+            .prf_by_credential
+            .iter_mut()
+            .find(|(held, _)| *held == id)
+        {
+            *existing = eval;
+        } else {
+            self.extensions.prf_by_credential.push((id, eval));
+        }
+        self
+    }
+
+    pub fn large_blob(mut self, op: LargeBlobOp) -> Self {
+        self.extensions.large_blob = Some(op);
+        self
+    }
 }
 
 impl RegistrationOptions {
@@ -392,6 +424,26 @@ impl RegistrationOptions {
 
     pub fn mediation(mut self, mediation: Mediation) -> Self {
         self.mediation = mediation;
+        self
+    }
+
+    pub fn cred_props(mut self) -> Self {
+        self.extensions.cred_props = true;
+        self
+    }
+
+    pub fn prf(mut self, request: PrfRequest) -> Self {
+        self.extensions.prf = Some(request);
+        self
+    }
+
+    pub fn large_blob(mut self, request: LargeBlobRequest) -> Self {
+        self.extensions.large_blob = Some(request);
+        self
+    }
+
+    pub fn app_id_exclude(mut self, app_id: AppId) -> Self {
+        self.extensions.app_id_exclude = Some(app_id);
         self
     }
 }
