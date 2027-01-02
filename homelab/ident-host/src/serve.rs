@@ -13,6 +13,7 @@ use crate::client::{Clients, hold};
 use crate::consents::{consents, revoke};
 use crate::count;
 use crate::device;
+use crate::directory;
 use crate::enrol::{enrol_finish, enrol_start};
 use crate::fetched;
 use crate::groups;
@@ -261,7 +262,8 @@ async fn first_party<S: Shell>(
             | Route::AdminService
             | Route::Untold
             | Route::Messages
-            | Route::History,
+            | Route::History
+            | Route::DirectoryRoster,
         ) => unsupported(),
     }
 }
@@ -345,6 +347,9 @@ async fn answer<S: Shell>(
             (None, Route::History) => history(shell, core, &request).await,
             (None, Route::AdminService) => services::whole(shell, core, &request).await,
             (None, Route::Consents) => consents(shell, core, &deployment.clients, &request).await,
+            (None, Route::DirectoryRoster) => {
+                directory::roster(shell, core, deployment, &request).await
+            }
             (None, _) => unsupported(),
         },
         Hand::Posted(post) => match Posted::read(deployment.address.own(), request) {

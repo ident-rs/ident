@@ -14,6 +14,7 @@ mod cookie;
 mod cost;
 mod custody;
 mod device;
+mod directory;
 mod enrol;
 mod events;
 mod followup;

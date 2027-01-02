@@ -169,6 +169,10 @@ impl RingEntry {
         &self.public
     }
 
+    pub(crate) fn jwk(&self) -> Result<Jwk, RingError> {
+        Jwk::decode(&self.jwk).map_err(|_| RingError::Key)
+    }
+
     pub const fn kek(&self) -> KeyVersion {
         self.wrapped.kek()
     }

@@ -1,20 +1,27 @@
 //! Synchronous TCP (LDAPv3) and UDP (RADIUS) sidecar handlers.
 
+use std::collections::BTreeMap;
+use std::io::{Read, Write};
 use std::net::{SocketAddr, TcpStream, UdpSocket};
-use std::time::Duration;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use ident_base::{Entropy, SecretBytes, UnixTime};
+use ident_tls::rustls::ServerConfig;
 use zeroize::Zeroizing;
 
 use crate::auth::{AuthenticatedIdentity, DirectoryAuthenticator, UserProfile};
+use crate::eap_tls::EapTlsHandler;
 use crate::ldap::{
     BindAuth, LdapMessage, LdapOp, LdapResult, ResultCode, SearchFilter, SearchResultEntry,
     parse_bind_identity, read_message, write_message,
 };
 use crate::radius::{
     ATTR_REPLY_MESSAGE, MAX_RADIUS_PACKET_LEN, PacketCode, RadiusAttribute, decode_packet,
-    encode_response, unhide_password, verify_message_authenticator,
+    encode_response, encode_vlan_attrs, is_mab_request, normalize_mac, unhide_password,
+    verify_message_authenticator,
 };
+use crate::sync::Roster;
 use crate::{Error, ErrorKind};
 
 const MAX_SEARCH_ENTRIES: usize = 100;
@@ -58,7 +65,32 @@ pub fn handle_ldap_connection(
 ) -> Result<(), Error> {
     let _ = stream.set_read_timeout(Some(Duration::from_secs(10)));
     let _ = stream.set_write_timeout(Some(Duration::from_secs(10)));
+    handle_ldap_io(stream, auth, config, now, entropy)
+}
 
+/// Handles a single native LDAPS (LDAPv3 over TLS) client connection via `ident-tls`.
+pub fn handle_ldaps_connection(
+    stream: TcpStream,
+    tls_config: Arc<ServerConfig>,
+    auth: &mut DirectoryAuthenticator,
+    config: &LdapConfig,
+    now: UnixTime,
+    entropy: &mut impl Entropy,
+) -> Result<(), Error> {
+    let _ = stream.set_read_timeout(Some(Duration::from_secs(10)));
+    let _ = stream.set_write_timeout(Some(Duration::from_secs(10)));
+    let mut tls =
+        ident_tls::accept_tls(stream, tls_config).map_err(|_| Error::new(ErrorKind::Io))?;
+    handle_ldap_io(&mut tls, auth, config, now, entropy)
+}
+
+fn handle_ldap_io<S: Read + Write>(
+    stream: &mut S,
+    auth: &mut DirectoryAuthenticator,
+    config: &LdapConfig,
+    now: UnixTime,
+    entropy: &mut impl Entropy,
+) -> Result<(), Error> {
     let mut session: Option<AuthenticatedIdentity> = None;
 
     while let Some(msg) = read_message(stream)? {
@@ -265,6 +297,74 @@ pub fn handle_radius_once(
         .send_to(&raw_reply, peer)
         .map_err(|_| Error::new(ErrorKind::Io))?;
     Ok(Some((peer, code)))
+}
+
+/// Processes an IEEE 802.1X EAP-TLS or MAC Auth Bypass (`Service-Type=Call-Check`)
+/// RADIUS `Access-Request`. Returns `None` when a packet should be silently dropped.
+pub fn process_eap_or_mab_packet(
+    raw_packet: &[u8],
+    handler: &mut EapTlsHandler,
+    roster: &Roster,
+    mab_allowlist: &BTreeMap<String, Option<u16>>,
+    now: Instant,
+    entropy: &mut impl Entropy,
+) -> Option<(PacketCode, Vec<u8>)> {
+    let packet = decode_packet(raw_packet).ok()?;
+    if packet.code != PacketCode::AccessRequest {
+        return None;
+    }
+
+    let cfg = handler.config();
+    match packet.message_authenticator() {
+        Some(_) => {
+            let valid =
+                verify_message_authenticator(raw_packet, &packet.authenticator, &cfg.shared_secret)
+                    .ok()?;
+            if !valid {
+                return None;
+            }
+        }
+        None if cfg.require_message_authenticator => return None,
+        None => {}
+    }
+
+    if is_mab_request(&packet) {
+        let mac = packet
+            .calling_station_id()
+            .and_then(normalize_mac)
+            .or_else(|| packet.user_name().ok().and_then(normalize_mac));
+        if let Some(mac) = mac
+            && let Some(vlan_opt) = mab_allowlist.get(&mac)
+        {
+            let mut attrs = Vec::new();
+            if let Some(vlan_id) = vlan_opt {
+                attrs.extend(encode_vlan_attrs(*vlan_id));
+            }
+            let raw = encode_response(
+                PacketCode::AccessAccept,
+                packet.identifier,
+                &packet.authenticator,
+                &attrs,
+                &cfg.shared_secret,
+            )
+            .ok()?;
+            return Some((PacketCode::AccessAccept, raw));
+        }
+        let raw = encode_response(
+            PacketCode::AccessReject,
+            packet.identifier,
+            &packet.authenticator,
+            &[RadiusAttribute {
+                kind: ATTR_REPLY_MESSAGE,
+                value: b"device not allowed".to_vec(),
+            }],
+            &cfg.shared_secret,
+        )
+        .ok()?;
+        return Some((PacketCode::AccessReject, raw));
+    }
+
+    handler.handle_packet(&packet, roster, now, entropy)
 }
 
 /// Pure RADIUS request processor: returns `(code, wire_response)` or `None` to

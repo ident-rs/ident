@@ -415,3 +415,11 @@ In the workspace, only a crate that depends on [`ident-expose`](../crates/ident-
 ### Build tools, the forge or a maintainer's machine
 
 **Open:** a setting that swaps the compiler, a replaced tool or a stolen maintainer login.
+
+## Directory roster endpoint
+
+### Expose accounts via `GET /api/v1/directory/roster`
+
+Requires an `Authorization: Bearer <at+jwt>` signed by the deployment's own `AccessToken` key ring with `typ: at+jwt`, exact `iss`, `aud` equal to `<issuer>/api/v1/directory`, `scope` containing `directory:read`, `sub == client_id` (machine `client_credentials` tokens only; user tokens are refused with 403), and valid `exp`/`nbf`/`iat`. Returns `Cache-Control: no-store` and only `{username, name, email, active, groups}` (no secrets, sessions, credentials, or audit entries).
+
+**Open:** a compromised machine key can read the full user list until removed from `apps.json` and deployed (and its last token expires within five minutes).

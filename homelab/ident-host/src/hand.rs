@@ -55,7 +55,8 @@ pub(crate) const fn hand(target: &Target) -> Hand {
             | Route::AdminService
             | Route::Untold
             | Route::Messages
-            | Route::History),
+            | Route::History
+            | Route::DirectoryRoster),
         ) => Hand::Read(*route),
         Target::Api(route) => Hand::Posted(Post::Route(*route)),
         Target::Resume => Hand::Posted(Post::Resume),
