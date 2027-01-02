@@ -140,6 +140,44 @@ fn a_member_missing_malformed_or_out_of_range_is_refused() {
 }
 
 #[test]
+fn rsa_private_components_past_the_bound_are_too_large() {
+    let rsa_private = figure("3.4");
+    let oversized = ident_base::b64url_encode(&vec![0xff; 1025]);
+    let past_modulus = ident_base::b64url_encode(&vec![0xff; 257]);
+    for member in ["d", "p", "q"] {
+        assert_eq!(
+            kind(&with(&rsa_private, member, &oversized)),
+            Some(ErrorKind::TooLarge),
+            "{member}"
+        );
+        assert_eq!(
+            kind(&with(&rsa_private, member, &past_modulus)),
+            Some(ErrorKind::Malformed),
+            "{member}"
+        );
+    }
+}
+
+#[test]
+fn a_public_decode_refuses_private_members_before_reading_key_material() {
+    let rsa_private = figure("3.4");
+    let oversized = ident_base::b64url_encode(&vec![0xff; 1025]);
+    let cases = [
+        with(&rsa_private, "n", "AQAB"),
+        with(&rsa_private, "d", &oversized),
+        with(&ec_private(), "crv", "secp256k1"),
+        with(&oct(), "alg", "none"),
+    ];
+    for key in cases {
+        assert_eq!(
+            Jwk::decode(text(&key).as_bytes()).err().map(|e| e.kind()),
+            Some(ErrorKind::Malformed),
+            "{key:?}"
+        );
+    }
+}
+
+#[test]
 fn private_keys_match_their_public() {
     let bad = Some(ErrorKind::Malformed);
     for key in [ec_private(), okp_private()] {

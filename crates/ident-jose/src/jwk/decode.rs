@@ -243,6 +243,16 @@ fn rsa(r: &Raw<'_>) -> Result<Key, Error> {
             .map_err(|_| malformed());
     }
     let (d, p, q) = (uint(r.d)?, uint(r.p)?, uint(r.q)?);
+    if [d.expose(), p.expose(), q.expose()]
+        .iter()
+        .any(|part| part.len() > MAX_RSA_BITS / 8)
+    {
+        return Err(ErrorKind::TooLarge.into());
+    }
+    let n_len = n.expose().len();
+    if d.expose().len() > n_len || p.expose().len() > n_len || q.expose().len() > n_len {
+        return Err(malformed());
+    }
     rsa::PrivateKey::from_components(big(&n), big(&e), big(&d), vec![big(&p), big(&q)])
         .map(|key| Key::Private(Private::Rsa(key)))
         .map_err(|_| malformed())
@@ -435,9 +445,9 @@ impl<'de> Deserialize<'de> for Kid {
 
 impl Jwk {
     pub fn decode(json: &[u8]) -> Result<Self, Error> {
-        match parse(json)? {
-            (meta, Key::Public(material)) => Ok(Self { meta, material }),
-            (_, Key::Private(_)) => Err(malformed()),
+        match parse_filtered(json, true)? {
+            Some((meta, Key::Public(material))) => Ok(Self { meta, material }),
+            Some((_, Key::Private(_))) | None => Err(malformed()),
         }
     }
 
