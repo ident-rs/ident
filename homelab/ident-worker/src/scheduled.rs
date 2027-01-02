@@ -138,12 +138,16 @@ async fn sweep(shell: &WorkerShell, env: &JsValue, now: UnixTime) -> Result<(), 
         looked,
         told,
         ended,
+        purged,
         failed,
     } = swept.map_err(|error| format!("{error:?}"))?;
     if looked > 0 {
         console_log(&format!(
             "the sweep: {looked} looked at, {told} told, {ended} ended"
         ));
+    }
+    if purged > 0 {
+        console_log(&format!("the sweep: {purged} purged"));
     }
     if failed > 0 {
         let refused = deployment

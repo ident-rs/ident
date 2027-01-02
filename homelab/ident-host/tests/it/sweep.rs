@@ -17,6 +17,7 @@ const fn one(told: usize, ended: usize, failed: usize) -> Sweep {
         looked: 1,
         told,
         ended,
+        purged: 0,
         failed,
     }
 }

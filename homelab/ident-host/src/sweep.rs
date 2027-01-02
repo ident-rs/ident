@@ -1,16 +1,18 @@
 use ident_accounts::{Core, Looked};
-use ident_base::UnixTime;
+use ident_base::{Slot, UnixTime};
 
+use crate::followup::{read_pending_purges, sweep_purges};
 use crate::groups::{Most, follow};
 use crate::logouts::hand_on;
-use crate::rpc::{Halt, carried, operate};
-use crate::{Deployment, Shell};
+use crate::rpc::{Halt, carried, load, operate};
+use crate::{Deployment, Object, ProviderKey, Shell};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Sweep {
     pub looked: usize,
     pub told: usize,
     pub ended: usize,
+    pub purged: usize,
     pub failed: usize,
 }
 
@@ -46,9 +48,26 @@ pub async fn run_sweep<S: Shell>(
         }
         all.push(looked);
     }
-    if let Err(Halt::Undecided | Halt::Failed(_) | Halt::Unsent) = follow(shell, Most::BESIDE).await
-    {
-        sweep.failed += 1;
+    let keys = [ProviderKey::Regroup, ProviderKey::Purges];
+    match load::<S, ProviderKey, Vec<u8>>(shell, &Object::Provider, &keys, now).await {
+        Ok(rows) => {
+            if !matches!(rows.get(&ProviderKey::Regroup), Some(Slot::Absent))
+                && let Err(Halt::Undecided | Halt::Failed(_) | Halt::Unsent) =
+                    follow(shell, Most::BESIDE).await
+            {
+                sweep.failed += 1;
+            }
+            match read_pending_purges(rows.get(&ProviderKey::Purges)) {
+                Ok(pending) if !pending.is_empty() => {
+                    let (purged, failed) = sweep_purges(shell, deployment, pending).await;
+                    sweep.purged += purged;
+                    sweep.failed += failed;
+                }
+                Ok(_) => {}
+                Err(_) => sweep.failed += 1,
+            }
+        }
+        Err(_) => sweep.failed += 1,
     }
     let settled = operate(shell, Core::settle_due(due, all, now), now, e).await?;
     settled.map(|()| sweep).map_err(|_| Halt::Undecided)
