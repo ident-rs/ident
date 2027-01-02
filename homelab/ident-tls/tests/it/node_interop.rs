@@ -7,8 +7,8 @@
 //! rejections.
 
 use std::error::Error;
-use std::io::{BufRead, BufReader, Read, Write};
-use std::net::{IpAddr, Ipv4Addr, SocketAddr, TcpStream};
+use std::io::{BufRead, BufReader, ErrorKind as IoErrorKind, Read, Write};
+use std::net::{IpAddr, Ipv4Addr, Shutdown, SocketAddr, TcpStream};
 use std::process::{Child, Command, Stdio};
 use std::sync::Arc;
 use std::thread;
@@ -25,13 +25,15 @@ use ident_tls::{
 };
 
 use super::{
-    bind_loopback, connect_loopback, ed25519_pkcs8_der, ext_basic_constraints, ext_san,
-    make_p256_pki, p256_key, p256_pkcs8_der, p256_sec1_key, p384_key, p384_pkcs8_der, pem_block,
-    sign_cert_p256, spki_ed25519, spki_p256, spki_p384,
+    bind_loopback, connect_loopback, ed25519_pkcs8_der, ext_basic_constraints, ext_san, p256_key,
+    p256_pkcs8_der, p256_sec1_key, p384_key, p384_pkcs8_der, pem_block, sign_cert_p256,
+    spki_ed25519, spki_p256, spki_p384,
 };
 
 const SCRIPT: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/node_interop.mjs");
 const IO_TIMEOUT: Duration = Duration::from_secs(3);
+const ACCEPT_POLL_INTERVAL: Duration = Duration::from_millis(10);
+const ACCEPT_MAX_POLLS: usize = 300;
 
 type Fail = Box<dyn Error>;
 
@@ -55,6 +57,7 @@ struct LeafMaterial {
 }
 
 struct CaBundle {
+    cn: String,
     ca_key: p256::ecdsa::SigningKey,
     ca_cert: CertificateDer<'static>,
     ca_pem: String,
@@ -73,6 +76,7 @@ impl CaBundle {
         );
         let ca_pem = pem_block("CERTIFICATE", ca_cert.as_ref());
         Ok(Self {
+            cn: cn.to_owned(),
             ca_key,
             ca_cert,
             ca_pem,
@@ -105,6 +109,31 @@ impl CaBundle {
             ],
         );
         LeafMaterial { cert, key, key_pem }
+    }
+
+    fn issue_p256_client_leaf(&self, serial: u8, seed: u8) -> Result<LeafMaterial, Fail> {
+        let cli_key = p256_key(seed)?;
+        let key = p256_pkcs8_der(&cli_key);
+        let key_pem = pem_block("PRIVATE KEY", key.secret_der());
+        let cert = sign_cert_p256(
+            serial,
+            &self.cn,
+            "alice",
+            spki_p256(&cli_key),
+            &self.ca_key,
+            vec![
+                ext_basic_constraints(false),
+                ext_san(None, Some("alice@example.org")),
+            ],
+        );
+        Ok(LeafMaterial { cert, key, key_pem })
+    }
+
+    fn issue_p256_server_leaf(&self, serial: u8, seed: u8) -> Result<LeafMaterial, Fail> {
+        let srv_key = p256_key(seed)?;
+        let key = p256_pkcs8_der(&srv_key);
+        let key_pem = pem_block("PRIVATE KEY", key.secret_der());
+        Ok(self.issue_server_leaf(serial, &self.cn, spki_p256(&srv_key), key, key_pem))
     }
 }
 
@@ -274,18 +303,42 @@ fn expect_err<T: std::fmt::Debug, E>(res: Result<T, E>, msg: &str) -> Result<E, 
     }
 }
 
+fn assert_contains_any(context: &str, haystack: &str, needles: &[&str]) {
+    assert!(
+        needles.iter().any(|needle| haystack.contains(needle)),
+        "{context}: expected one of {needles:?}, got: {haystack:?}"
+    );
+}
+
 fn spawn_ident_server(
     scfg: Arc<ServerConfig>,
 ) -> Result<(u16, thread::JoinHandle<Result<ServerObservation, String>>), Fail> {
     let listener = bind_loopback()?;
+    listener.set_nonblocking(true)?;
     let port = listener.local_addr()?.port();
     let handle = thread::spawn(move || -> Result<ServerObservation, String> {
-        let (tcp, _) = listener.accept().map_err(|e| format!("accept: {e}"))?;
+        let mut accepted = None;
+        for _ in 0..ACCEPT_MAX_POLLS {
+            match listener.accept() {
+                Ok((stream, _)) => {
+                    accepted = Some(stream);
+                    break;
+                }
+                Err(err) if err.kind() == IoErrorKind::WouldBlock => {
+                    thread::sleep(ACCEPT_POLL_INTERVAL);
+                }
+                Err(err) => return Err(format!("accept: {err} ({err:?})")),
+            }
+        }
+        let tcp = accepted.ok_or_else(|| "accept: timed out waiting for peer".to_owned())?;
+        tcp.set_nonblocking(false)
+            .map_err(|e| format!("set_nonblocking: {e} ({e:?})"))?;
         let _ = tcp.set_read_timeout(Some(IO_TIMEOUT));
         let _ = tcp.set_write_timeout(Some(IO_TIMEOUT));
-        let mut tls = accept_tls(tcp, scfg).map_err(|e| format!("accept_tls: {e}"))?;
+        let mut tls = accept_tls(tcp, scfg).map_err(|e| format!("accept_tls: {e} ({e:?})"))?;
         let mut buf = [0u8; 4];
-        tls.read_exact(&mut buf).map_err(|e| format!("read: {e}"))?;
+        tls.read_exact(&mut buf)
+            .map_err(|e| format!("read: {e} ({e:?})"))?;
         if &buf != b"ping" {
             return Err(format!("unexpected client payload: {buf:?}"));
         }
@@ -295,9 +348,18 @@ fn spawn_ident_server(
             kx_group: tls.conn.negotiated_key_exchange_group().map(|g| g.name()),
             peer_certs: tls.conn.peer_certificates().map(<[_]>::len),
         };
-        tls.write_all(b"pong").map_err(|e| format!("write: {e}"))?;
-        tls.flush().map_err(|e| format!("flush: {e}"))?;
+        tls.write_all(b"pong")
+            .map_err(|e| format!("write: {e} ({e:?})"))?;
+        tls.flush().map_err(|e| format!("flush: {e} ({e:?})"))?;
         close_notify_server(&mut tls);
+        let _ = tls.sock.shutdown(Shutdown::Write);
+        let mut drain = [0u8; 256];
+        for _ in 0..16 {
+            match tls.sock.read(&mut drain) {
+                Ok(0) | Err(_) => break,
+                Ok(_) => {}
+            }
+        }
         Ok(obs)
     });
     Ok((port, handle))
@@ -529,13 +591,18 @@ fn ident_server_node_client_key_types() -> Result<(), Fail> {
         );
         let (proto, cipher) = parse_ok_line(&node_out.stdout)?;
         assert_eq!(proto, "TLSv1.3", "{label}");
-        assert!(!cipher.is_empty(), "{label}");
+        assert_eq!(cipher, "TLS_AES_256_GCM_SHA384", "{label}");
 
         let obs = handle
             .join()
             .map_err(|_| "server thread panicked")?
             .map_err(|e| format!("{label}: server error: {e}"))?;
         assert_eq!(obs.protocol, Some(ProtocolVersion::TLSv1_3), "{label}");
+        assert_eq!(
+            obs.suite,
+            Some(CipherSuite::TLS13_AES_256_GCM_SHA384),
+            "{label}"
+        );
     }
     Ok(())
 }
@@ -698,34 +765,49 @@ fn ident_server_node_client_tls12_suites() -> Result<(), Fail> {
         "unsupported TLS 1.2 ChaCha20-Poly1305 unexpectedly succeeded: {}",
         node_out.stdout
     );
-    let _ = expect_err(
+    assert_contains_any(
+        "node stderr for unsupported TLS 1.2 ChaCha20",
+        &node_out.stderr,
+        &[
+            "ERR_SSL_SSL/TLS_ALERT_HANDSHAKE_FAILURE",
+            "ERR_SSL_SSLV3_ALERT_HANDSHAKE_FAILURE",
+            "handshake failure",
+        ],
+    );
+    let srv_err = expect_err(
         handle.join().map_err(|_| "server thread panicked")?,
         "server unexpectedly accepted unsupported TLS 1.2 suite",
     )?;
+    assert_contains_any(
+        "server error for unsupported TLS 1.2 ChaCha20",
+        &srv_err,
+        &["NoCipherSuitesInCommon", "no ciphersuites in common"],
+    );
 
     Ok(())
 }
 
 #[test]
 fn ident_server_node_client_mtls_and_negative_cases() -> Result<(), Fail> {
-    let pki = make_p256_pki(0x51)?;
-    let rogue = make_p256_pki(0x61)?;
+    let ca = CaBundle::new(0x51, "Trusted Server CA")?;
+    let rogue_ca = CaBundle::new(0x61, "Rogue Untrusted CA")?;
+    let srv_leaf = ca.issue_p256_server_leaf(2, 0x52)?;
+    let cli_leaf = ca.issue_p256_client_leaf(3, 0x53)?;
+    let rogue_cli_leaf = rogue_ca.issue_p256_client_leaf(3, 0x63)?;
 
-    let ca_pem = pem_block("CERTIFICATE", pki.ca_cert.as_ref());
-    let rogue_ca_pem = pem_block("CERTIFICATE", rogue.ca_cert.as_ref());
-    let client_cert_pem = pem_block("CERTIFICATE", pki.client_cert.as_ref());
-    let client_key_pem = pem_block("PRIVATE KEY", pki.client_key.secret_der());
-    let rogue_client_cert_pem = pem_block("CERTIFICATE", rogue.client_cert.as_ref());
-    let rogue_client_key_pem = pem_block("PRIVATE KEY", rogue.client_key.secret_der());
+    let ca_pem = ca.ca_pem.clone();
+    let rogue_ca_pem = rogue_ca.ca_pem.clone();
+    let client_cert_pem = pem_block("CERTIFICATE", cli_leaf.cert.as_ref());
+    let client_key_pem = cli_leaf.key_pem;
+    let rogue_client_cert_pem = pem_block("CERTIFICATE", rogue_cli_leaf.cert.as_ref());
+    let rogue_client_key_pem = rogue_cli_leaf.key_pem;
 
-    let mut client_ca = RootCertStore::empty();
-    client_ca.add(pki.ca_cert.clone())?;
-    let client_ca = Arc::new(client_ca);
+    let client_ca = Arc::new(ca.root_store()?);
 
     // 1. mTLS positive: valid CA-signed client cert succeeds.
     let scfg_mtls = server_config_mtls(
-        vec![pki.server_cert.clone()],
-        pki.server_key.clone_key(),
+        vec![srv_leaf.cert.clone()],
+        srv_leaf.key.clone_key(),
         Arc::clone(&client_ca),
         &[
             &ident_tls::rustls::version::TLS13,
@@ -753,11 +835,13 @@ fn ident_server_node_client_mtls_and_negative_cases() -> Result<(), Fail> {
     );
     let (proto, cipher) = parse_ok_line(&node_out.stdout)?;
     assert_eq!(proto, "TLSv1.3");
-    assert!(!cipher.is_empty());
+    assert_eq!(cipher, "TLS_AES_256_GCM_SHA384");
     let obs = handle
         .join()
         .map_err(|_| "server thread panicked")?
         .map_err(|e| format!("mTLS server error: {e}"))?;
+    assert_eq!(obs.protocol, Some(ProtocolVersion::TLSv1_3));
+    assert_eq!(obs.suite, Some(CipherSuite::TLS13_AES_256_GCM_SHA384));
     assert!(
         matches!(obs.peer_certs, Some(n) if n >= 1),
         "expected at least 1 client cert, got {:?}",
@@ -784,10 +868,28 @@ fn ident_server_node_client_mtls_and_negative_cases() -> Result<(), Fail> {
         "mTLS without client cert unexpectedly succeeded: {}",
         node_out.stdout
     );
-    let _ = expect_err(
+    assert_contains_any(
+        "node stderr for mTLS missing client cert",
+        &node_out.stderr,
+        &[
+            "ERR_SSL_TLSV13_ALERT_CERTIFICATE_REQUIRED",
+            "certificate required",
+            "ECONNRESET",
+            "closed without clean TLS EOF",
+        ],
+    );
+    let srv_err = expect_err(
         handle.join().map_err(|_| "server thread panicked")?,
         "server accepted connection without client cert",
     )?;
+    assert_contains_any(
+        "server error for mTLS missing client cert",
+        &srv_err,
+        &[
+            "NoCertificatesPresented",
+            "peer did not return a certificate",
+        ],
+    );
 
     // 3. mTLS negative: untrusted-CA client cert fails.
     let (port, handle) = spawn_ident_server(scfg_mtls)?;
@@ -809,13 +911,29 @@ fn ident_server_node_client_mtls_and_negative_cases() -> Result<(), Fail> {
         "mTLS with untrusted client cert unexpectedly succeeded: {}",
         node_out.stdout
     );
-    let _ = expect_err(
+    assert_contains_any(
+        "node stderr for mTLS untrusted client cert",
+        &node_out.stderr,
+        &[
+            "ERR_SSL_TLSV1_ALERT_UNKNOWN_CA",
+            "unknown ca",
+            "bad certificate",
+            "ECONNRESET",
+            "closed without clean TLS EOF",
+        ],
+    );
+    let srv_err = expect_err(
         handle.join().map_err(|_| "server thread panicked")?,
         "server accepted untrusted client cert",
     )?;
+    assert_contains_any(
+        "server error for mTLS untrusted client cert",
+        &srv_err,
+        &["UnknownIssuer"],
+    );
 
     // 4. Negative: wrong CA fails.
-    let scfg_plain = server_config(vec![pki.server_cert.clone()], pki.server_key.clone_key())?;
+    let scfg_plain = server_config(vec![srv_leaf.cert], srv_leaf.key)?;
     let (port, handle) = spawn_ident_server(Arc::clone(&scfg_plain))?;
     let node_out = run_node_client(
         port,
@@ -835,10 +953,25 @@ fn ident_server_node_client_mtls_and_negative_cases() -> Result<(), Fail> {
         "wrong CA unexpectedly succeeded: {}",
         node_out.stdout
     );
-    let _ = expect_err(
+    assert_contains_any(
+        "node stderr for wrong CA",
+        &node_out.stderr,
+        &[
+            "UNABLE_TO_VERIFY_LEAF_SIGNATURE",
+            "SELF_SIGNED_CERT_IN_CHAIN",
+            "DEPTH_ZERO_SELF_SIGNED_CERT",
+            "CERT_UNTRUSTED",
+        ],
+    );
+    let srv_err = expect_err(
         handle.join().map_err(|_| "server thread panicked")?,
         "server completed exchange with wrong-CA client",
     )?;
+    assert_contains_any(
+        "server error for wrong CA",
+        &srv_err,
+        &["AlertReceived(UnknownCA)", "UnknownCA", "UnexpectedEof"],
+    );
 
     // 5. Negative: wrong servername (SAN mismatch) fails.
     let (port, handle) = spawn_ident_server(Arc::clone(&scfg_plain))?;
@@ -860,10 +993,25 @@ fn ident_server_node_client_mtls_and_negative_cases() -> Result<(), Fail> {
         "wrong servername unexpectedly succeeded: {}",
         node_out.stdout
     );
-    let _ = expect_err(
+    assert_contains_any(
+        "node stderr for wrong servername",
+        &node_out.stderr,
+        &["ERR_TLS_CERT_ALTNAME_INVALID"],
+    );
+    let srv_err = expect_err(
         handle.join().map_err(|_| "server thread panicked")?,
         "server completed exchange despite SAN mismatch",
     )?;
+    assert_contains_any(
+        "server error for wrong servername",
+        &srv_err,
+        &[
+            "UnexpectedEof",
+            "ConnectionReset",
+            "AlertReceived",
+            "failed to fill whole buffer",
+        ],
+    );
 
     // 6. Negative: TLS 1.1 rejected by `ident-tls` server.
     let (port, handle) = spawn_ident_server(scfg_plain)?;
@@ -885,10 +1033,25 @@ fn ident_server_node_client_mtls_and_negative_cases() -> Result<(), Fail> {
         "TLS 1.1 client unexpectedly succeeded: {}",
         node_out.stdout
     );
-    let _ = expect_err(
+    assert_contains_any(
+        "node stderr for TLS 1.1 rejection",
+        &node_out.stderr,
+        &[
+            "ERR_SSL_TLSV1_ALERT_PROTOCOL_VERSION",
+            "ERR_SSL_SSL/TLS_ALERT_HANDSHAKE_FAILURE",
+            "protocol version",
+            "handshake failure",
+        ],
+    );
+    let srv_err = expect_err(
         handle.join().map_err(|_| "server thread panicked")?,
         "server unexpectedly accepted TLS 1.1",
     )?;
+    assert_contains_any(
+        "server error for TLS 1.1 rejection",
+        &srv_err,
+        &["PeerIncompatible", "Tls12NotOfferedOrEnabled"],
+    );
 
     Ok(())
 }
@@ -932,6 +1095,20 @@ fn ident_client_node_server_key_types_tls13_and_tls12() -> Result<(), Fail> {
         }
         let cert_pem = pem_block("CERTIFICATE", leaf.cert.as_ref());
         for (node_ver, rust_ver, expected_proto) in versions {
+            let (expected_suite, expected_cipher) = match expected_proto {
+                ProtocolVersion::TLSv1_3 => (
+                    CipherSuite::TLS13_AES_256_GCM_SHA384,
+                    "TLS_AES_256_GCM_SHA384",
+                ),
+                _ if *label == "rsa2048" => (
+                    CipherSuite::TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256,
+                    "ECDHE-RSA-AES128-GCM-SHA256",
+                ),
+                _ => (
+                    CipherSuite::TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256,
+                    "ECDHE-ECDSA-AES128-GCM-SHA256",
+                ),
+            };
             let server = NodeServerHandle::start(
                 &cert_pem,
                 &leaf.key_pem,
@@ -945,7 +1122,7 @@ fn ident_client_node_server_key_types_tls13_and_tls12() -> Result<(), Fail> {
             match client_exchange(server.port, ccfg, "localhost") {
                 Ok((proto, suite)) => {
                     assert_eq!(proto, Some(expected_proto), "{label} {node_ver}");
-                    assert!(suite.is_some(), "{label} {node_ver}");
+                    assert_eq!(suite, Some(expected_suite), "{label} {node_ver}");
                     let node_out = server.finish()?;
                     assert!(
                         node_out.success,
@@ -954,7 +1131,7 @@ fn ident_client_node_server_key_types_tls13_and_tls12() -> Result<(), Fail> {
                     );
                     let (server_proto, server_cipher) = parse_ok_line(&node_out.stdout)?;
                     assert_eq!(server_proto, node_ver, "{label} {node_ver}");
-                    assert!(!server_cipher.is_empty(), "{label} {node_ver}");
+                    assert_eq!(server_cipher, expected_cipher, "{label} {node_ver}");
                 }
                 Err(err) => {
                     let _ = server.finish();
@@ -971,17 +1148,20 @@ fn ident_client_node_server_key_types_tls13_and_tls12() -> Result<(), Fail> {
 
 #[test]
 fn ident_client_node_server_mtls_and_negative_cases() -> Result<(), Fail> {
-    let pki = make_p256_pki(0x81)?;
-    let rogue = make_p256_pki(0x91)?;
+    let ca = CaBundle::new(0x81, "Trusted Client CA")?;
+    let rogue_ca = CaBundle::new(0x91, "Rogue Client CA")?;
+    let srv_leaf = ca.issue_p256_server_leaf(2, 0x82)?;
+    let cli_leaf = ca.issue_p256_client_leaf(3, 0x83)?;
+    let rogue_srv_leaf = rogue_ca.issue_p256_server_leaf(2, 0x92)?;
+    let rogue_cli_leaf = rogue_ca.issue_p256_client_leaf(3, 0x93)?;
 
-    let ca_pem = pem_block("CERTIFICATE", pki.ca_cert.as_ref());
-    let server_cert_pem = pem_block("CERTIFICATE", pki.server_cert.as_ref());
-    let server_key_pem = pem_block("PRIVATE KEY", pki.server_key.secret_der());
-    let rogue_server_cert_pem = pem_block("CERTIFICATE", rogue.server_cert.as_ref());
-    let rogue_server_key_pem = pem_block("PRIVATE KEY", rogue.server_key.secret_der());
+    let ca_pem = ca.ca_pem.clone();
+    let server_cert_pem = pem_block("CERTIFICATE", srv_leaf.cert.as_ref());
+    let server_key_pem = srv_leaf.key_pem;
+    let rogue_server_cert_pem = pem_block("CERTIFICATE", rogue_srv_leaf.cert.as_ref());
+    let rogue_server_key_pem = rogue_srv_leaf.key_pem;
 
-    let mut roots = RootCertStore::empty();
-    roots.add(pki.ca_cert.clone())?;
+    let roots = ca.root_store()?;
 
     // 1. mTLS positive: valid client cert accepted by `node:tls` server.
     let server = NodeServerHandle::start(
@@ -995,12 +1175,13 @@ fn ident_client_node_server_mtls_and_negative_cases() -> Result<(), Fail> {
     )?;
     let ccfg_ok = client_config_mtls(
         roots.clone(),
-        vec![pki.client_cert.clone()],
-        pki.client_key.clone_key(),
+        vec![cli_leaf.cert],
+        cli_leaf.key,
         &[&ident_tls::rustls::version::TLS13],
     )?;
-    let (proto, _) = client_exchange(server.port, ccfg_ok, "localhost")?;
+    let (proto, suite) = client_exchange(server.port, ccfg_ok, "localhost")?;
     assert_eq!(proto, Some(ProtocolVersion::TLSv1_3));
+    assert_eq!(suite, Some(CipherSuite::TLS13_AES_256_GCM_SHA384));
     let node_out = server.finish()?;
     assert!(
         node_out.success,
@@ -1009,7 +1190,7 @@ fn ident_client_node_server_mtls_and_negative_cases() -> Result<(), Fail> {
     );
     let (server_proto, server_cipher) = parse_ok_line(&node_out.stdout)?;
     assert_eq!(server_proto, "TLSv1.3");
-    assert!(!server_cipher.is_empty());
+    assert_eq!(server_cipher, "TLS_AES_256_GCM_SHA384");
 
     // 2. mTLS negative: untrusted client cert rejected by `node:tls` server.
     let server = NodeServerHandle::start(
@@ -1023,19 +1204,41 @@ fn ident_client_node_server_mtls_and_negative_cases() -> Result<(), Fail> {
     )?;
     let ccfg_rogue = client_config_mtls(
         roots.clone(),
-        vec![rogue.client_cert],
-        rogue.client_key,
+        vec![rogue_cli_leaf.cert],
+        rogue_cli_leaf.key,
         &[&ident_tls::rustls::version::TLS13],
     )?;
-    let _ = expect_err(
+    let cli_err = expect_err(
         client_exchange(server.port, ccfg_rogue, "localhost"),
         "untrusted client cert unexpectedly accepted by node server",
     )?;
+    assert_contains_any(
+        "client error for untrusted client cert",
+        &format!("{cli_err:?}"),
+        &[
+            "AlertReceived(UnknownCA)",
+            "AlertReceived(BadCertificate)",
+            "UnknownCA",
+            "BadCertificate",
+            "UnexpectedEof",
+            "ConnectionReset",
+        ],
+    );
     let node_out = server.finish()?;
     assert!(
         !node_out.success,
         "node mTLS server unexpectedly succeeded with untrusted client cert: {}",
         node_out.stdout
+    );
+    assert_contains_any(
+        "node stderr for untrusted client cert",
+        &node_out.stderr,
+        &[
+            "ERR_SSL_CERTIFICATE_VERIFY_FAILED",
+            "UNABLE_TO_VERIFY_LEAF_SIGNATURE",
+            "certificate verify failed",
+            "unknown ca",
+        ],
     );
 
     // 3. Negative: `ident-tls` client rejects untrusted CA.
@@ -1049,15 +1252,29 @@ fn ident_client_node_server_mtls_and_negative_cases() -> Result<(), Fail> {
         None,
     )?;
     let ccfg = client_config(roots.clone())?;
-    let _ = expect_err(
+    let cli_err = expect_err(
         client_exchange(server.port, ccfg, "localhost"),
         "ident-tls client unexpectedly trusted rogue CA",
     )?;
+    assert_contains_any(
+        "client error for untrusted CA",
+        &format!("{cli_err:?}"),
+        &["UnknownIssuer"],
+    );
     let node_out = server.finish()?;
     assert!(
         !node_out.success,
         "node server unexpectedly succeeded despite untrusted CA: {}",
         node_out.stdout
+    );
+    assert_contains_any(
+        "node stderr for client untrusted CA",
+        &node_out.stderr,
+        &[
+            "tlsClientError",
+            "ERR_SSL_TLSV1_ALERT_UNKNOWN_CA",
+            "unknown ca",
+        ],
     );
 
     // 4. Negative: `ident-tls` client rejects wrong ServerName.
@@ -1071,15 +1288,29 @@ fn ident_client_node_server_mtls_and_negative_cases() -> Result<(), Fail> {
         None,
     )?;
     let ccfg = client_config(roots)?;
-    let _ = expect_err(
+    let cli_err = expect_err(
         client_exchange(server.port, ccfg, "wrong.example"),
         "ident-tls client unexpectedly accepted SAN mismatch",
     )?;
+    assert_contains_any(
+        "client error for wrong ServerName",
+        &format!("{cli_err:?}"),
+        &["NotValidForName"],
+    );
     let node_out = server.finish()?;
     assert!(
         !node_out.success,
         "node server unexpectedly succeeded despite wrong ServerName: {}",
         node_out.stdout
+    );
+    assert_contains_any(
+        "node stderr for client wrong ServerName",
+        &node_out.stderr,
+        &[
+            "tlsClientError",
+            "ERR_SSL_SSLV3_ALERT_BAD_CERTIFICATE",
+            "bad certificate",
+        ],
     );
 
     Ok(())

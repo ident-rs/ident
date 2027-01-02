@@ -216,14 +216,19 @@ async function runServer(args) {
     finishError(`server error: ${err.code || err.message}`);
   });
 
-  server.on('tlsClientError', (err) => {
-    finishError(`tlsClientError: ${err.code || err.message}`);
+  server.on('tlsClientError', (err, tlsSocket) => {
+    const auth = tlsSocket && tlsSocket.authorizationError ? ` auth=${String(tlsSocket.authorizationError)}` : '';
+    finishError(`tlsClientError: ${err.code || err.message} (${err.message})${auth}`);
   });
 
   server.on('connection', (rawSocket) => {
     rawSocket.on('close', () => {
       if (!handshakeComplete && !done) {
-        finishError('peer closed before TLS handshake completed');
+        setTimeout(() => {
+          if (!handshakeComplete && !done) {
+            finishError('peer closed before TLS handshake completed');
+          }
+        }, 50).unref();
       }
     });
   });
