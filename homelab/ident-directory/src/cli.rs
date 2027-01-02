@@ -4,7 +4,7 @@
 use std::collections::BTreeMap;
 use std::fs;
 use std::io::{self, Write as _};
-use std::net::{TcpListener, UdpSocket};
+use std::net::UdpSocket;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::{Arc, RwLock};
@@ -12,16 +12,13 @@ use std::thread;
 use std::time::{Duration, Instant, SystemTime};
 
 use ident_base::{Entropy, SecretBytes, UnixTime};
-use ident_tls::{
-    load_certs_pem, load_private_key_pem, load_root_store_pem, server_config, server_config_mtls,
-};
+use ident_tls::{load_certs_pem, load_private_key_pem, load_root_store_pem, server_config_mtls};
 use serde::Deserialize;
 use zeroize::Zeroizing;
 
-use crate::auth::DirectoryAuthenticator;
 use crate::eap_tls::{EapTlsConfig, EapTlsHandler};
 use crate::radius::{MAX_RADIUS_PACKET_LEN, normalize_mac};
-use crate::server::{LdapConfig, handle_ldaps_connection, process_eap_or_mab_packet};
+use crate::server::process_eap_or_mab_packet;
 use crate::sync::{Roster, SyncConfig, load_cache, load_ed25519_key_pem, sync_once};
 
 const USAGE: &str = "usage: directory --config <path>";
@@ -205,106 +202,86 @@ fn run_inner(config_path: &Path) -> Result<(), String> {
         });
     }
 
-    let mut handles = Vec::new();
-
-    if let (Some(bind), Some(cert_path), Some(key_path)) = (
-        cfg.ldaps_bind.as_deref(),
-        cfg.tls_cert.as_deref(),
-        cfg.tls_key.as_deref(),
-    ) {
-        let certs = load_certs_pem(cert_path).map_err(|e| format!("LDAPS cert: {e}"))?;
-        let key = load_private_key_pem(key_path).map_err(|e| format!("LDAPS key: {e}"))?;
-        let tls_cfg = server_config(certs, key).map_err(|e| format!("LDAPS TLS: {e}"))?;
-        let listener = TcpListener::bind(bind).map_err(|e| format!("LDAPS bind {bind}: {e}"))?;
-        handles.push(thread::spawn(move || {
-            let ldap_cfg = LdapConfig::default();
-            for incoming in listener.incoming() {
-                let Ok(stream) = incoming else { continue };
-                let tls = Arc::clone(&tls_cfg);
-                let lcfg = ldap_cfg.clone();
-                thread::spawn(move || {
-                    if let Ok(mut auth) = DirectoryAuthenticator::new(ident_factor::Digits::Six) {
-                        let mut rng = OsEntropy;
-                        let _ = handle_ldaps_connection(
-                            stream,
-                            tls,
-                            &mut auth,
-                            &lcfg,
-                            unix_now(),
-                            &mut rng,
-                        );
-                    }
-                });
-            }
-        }));
+    if cfg.ldaps_bind.is_some() {
+        return Err(
+            "ldaps_bind is not supported by the standalone directory CLI (embed handle_ldaps_connection with a configured authenticator)".to_owned(),
+        );
     }
 
-    if let (Some(bind), Some(secret_path), Some(cert_path), Some(key_path), Some(ca_path)) = (
+    let radius_cfg = match (
         cfg.radius_bind.as_deref(),
         cfg.radius_secret_file.as_deref(),
         cfg.tls_cert.as_deref(),
         cfg.tls_key.as_deref(),
         cfg.client_ca.as_deref(),
     ) {
-        let secret_bytes = read_file(secret_path)?;
-        let trimmed = secret_bytes.as_slice().trim_ascii_end().to_vec();
-        if trimmed.is_empty() {
-            return Err("RADIUS shared secret file is empty".to_owned());
+        (None, _, _, _, _) => {
+            return Err("radius_bind is required".to_owned());
         }
-        let shared_secret = SecretBytes::new(trimmed);
-        let certs = load_certs_pem(cert_path).map_err(|e| format!("RADIUS cert: {e}"))?;
-        let key = load_private_key_pem(key_path).map_err(|e| format!("RADIUS key: {e}"))?;
-        let client_ca =
-            Arc::new(load_root_store_pem(ca_path).map_err(|e| format!("client CA: {e}"))?);
-        let tls_cfg = server_config_mtls(
-            certs,
-            key,
-            client_ca,
-            &[
-                &ident_tls::rustls::version::TLS13,
-                &ident_tls::rustls::version::TLS12,
-            ],
-        )
-        .map_err(|e| format!("RADIUS TLS: {e}"))?;
-        let mut eap_cfg = EapTlsConfig::new(tls_cfg, shared_secret);
-        eap_cfg.require_message_authenticator = cfg.require_message_authenticator;
-        eap_cfg.group_vlans = cfg
-            .group_vlans
-            .into_iter()
-            .map(|g| (g.group, g.vlan))
-            .collect();
-        eap_cfg.default_vlan = cfg.default_vlan;
-        eap_cfg.require_group_match = cfg.require_group_match;
-        let mab_map = build_mab_map(&cfg.mab_allowlist)?;
-        let socket = UdpSocket::bind(bind).map_err(|e| format!("RADIUS bind {bind}: {e}"))?;
-        let mut handler = EapTlsHandler::new(eap_cfg);
-        let mut rng = OsEntropy;
-        let mut buf = Zeroizing::new(vec![0u8; MAX_RADIUS_PACKET_LEN]);
-        loop {
-            let Ok((len, peer)) = socket.recv_from(&mut buf) else {
-                continue;
-            };
-            let Some(raw) = buf.get(..len) else {
-                continue;
-            };
-            let snapshot: Roster = roster.read().map(|g| g.clone()).unwrap_or_default();
-            if let Some((_, reply)) = process_eap_or_mab_packet(
-                raw,
-                &mut handler,
-                &snapshot,
-                &mab_map,
-                instant_now(),
-                &mut rng,
-            ) {
-                let _ = socket.send_to(&reply, peer);
-            }
+        (Some(bind), Some(secret_path), Some(cert_path), Some(key_path), Some(ca_path)) => {
+            (bind, secret_path, cert_path, key_path, ca_path)
         }
-    }
+        (Some(_), _, _, _, _) => {
+            return Err(
+                "radius_bind requires radius_secret_file, tls_cert, tls_key, and client_ca"
+                    .to_owned(),
+            );
+        }
+    };
 
-    for handle in handles {
-        let _ = handle.join();
+    let (bind, secret_path, cert_path, key_path, ca_path) = radius_cfg;
+    let secret_bytes = read_file(secret_path)?;
+    let trimmed = secret_bytes.as_slice().trim_ascii_end().to_vec();
+    if trimmed.is_empty() {
+        return Err("RADIUS shared secret file is empty".to_owned());
     }
-    Ok(())
+    let shared_secret = SecretBytes::new(trimmed);
+    let certs = load_certs_pem(cert_path).map_err(|e| format!("RADIUS cert: {e}"))?;
+    let key = load_private_key_pem(key_path).map_err(|e| format!("RADIUS key: {e}"))?;
+    let client_ca = Arc::new(load_root_store_pem(ca_path).map_err(|e| format!("client CA: {e}"))?);
+    let tls_cfg = server_config_mtls(
+        certs,
+        key,
+        client_ca,
+        &[
+            &ident_tls::rustls::version::TLS13,
+            &ident_tls::rustls::version::TLS12,
+        ],
+    )
+    .map_err(|e| format!("RADIUS TLS: {e}"))?;
+    let mut eap_cfg = EapTlsConfig::new(tls_cfg, shared_secret);
+    eap_cfg.require_message_authenticator = cfg.require_message_authenticator;
+    eap_cfg.group_vlans = cfg
+        .group_vlans
+        .into_iter()
+        .map(|g| (g.group, g.vlan))
+        .collect();
+    eap_cfg.default_vlan = cfg.default_vlan;
+    eap_cfg.require_group_match = cfg.require_group_match;
+    let mab_map = build_mab_map(&cfg.mab_allowlist)?;
+    let socket = UdpSocket::bind(bind).map_err(|e| format!("RADIUS bind {bind}: {e}"))?;
+    let mut handler = EapTlsHandler::new(eap_cfg);
+    let mut rng = OsEntropy;
+    let mut buf = Zeroizing::new(vec![0u8; MAX_RADIUS_PACKET_LEN]);
+    loop {
+        let Ok((len, peer)) = socket.recv_from(&mut buf) else {
+            continue;
+        };
+        let Some(raw) = buf.get(..len) else {
+            continue;
+        };
+        let snapshot: Roster = roster.read().map(|g| g.clone()).unwrap_or_default();
+        if let Some((_, reply)) = process_eap_or_mab_packet(
+            raw,
+            &mut handler,
+            &snapshot,
+            &mab_map,
+            instant_now(),
+            &mut rng,
+        ) {
+            let _ = socket.send_to(&reply, peer);
+        }
+    }
 }
 
 /// CLI entrypoint for the `directory` binary.

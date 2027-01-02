@@ -834,3 +834,214 @@ fn sync_fetches_roster_over_https_and_cache_survives_offline() -> Result<(), Str
 fn remove_tmp(path: &std::path::Path) {
     let _ = std::fs::remove_dir_all(path);
 }
+
+#[expect(
+    clippy::disallowed_methods,
+    reason = "integration test writes temporary config files"
+)]
+fn write_tmp_file(path: &std::path::Path, content: &[u8]) -> Result<(), String> {
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+    }
+    std::fs::write(path, content).map_err(|e| e.to_string())
+}
+
+fn start_eap_session(
+    handler: &mut EapTlsHandler,
+    roster: &Roster,
+    secret: &SecretBytes,
+) -> Result<(Vec<u8>, u8), String> {
+    let mut rng = ident_testkit::seeded(95);
+    let mab = BTreeMap::new();
+    let id_eap = [
+        EAP_CODE_RESPONSE,
+        1,
+        0,
+        10,
+        EAP_TYPE_IDENTITY,
+        b'a',
+        b'l',
+        b'i',
+        b'c',
+        b'e',
+    ];
+    let attrs = vec![RadiusAttribute {
+        kind: 79,
+        value: id_eap.to_vec(),
+    }];
+    let raw =
+        encode_access_request(1, [0x11; 16], &attrs, Some(secret)).map_err(|e| e.to_string())?;
+    let (code, resp_raw) =
+        process_eap_or_mab_packet(&raw, handler, roster, &mab, test_now(), &mut rng)
+            .ok_or("dropped start")?;
+    assert_eq!(code, PacketCode::AccessChallenge);
+    let pkt = decode_packet(&resp_raw).map_err(|e| e.to_string())?;
+    let state = pkt.state().ok_or("missing state")?.to_vec();
+    let eap = pkt.eap_message().ok_or("missing eap")?;
+    let (_, srv_eap_id, _) = parse_eap_header(&eap).map_err(|e| e.to_string())?;
+    Ok((state, srv_eap_id))
+}
+
+#[test]
+fn eap_tls_rejects_invalid_flags_length_mismatch_and_trailing_alert() -> Result<(), String> {
+    let pki = make_pki(0x70, "alice", "alice@example.org")?;
+    let mut roots = RootCertStore::empty();
+    roots.add(pki.ca).map_err(|e| e.to_string())?;
+    let srv_cfg = server_config_mtls(
+        vec![pki.server_cert],
+        pki.server_key,
+        Arc::new(roots),
+        &[&ident_tls::rustls::version::TLS13],
+    )
+    .map_err(|e| e.to_string())?;
+    let secret = SecretBytes::new(b"eap-err-secret".to_vec());
+    let mut handler = EapTlsHandler::new(EapTlsConfig::new(
+        srv_cfg,
+        SecretBytes::new(b"eap-err-secret".to_vec()),
+    ));
+    let roster = sample_roster();
+    let mab = BTreeMap::new();
+    let mut rng = ident_testkit::seeded(96);
+
+    // 1. Peer setting Start flag is rejected.
+    let (state, eap_id) = start_eap_session(&mut handler, &roster, &secret)?;
+    let bad_eap = encode_eap_tls_packet(EAP_CODE_RESPONSE, eap_id, EAP_TLS_FLAG_START, None, &[])
+        .map_err(|e| e.to_string())?;
+    let req = encode_access_request(
+        2,
+        [0x12; 16],
+        &[
+            RadiusAttribute {
+                kind: 79,
+                value: bad_eap,
+            },
+            RadiusAttribute {
+                kind: ATTR_STATE,
+                value: state,
+            },
+        ],
+        Some(&secret),
+    )
+    .map_err(|e| e.to_string())?;
+    let (code, _) =
+        process_eap_or_mab_packet(&req, &mut handler, &roster, &mab, test_now(), &mut rng)
+            .ok_or("dropped")?;
+    assert_eq!(code, PacketCode::AccessReject);
+
+    // 2. Declared length mismatch on final fragment is rejected.
+    let (state, eap_id) = start_eap_session(&mut handler, &roster, &secret)?;
+    let bad_eap = encode_eap_tls_packet(
+        EAP_CODE_RESPONSE,
+        eap_id,
+        EAP_TLS_FLAG_LEN,
+        Some(100),
+        &[0x16; 10],
+    )
+    .map_err(|e| e.to_string())?;
+    let req = encode_access_request(
+        3,
+        [0x13; 16],
+        &[
+            RadiusAttribute {
+                kind: 79,
+                value: bad_eap,
+            },
+            RadiusAttribute {
+                kind: ATTR_STATE,
+                value: state,
+            },
+        ],
+        Some(&secret),
+    )
+    .map_err(|e| e.to_string())?;
+    let (code, _) =
+        process_eap_or_mab_packet(&req, &mut handler, &roster, &mab, test_now(), &mut rng)
+            .ok_or("dropped")?;
+    assert_eq!(code, PacketCode::AccessReject);
+
+    // 3. Incomplete TLS record with M=0 is rejected instead of issuing an orphan challenge.
+    let (state, eap_id) = start_eap_session(&mut handler, &roster, &secret)?;
+    let partial = [0x16, 0x03, 0x01, 0x00, 0x40, 0x01, 0x00];
+    let bad_eap = encode_eap_tls_packet(EAP_CODE_RESPONSE, eap_id, 0x00, None, &partial)
+        .map_err(|e| e.to_string())?;
+    let req = encode_access_request(
+        4,
+        [0x14; 16],
+        &[
+            RadiusAttribute {
+                kind: 79,
+                value: bad_eap,
+            },
+            RadiusAttribute {
+                kind: ATTR_STATE,
+                value: state,
+            },
+        ],
+        Some(&secret),
+    )
+    .map_err(|e| e.to_string())?;
+    let (code, _) =
+        process_eap_or_mab_packet(&req, &mut handler, &roster, &mab, test_now(), &mut rng)
+            .ok_or("dropped")?;
+    assert_eq!(code, PacketCode::AccessReject);
+
+    // 4. Plaintext close_notify alert followed by >4 KiB trailing bytes returns Reject cleanly.
+    let (state, mut eap_id) = start_eap_session(&mut handler, &roster, &secret)?;
+    // TLS alert record: content_type=21, version=3.3, len=2, warning(1), close_notify(0).
+    let mut payload = vec![0x15, 0x03, 0x03, 0x00, 0x02, 0x01, 0x00];
+    payload.extend(core::iter::repeat_n(0xaa, 5_000));
+    let mut offset = 0usize;
+    let mut rid = 5u8;
+    let mut final_code = None;
+    while offset < payload.len() {
+        let take = (payload.len() - offset).min(600);
+        let chunk = payload.get(offset..offset + take).ok_or("slice error")?;
+        let more = offset + take < payload.len();
+        let flags = if more { EAP_TLS_FLAG_MORE } else { 0x00 };
+        offset += take;
+        let eap = encode_eap_tls_packet(EAP_CODE_RESPONSE, eap_id, flags, None, chunk)
+            .map_err(|e| e.to_string())?;
+        let mut attrs = encode_eap_message_attrs(&eap);
+        attrs.push(RadiusAttribute {
+            kind: ATTR_STATE,
+            value: state.clone(),
+        });
+        let req = encode_access_request(rid, [rid; 16], &attrs, Some(&secret))
+            .map_err(|e| e.to_string())?;
+        let (code, resp_raw) =
+            process_eap_or_mab_packet(&req, &mut handler, &roster, &mab, test_now(), &mut rng)
+                .ok_or("dropped")?;
+        if more {
+            assert_eq!(code, PacketCode::AccessChallenge);
+            let pkt = decode_packet(&resp_raw).map_err(|e| e.to_string())?;
+            let resp_eap = pkt.eap_message().ok_or("missing eap")?;
+            let (_, next_id, _) = parse_eap_header(&resp_eap).map_err(|e| e.to_string())?;
+            eap_id = next_id;
+        } else {
+            final_code = Some(code);
+        }
+        rid = rid.wrapping_add(1);
+    }
+    assert_eq!(final_code, Some(PacketCode::AccessReject));
+    Ok(())
+}
+
+#[test]
+fn cli_rejects_empty_partial_and_ldaps_configs() -> Result<(), String> {
+    let tmp = std::env::temp_dir().join(format!("ident-dir-cli-test-{}", std::process::id()));
+    let cfg_path = tmp.join("config.json");
+    for json in [
+        "{}",
+        r#"{"radius_bind":"127.0.0.1:0"}"#,
+        r#"{"ldaps_bind":"127.0.0.1:0"}"#,
+    ] {
+        write_tmp_file(&cfg_path, json.as_bytes())?;
+        let exit = ident_directory::cli::run([
+            "--config".to_owned(),
+            cfg_path.to_string_lossy().into_owned(),
+        ]);
+        assert_eq!(exit, std::process::ExitCode::FAILURE, "config: {json}");
+    }
+    remove_tmp(&tmp);
+    Ok(())
+}

@@ -281,16 +281,12 @@ pub fn encode_ms_mppe_keys(
     salt_send: [u8; 2],
     msk: &[u8; 64],
 ) -> Result<Vec<RadiusAttribute>, Error> {
-    let recv_key: [u8; 32] = msk
-        .get(..32)
-        .ok_or_else(|| Error::new(ErrorKind::Malformed))?
-        .try_into()
-        .map_err(|_| Error::new(ErrorKind::Malformed))?;
-    let send_key: [u8; 32] = msk
-        .get(32..64)
-        .ok_or_else(|| Error::new(ErrorKind::Malformed))?
-        .try_into()
-        .map_err(|_| Error::new(ErrorKind::Malformed))?;
+    let recv_key = msk
+        .first_chunk::<32>()
+        .ok_or_else(|| Error::new(ErrorKind::Malformed))?;
+    let send_key = msk
+        .last_chunk::<32>()
+        .ok_or_else(|| Error::new(ErrorKind::Malformed))?;
     let mut salt_send = salt_send;
     if (salt_send[0] | 0x80) == (salt_recv[0] | 0x80) && salt_send[1] == salt_recv[1] {
         salt_send[1] = salt_send[1].wrapping_add(1);
@@ -301,14 +297,14 @@ pub fn encode_ms_mppe_keys(
             shared_secret,
             request_authenticator,
             salt_recv,
-            &recv_key,
+            recv_key,
         ),
         encode_mppe_key_vsa(
             MS_MPPE_SEND_KEY,
             shared_secret,
             request_authenticator,
             salt_send,
-            &send_key,
+            send_key,
         ),
     ])
 }

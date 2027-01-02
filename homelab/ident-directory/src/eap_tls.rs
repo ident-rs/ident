@@ -327,6 +327,10 @@ impl EapTlsHandler {
                     Err(_) => return self.reject(packet, next_eap_id, "malformed EAP-TLS"),
                 };
 
+                if (flags & EAP_TLS_FLAG_START) != 0 {
+                    return self.reject(packet, next_eap_id, "unexpected EAP-TLS start flag");
+                }
+
                 // Empty ACK from peer: continue sending outbound fragments or finalize TLS 1.3 commitment.
                 if frag_data.is_empty() && !session.tx_buf.is_empty() {
                     let resp = self.send_next_tx_chunk(packet, &state, next_eap_id, &mut session);
@@ -363,16 +367,31 @@ impl EapTlsHandler {
                 }
 
                 // Feed complete TLS message into rustls.
+                let expected_len = session.rx_expected_len.take();
+                if let Some(exp) = expected_len
+                    && session.rx_buf.len() != exp
+                {
+                    return self.reject(packet, next_eap_id, "TLS fragment length mismatch");
+                }
                 let incoming = core::mem::take(&mut session.rx_buf);
-                session.rx_expected_len = None;
                 let mut reader = incoming.as_slice();
                 while !reader.is_empty() {
                     match session.conn.read_tls(&mut reader) {
+                        Ok(0) | Err(_) => {
+                            return self.reject(packet, next_eap_id, "TLS read failed");
+                        }
                         Ok(_) => {}
-                        Err(_) => return self.reject(packet, next_eap_id, "TLS read failed"),
                     }
                     match session.conn.process_new_packets() {
-                        Ok(_) => {}
+                        Ok(io_state) => {
+                            if io_state.plaintext_bytes_to_read() > 0 {
+                                return self.reject(
+                                    packet,
+                                    next_eap_id,
+                                    "unexpected TLS application data",
+                                );
+                            }
+                        }
                         Err(_) => return self.reject(packet, next_eap_id, "TLS handshake failed"),
                     }
                 }
@@ -420,7 +439,7 @@ impl EapTlsHandler {
                     return resp;
                 }
 
-                self.challenge(packet, &state, next_eap_id, 0x00, None, &[])
+                self.reject(packet, next_eap_id, "incomplete TLS flight")
             }
             _ => self.reject(packet, next_eap_id, "unsupported EAP type"),
         }

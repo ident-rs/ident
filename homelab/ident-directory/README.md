@@ -71,7 +71,6 @@ Register a machine client in `apps.json` with resource `<issuer>/api/v1/director
   "tls_cert": "/etc/ident-directory/server.pem",
   "tls_key": "/etc/ident-directory/server-key.pem",
   "client_ca": "/etc/ident-directory/client-ca.pem",
-  "ldaps_bind": "0.0.0.0:636",
   "group_vlans": [
     { "group": "staff", "vlan": 10 },
     { "group": "guests", "vlan": 20 }
