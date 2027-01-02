@@ -63,6 +63,7 @@ export const start = <S extends { me: Me | null }, P extends Acts>({ path, follo
     });
     const { presses } = begun;
     addEventListener('hashchange', ({ oldURL }) => {
+        if (location.hash === '#main') return;
         // a link of the page leads to a place, and the list beside it stays as it is looked at
         history.replaceState(history.state, '', carried(new URL(oldURL).hash, follows ? location.hash : placed(location.hash)));
         presses.open(location.href);

@@ -9,6 +9,7 @@ import { ALL, hashOf, isWhole, pageOf, pathOf } from './log.ts';
 import type { Filter, Line, Page } from './log.ts';
 import { filterIn, NONE, sheetOf } from './logged.ts';
 import type { Shown, Thing } from './logged.ts';
+import { placed } from './look.ts';
 import { keeping } from './sheet.ts';
 import { TOLD } from './told.ts';
 
@@ -106,6 +107,7 @@ export const logging = (ports: Ports<Shown>): Presses => {
             if (await load(async () => (await Promise.all([read(), world(), things()]))[0])) await look();
         },
         open: (address) => {
+            if (placed(new URL(address).hash) === '#main') return;
             const { open, filter } = filterIn(address);
             const had = now();
             const same = JSON.stringify(filter) === JSON.stringify(had.filter);

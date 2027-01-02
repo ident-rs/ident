@@ -38,7 +38,7 @@ export const Frame = ({ label, acts, list, opened }: { label: string; acts?: Rea
             <div className="head">{acts}</div>
             <section className="all" ref={all} aria-label={label}>{list}</section>
             {opened && <section id="half" aria-labelledby="opened">
-                <div className="tools"><Button look="quiet" does={() => widen(!full)}>{full ? 'Show the list' : 'Full page'}</Button><a className="quiet" href={opened.back}>Close</a></div>
+                <div className="tools"><Button look="quiet" does={() => widen(!full)}>{full ? 'Show the list' : 'Full page'}</Button><a className="quiet" href={opened.back}>Close<span className="unseen"> {opened.title}</span></a></div>
                 <header>
                     {opened.id !== undefined && <Mark name={opened.title} at={opened.logo ?? ''} round={opened.logo === null} />}
                     <div><h2 id="opened" ref={heading} tabIndex={-1}>{opened.title}</h2>{opened.id !== undefined && <p><span className="mono">{opened.id}</span>{opened.beside !== undefined && <> {opened.beside}</>}</p>}</div>

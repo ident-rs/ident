@@ -85,7 +85,7 @@ export const grouping = (ports: Ports<Shown>): Presses => {
         load: async () => void (await load(read)),
         open: (address) => {
             const open = placeOf(address);
-            if (open === now().open) return;
+            if (open === null || open === now().open) return;
             if (now().working) return at(hashOf(now().open));
             tell({ open, asks: null, wrong: '', said: null });
         },

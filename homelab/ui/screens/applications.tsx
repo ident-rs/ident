@@ -1,4 +1,4 @@
-import { Box, Facts, Fold, Line, Missing, Value } from '../components/box.tsx';
+import { Box, Facts, Fold, Line, Missing, Repeating, Value } from '../components/box.tsx';
 import { Button } from '../components/button.tsx';
 import { Conflict, Kept } from '../components/conflict.tsx';
 import { Dialog, Question } from '../components/dialog.tsx';
@@ -73,14 +73,15 @@ const Roles = ({ shown, presses }: Given) => {
     const groups = options(shown, [...shown.draft.groups, ...roles.map(({ group }) => group).filter((group) => group !== '')]).map(({ id }) => ({ id, name: id }));
     return (
         <Group label="Roles in the application" note={`Who is in the group gets the role. If somebody is in several, the first line counts.${keeps ? ' Give everybody a role: who gets none keeps the one from before.' : ''}`}>
-            {roles.map(({ group, value }, n) => (
-                <Box key={n}>
-                    <Select label={`Group of role ${n + 1}`} options={[{ id: '', name: 'No group' }, ...groups]} wrong={wrong[`role-${n}-group`] ?? ''} value={group} pick={(group) => set(n, { group })} />
-                    <Field label={`Role ${n + 1}`} kind="name" wrong={wrong[`role-${n}-value`] ?? ''} value={value} type={(value) => set(n, { value })} />
-                    <Button look="quiet" about={`role ${n + 1}`} does={() => presses.type({ roles: roles.filter((_, i) => i !== n) })}>Remove</Button>
-                </Box>
-            ))}
-            <Button does={() => presses.type({ roles: [...roles, { group: '', value: '' }] })}>Add a role</Button>
+            <Repeating count={roles.length} add="Add a role" more={() => presses.type({ roles: [...roles, { group: '', value: '' }] })}>
+                {roles.map(({ group, value }, n) => (
+                    <Box key={n}>
+                        <Select label={`Group of role ${n + 1}`} options={[{ id: '', name: 'No group' }, ...groups]} wrong={wrong[`role-${n}-group`] ?? ''} value={group} pick={(group) => set(n, { group })} />
+                        <Field label={`Role ${n + 1}`} kind="name" wrong={wrong[`role-${n}-value`] ?? ''} value={value} type={(value) => set(n, { value })} />
+                        <Button look="quiet" about={`role ${n + 1}`} does={() => presses.type({ roles: roles.filter((_, i) => i !== n) })}>Remove</Button>
+                    </Box>
+                ))}
+            </Repeating>
             {roles.length > 0 && <Field label="Claim that tells it the role" kind="name" rule={RULES['claim'] ?? ''} wrong={wrong['claim'] ?? ''} value={claim} type={(claim) => presses.type({ claim })} />}
         </Group>
     );

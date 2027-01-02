@@ -42,7 +42,7 @@ const Sheet = ({ writer, id, line, amiss, large = false, scrolled }: { writer: W
             writer.editor.setRootElement(null);
         };
     }, []);
-    return <div className="sheet look small" ref={sheet}><div id={id} className="words" ref={words} contentEditable suppressContentEditableWarning role="textbox" aria-multiline={!line} aria-labelledby={`${id}-label`} aria-describedby={`${id}-says`} aria-invalid={amiss} /></div>;
+    return <div className="sheet look small" ref={sheet}><div id={id} className="words" ref={words} contentEditable suppressContentEditableWarning role="textbox" aria-multiline={!line} aria-labelledby={`${id}-label`} aria-describedby={`${id}-says`} aria-invalid={amiss || undefined} /></div>;
 };
 const Linking = ({ put, close }: { put: (address: string) => boolean; close: () => void }) => {
     const [address, type] = useState('');

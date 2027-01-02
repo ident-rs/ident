@@ -34,6 +34,14 @@ const typing = (place: HTMLElement): (() => void) => {
     };
 };
 
+/** Moves focus to `#main` on activating the skip link without clobbering the current hash route. */
+export const wireSkip = (): void => {
+    document.querySelector<HTMLAnchorElement>('a.skip[href="#main"]')?.addEventListener('click', (event) => {
+        event.preventDefault();
+        placeOf('#main').focus();
+    });
+};
+
 type Acts = { load: () => Promise<void>; forget?: () => void };
 /** What draws a screen in its page, and what else a script has of the browser. `act` makes what answers its buttons, and `whole` is all that is drawn of something shown. */
 export const begin = <S, P extends Acts>(view: string, act: (browser: Browser<S> & { able: boolean }) => P, whole: (shown: S, presses: P) => ReactNode, before: (shown: S) => void): { presses: P; draw: (shown: S) => void } => {
@@ -53,6 +61,7 @@ export const begin = <S, P extends Acts>(view: string, act: (browser: Browser<S>
         flushSync(() => root.render(all));
         typed();
     };
+    wireSkip();
     // one of a page that was loaded again is over
     if (history.state === 'question') history.replaceState(null, '');
     const forget = (): void => flushSync(() => presses.forget?.());
