@@ -8,7 +8,7 @@ We build it to run our own homelabs. The provider runs on Cloudflare Workers, so
 
 ## Aims
 
-- **Edge deployment.** Sign-in with high availability at low cost. The goal is tens of thousands of sign-ins a month on Cloudflare's plan for $5. Nobody has measured it yet. Cloudflare Workers is the only supported platform today. The crates do not depend on it.
+- **Edge deployment.** Sign-in with high availability at low cost. The goal is tens of thousands of sign-ins a month on Cloudflare's plan for $5; offline operation counts in [`docs/COST.md`](/docs/COST.md) show about 33,300 full passkey + OIDC sign-ins fit in the included allowances. Cloudflare Workers is the only supported platform today. The crates do not depend on it.
 - **Current standards.** Adopt new identity and cryptography standards early. Passkeys and post-quantum signatures (ML-DSA-65) are implemented.
 - **Formal verification.** Prove properties of the security-critical code in Lean. This has not started. The code is tested against published vectors and the OpenID Foundation's conformance suite.
 - **More protocols.** OpenID Connect is implemented. LDAP and RADIUS are planned.
