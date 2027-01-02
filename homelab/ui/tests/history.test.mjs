@@ -4,7 +4,7 @@ import { test } from 'node:test';
 import { entries as some, fixtures } from '../fixtures/history.ts';
 import { send } from '../script/api.ts';
 import { ALL, hashOf, historyOf, isWhole, pageOf, pathOf } from '../script/log.ts';
-import { actOptions, filterIn, filterWord, othersOf, personOptions, sheetOf, shortOf, thingAt, thingOptions, titleOf, WORDS } from '../script/logged.ts';
+import { actOptions, byOf, filterIn, filterWord, othersOf, personOptions, sheetOf, shortOf, thingAt, thingOptions, titleOf, WORDS } from '../script/logged.ts';
 import { logging } from '../script/logging.ts';
 import { TOLD } from '../script/told.ts';
 import { answered, host } from './history-host.mjs';
@@ -237,4 +237,28 @@ test('the host of these tests answers as the real one, and the page reads all of
     for (const line of all) assert.doesNotMatch(titleOf({ people: [] }, line), /something/, String(line.number));
     assert.deepEqual(all.flatMap(({ lost }) => lost ?? []), ['missing', 'unread']);
     assert.equal(pathOf({ ...ALL, act: 'exported' }, { before: 4, since: 0 }), `${HISTORY}?act=exported&before=4&since=0`);
+});
+
+test('a machine entry is read, names its client_id, and renders in the sheet without throwing', () => {
+    const body = {
+        entries: [{
+            number: 99,
+            at: 1_798_000_099,
+            act: 'groups-changed',
+            who: { kind: 'machine', client_id: 'dir-sync' },
+            on: { kind: 'person', id: 'id-ada', name: 'ada' },
+            changes: [{ what: 'groups', old: ['household'], new: ['household', 'net'] }],
+            end: { at: 1_798_000_099, how: 'done' },
+        }],
+    };
+    const parsed = pageOf(body);
+    assert.ok(parsed !== null);
+    assert.equal(parsed.lines.length, 1);
+    const { entry } = parsed.lines[0];
+    assert.equal(byOf({ people: [] }, entry), 'dir-sync');
+    assert.equal(byOf({ people: [] }, { ...entry, who: { ...entry.who, client_id: '' } }), 'Machine client');
+    const [heads, row] = sheetOf({ people: [] }, parsed.lines);
+    const cell = Object.fromEntries(heads.map((head, n) => [head, row[n]]));
+    assert.equal(cell.By, 'dir-sync');
+    assert.equal(cell['Account id'], '');
 });
