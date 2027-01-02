@@ -111,6 +111,10 @@ pub enum Route {
     DeviceVerify,
     DeviceApprove,
     DirectoryRoster,
+    DirectoryGroupMake,
+    DirectoryGroupRename,
+    DirectoryGroupRemove,
+    DirectorySetMemberships,
 }
 
 #[non_exhaustive]
@@ -266,6 +270,10 @@ impl Route {
             Self::DeviceVerify => ("POST", "/device/verify"),
             Self::DeviceApprove => ("POST", "/device/approve"),
             Self::DirectoryRoster => ("GET", "/directory/roster"),
+            Self::DirectoryGroupMake => ("POST", "/directory/groups"),
+            Self::DirectoryGroupRename => ("PATCH", "/directory/groups/{id}"),
+            Self::DirectoryGroupRemove => ("DELETE", "/directory/groups/{id}"),
+            Self::DirectorySetMemberships => ("PUT", "/directory/memberships/{id}"),
         }
     }
 }
@@ -361,7 +369,11 @@ impl Route {
             | Self::ConsentQuestion
             | Self::SignOut
             | Self::SignOutQuestion
-            | Self::DirectoryRoster => LimitName::Account,
+            | Self::DirectoryRoster
+            | Self::DirectoryGroupMake
+            | Self::DirectoryGroupRename
+            | Self::DirectoryGroupRemove
+            | Self::DirectorySetMemberships => LimitName::Account,
         }
     }
 }

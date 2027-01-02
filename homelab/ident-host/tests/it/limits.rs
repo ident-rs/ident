@@ -374,7 +374,7 @@ fn every_route_names_its_limit() {
         };
         assert_eq!(route.limit(), want, "{route:?}");
     }
-    assert_eq!(TABLE.len(), 84);
+    assert_eq!(TABLE.len(), 88);
 }
 
 #[test]

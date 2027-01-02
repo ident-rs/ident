@@ -163,6 +163,8 @@ The token's signature by `/jwks.json`, that `typ` is `at+jwt`, `iss` the sign-in
 
 A machine client registered with resource `<issuer>/api/v1/directory` and scope `directory:read` can call `GET /api/v1/directory/roster` with its `client_credentials` bearer token to read a minimal roster (`username`, `name`, `email`, `active`, `groups`). User tokens are refused.
 
+To allow automated group management, explicitly add `groups:write` to the resource and machine `scope` in `apps.json`. That opt-in scope enables only `POST /api/v1/directory/groups`, `PATCH /api/v1/directory/groups/{name}`, `DELETE /api/v1/directory/groups/{name}`, and `PUT /api/v1/directory/memberships/{username}`. Every mutation is recorded in the audit log under the machine `client_id` before it is applied.
+
 ## Known problems
 
 | What you see | Why, and what to do |
