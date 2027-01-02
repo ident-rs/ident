@@ -15,6 +15,9 @@ const EXPECTED_CLIENTS: [&str; 7] = [
     "oauth2-proxy",
 ];
 
+const PLACEHOLDER_DIGEST: &str = "AgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgI";
+const HELLO_DIGEST: &str = "LPJNul-wow4m6DsqxbninhsWHlwfp0JecwQzYpOLmCQ";
+
 #[derive(Deserialize)]
 struct Snippet {
     clients: Vec<SnippetClient>,
@@ -23,6 +26,8 @@ struct Snippet {
 #[derive(Deserialize)]
 struct SnippetClient {
     client_id: String,
+    #[serde(default)]
+    client_secret_sha256: Option<String>,
     #[serde(default)]
     groups: Vec<String>,
 }
@@ -73,6 +78,18 @@ fn every_apps_json_snippet_in_app_guides_parses_through_the_real_parser() -> Che
         let doc: Snippet =
             serde_json::from_str(block).map_err(|e| format!("snippet {idx} invalid json: {e}"))?;
         for client in doc.clients {
+            if let Some(digest) = &client.client_secret_sha256 {
+                assert_ne!(
+                    digest, HELLO_DIGEST,
+                    "snippet {idx} ({}) must not use SHA-256(\"hello\")",
+                    client.client_id
+                );
+                assert_eq!(
+                    digest, PLACEHOLDER_DIGEST,
+                    "snippet {idx} ({}) should use the non-preimage placeholder digest",
+                    client.client_id
+                );
+            }
             assert!(
                 !client.groups.is_empty(),
                 "snippet {idx} ({}) has empty groups array",

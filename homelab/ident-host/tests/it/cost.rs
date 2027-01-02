@@ -61,11 +61,21 @@ struct Ops {
 }
 
 impl Ops {
-    /// Steady-state SQLite rows read by `homelab/ident-worker/src/store.rs`:
-    /// - `load`: 1 PK lookup per key
-    /// - `apply`: 1 lookup in `ident_applied` + 1 PK lookup per guarded key
+    /// Analytical PK-probe upper bound for steady-state SQLite rows read by
+    /// `homelab/ident-worker/src/rpc.rs` and `homelab/ident-worker/src/store.rs`:
+    /// - `ObjectStore::open`: 1 pragma read per DO RPC (`do_requests()`)
+    /// - `load`: up to 1 PK lookup per key
+    /// - `apply`: up to 1 lookup in `ident_applied` + 1 PK lookup per guarded key
+    ///   + 1 row lookup per delete + 1 `ident_version` read per put
+    ///
+    /// Misses (such as a non-retried `ident_applied` lookup) read 0 rows on Cloudflare DO SQLite.
     const fn sqlite_rows_read(self) -> usize {
-        self.keys_read + self.store_applies + self.guards
+        self.do_requests()
+            + self.keys_read
+            + self.store_applies
+            + self.guards
+            + self.deletes
+            + self.puts
     }
 
     /// Steady-state SQLite rows written by `homelab/ident-worker/src/store.rs`:
@@ -521,7 +531,7 @@ fn cost_budget_passkey_sign_in() -> Check {
 
     let total = start_ops.add(login_ops);
     assert_eq!(total.do_requests(), 6);
-    assert_eq!(total.sqlite_rows_read(), 26);
+    assert_eq!(total.sqlite_rows_read(), 40);
     assert_eq!(total.sqlite_rows_written(), 18);
     Ok(())
 }
@@ -561,7 +571,7 @@ fn cost_budget_password_totp_sign_in() -> Check {
         "password + TOTP sign-in cost"
     );
     assert_eq!(ops.do_requests(), 5);
-    assert_eq!(ops.sqlite_rows_read(), 29);
+    assert_eq!(ops.sqlite_rows_read(), 43);
     assert_eq!(ops.sqlite_rows_written(), 19);
     Ok(())
 }
@@ -654,7 +664,7 @@ fn cost_budget_oidc_authorize_token_userinfo() -> Check {
 
     let total = auth_ops.add(token_ops).add(userinfo_ops);
     assert_eq!(total.do_requests(), 24);
-    assert_eq!(total.sqlite_rows_read(), 56);
+    assert_eq!(total.sqlite_rows_read(), 85);
     assert_eq!(total.sqlite_rows_written(), 13);
     Ok(())
 }
@@ -721,7 +731,7 @@ fn cost_budget_refresh_token_rotation() -> Check {
         "refresh token rotation cost"
     );
     assert_eq!(refresh_ops.do_requests(), 8);
-    assert_eq!(refresh_ops.sqlite_rows_read(), 17);
+    assert_eq!(refresh_ops.sqlite_rows_read(), 26);
     assert_eq!(refresh_ops.sqlite_rows_written(), 3);
     Ok(())
 }
@@ -764,9 +774,9 @@ fn cost_budget_discovery_and_jwks() -> Check {
         "JWKS cost"
     );
     assert_eq!(disc_ops.do_requests(), 2);
-    assert_eq!(disc_ops.sqlite_rows_read(), 5);
+    assert_eq!(disc_ops.sqlite_rows_read(), 7);
     assert_eq!(jwks_ops.do_requests(), 2);
-    assert_eq!(jwks_ops.sqlite_rows_read(), 5);
+    assert_eq!(jwks_ops.sqlite_rows_read(), 7);
     Ok(())
 }
 
@@ -840,7 +850,7 @@ fn cost_budget_backchannel_logout() -> Check {
 
     let total = enqueue_ops.add(deliver_ops);
     assert_eq!(total.do_requests(), 8);
-    assert_eq!(total.sqlite_rows_read(), 16);
+    assert_eq!(total.sqlite_rows_read(), 25);
     assert_eq!(total.sqlite_rows_written(), 3);
     assert_eq!(total.queue_ops(), 3);
     assert_eq!(total.custody_signs, 1);
