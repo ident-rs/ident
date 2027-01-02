@@ -1,5 +1,5 @@
 use std::io::{self, Read, Write};
-use std::net::TcpListener;
+use std::net::{TcpListener, TcpStream};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::thread;
@@ -8,7 +8,7 @@ use std::time::{Duration, SystemTime};
 use http::{Request, Response, StatusCode};
 use ident_base::UnixTime;
 use ident_host::Event;
-use ident_tls::rustls::ServerConfig;
+use ident_tls::rustls::{ServerConfig, ServerConnection, StreamOwned};
 
 use crate::wire::{ReadError, read_request, write_response};
 
@@ -41,8 +41,27 @@ pub(crate) fn bare(status: StatusCode) -> Response<Vec<u8>> {
     response
 }
 
+trait Finish: Read + Write {
+    fn finish(&mut self) {}
+}
+
+impl Finish for TcpStream {}
+
+impl Finish for StreamOwned<ServerConnection, TcpStream> {
+    fn finish(&mut self) {
+        self.conn.send_close_notify();
+        while self.conn.wants_write() {
+            match self.conn.write_tls(&mut self.sock) {
+                Ok(0) | Err(_) => break,
+                Ok(_) => {}
+            }
+        }
+        let _ = self.sock.flush();
+    }
+}
+
 fn connection(
-    mut stream: impl Read + Write,
+    mut stream: impl Finish,
     host: &Mutex<impl Answers>,
     sink: &Mutex<impl Write>,
 ) -> io::Result<()> {
@@ -64,6 +83,7 @@ fn connection(
     let event = Event::unserved(response.status().as_u16());
     log(sink, &event.line());
     let written = write_response(&mut stream, &response);
+    stream.finish();
     drop(stream);
     host.lock().unwrap_or_else(PoisonError::into_inner).rest();
     written
