@@ -140,6 +140,44 @@ fn a_member_missing_malformed_or_out_of_range_is_refused() {
 }
 
 #[test]
+fn rsa_private_components_past_the_bound_are_too_large() {
+    let rsa_private = figure("3.4");
+    let oversized = ident_base::b64url_encode(&vec![0xff; 1025]);
+    let past_modulus = ident_base::b64url_encode(&vec![0xff; 257]);
+    for member in ["d", "p", "q"] {
+        assert_eq!(
+            kind(&with(&rsa_private, member, &oversized)),
+            Some(ErrorKind::TooLarge),
+            "{member}"
+        );
+        assert_eq!(
+            kind(&with(&rsa_private, member, &past_modulus)),
+            Some(ErrorKind::Malformed),
+            "{member}"
+        );
+    }
+}
+
+#[test]
+fn a_public_decode_refuses_private_members_before_reading_key_material() {
+    let rsa_private = figure("3.4");
+    let oversized = ident_base::b64url_encode(&vec![0xff; 1025]);
+    let cases = [
+        with(&rsa_private, "n", "AQAB"),
+        with(&rsa_private, "d", &oversized),
+        with(&ec_private(), "crv", "secp256k1"),
+        with(&oct(), "alg", "none"),
+    ];
+    for key in cases {
+        assert_eq!(
+            Jwk::decode(text(&key).as_bytes()).err().map(|e| e.kind()),
+            Some(ErrorKind::Malformed),
+            "{key:?}"
+        );
+    }
+}
+
+#[test]
 fn private_keys_match_their_public() {
     let bad = Some(ErrorKind::Malformed);
     for key in [ec_private(), okp_private()] {
@@ -197,6 +235,48 @@ fn the_public_half_keeps_use_and_drops_key_ops() {
         public(&with(&ec, "key_ops", "[\"sign\"]")),
         Some((u8::MAX, 0, None))
     );
+}
+
+#[test]
+fn the_public_half_of_an_encryption_only_key_ops_key_verifies_nothing() {
+    use crate::{AnyVerifyKey, Es256, SigningAlg};
+    let ec = ec_private();
+    for op in [
+        "encrypt",
+        "decrypt",
+        "wrapKey",
+        "unwrapKey",
+        "deriveKey",
+        "deriveBits",
+    ] {
+        let ops = format!("[\"{op}\"]");
+        let public = SecretJwk::decode(text(&with(&ec, "key_ops", &ops)).as_bytes())
+            .ok()
+            .and_then(|s| s.public());
+        assert_eq!(
+            public
+                .as_ref()
+                .map(|p| (p.meta.usage.0, p.meta.ops.len(), p.meta.use_name)),
+            Some((ENC, 0, Some("enc"))),
+            "{op}"
+        );
+        let verified = public
+            .as_ref()
+            .map(|p| p.verify_key::<Es256>().err().map(|e| e.kind()));
+        assert_eq!(verified, Some(Some(ErrorKind::KeyUse)), "{op}");
+        let any = public.as_ref().map(|p| {
+            AnyVerifyKey::from_jwk_for(p, SigningAlg::Es256)
+                .err()
+                .map(|e| e.kind())
+        });
+        assert_eq!(any, Some(Some(ErrorKind::KeyUse)), "{op}");
+        let round_trip = public
+            .as_ref()
+            .and_then(|p| serde_json::to_string(p).ok())
+            .and_then(|json| Jwk::decode(json.as_bytes()).ok())
+            .map(|p| p.verify_key::<Es256>().err().map(|e| e.kind()));
+        assert_eq!(round_trip, Some(Some(ErrorKind::KeyUse)), "{op}");
+    }
 }
 
 #[cfg(feature = "es512")]

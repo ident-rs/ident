@@ -243,6 +243,16 @@ fn rsa(r: &Raw<'_>) -> Result<Key, Error> {
             .map_err(|_| malformed());
     }
     let (d, p, q) = (uint(r.d)?, uint(r.p)?, uint(r.q)?);
+    if [d.expose(), p.expose(), q.expose()]
+        .iter()
+        .any(|part| part.len() > MAX_RSA_BITS / 8)
+    {
+        return Err(ErrorKind::TooLarge.into());
+    }
+    let n_len = n.expose().len();
+    if d.expose().len() > n_len || p.expose().len() > n_len || q.expose().len() > n_len {
+        return Err(malformed());
+    }
     rsa::PrivateKey::from_components(big(&n), big(&e), big(&d), vec![big(&p), big(&q)])
         .map(|key| Key::Private(Private::Rsa(key)))
         .map_err(|_| malformed())
@@ -435,9 +445,9 @@ impl<'de> Deserialize<'de> for Kid {
 
 impl Jwk {
     pub fn decode(json: &[u8]) -> Result<Self, Error> {
-        match parse(json)? {
-            (meta, Key::Public(material)) => Ok(Self { meta, material }),
-            (_, Key::Private(_)) => Err(malformed()),
+        match parse_filtered(json, true)? {
+            Some((meta, Key::Public(material))) => Ok(Self { meta, material }),
+            Some((_, Key::Private(_))) | None => Err(malformed()),
         }
     }
 
@@ -512,16 +522,18 @@ impl SecretJwk {
     }
 
     pub fn public(&self) -> Option<Jwk> {
-        let bits = match self.meta.use_name {
-            Some("sig") => SIGN + VERIFY,
-            Some(_) => ENC,
-            None => u8::MAX,
+        let (use_name, bits) = match (self.meta.use_name, self.meta.usage.0) {
+            (Some("sig"), _) => (Some("sig"), SIGN + VERIFY),
+            (Some(name), _) => (Some(name), ENC),
+            (None, ENC) => (Some("enc"), ENC),
+            (None, _) => (None, u8::MAX),
         };
         match self.material {
             Private::Oct(_) => None,
             _ => Some(Jwk {
                 meta: Meta {
                     usage: Usage(bits),
+                    use_name,
                     ops: Vec::new(),
                     ..self.meta.clone()
                 },

@@ -362,10 +362,7 @@ fn a_consent_the_provider_asks_for_sends_the_page_on_with_its_ticket() -> Check 
     };
     assert_eq!(
         resumed_to(&got)?,
-        format!(
-            "/consent#ticket={}&client_id=app&scope=openid",
-            need.ticket().as_str()
-        )
+        format!("/consent#ticket={}", need.ticket().as_str())
     );
     assert_eq!(
         reached(&f),

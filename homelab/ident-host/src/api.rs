@@ -249,6 +249,21 @@ pub struct Asking {
     pub(crate) passkey_only: bool,
 }
 
+#[derive(Serialize)]
+pub struct ConsentQuestion {
+    pub(crate) client_id: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) client_name: Option<String>,
+    #[serde(skip_serializing_if = "core::ops::Not::not")]
+    pub(crate) alike: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) scope: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) resource: Option<String>,
+    #[serde(skip_serializing_if = "core::ops::Not::not")]
+    pub(crate) remember: bool,
+}
+
 /// Without `scope` it is a refusal.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -311,6 +326,26 @@ impl SignOut {
     pub(crate) fn read(self) -> (String, bool) {
         (self.request, self.confirm)
     }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SignOutQuestionRequest {
+    request: String,
+}
+
+impl SignOutQuestionRequest {
+    pub(crate) fn read(self) -> String {
+        self.request
+    }
+}
+
+#[derive(Serialize)]
+pub struct SignOutQuestion {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) client_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) client_name: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -394,6 +429,7 @@ mod tests {
             super::DeviceQuestion<'_>,
             super::DeviceDecision,
             super::SignOut,
+            super::SignOutQuestionRequest,
             super::SignedOut,
             super::Invited,
             super::Link,

@@ -9,7 +9,7 @@ use ident_oidc_provider::{
 use crate::authorize::{claimed, login, unavailable, unsupported};
 use crate::client::Clients;
 use crate::consent::{Choice, choice, until};
-use crate::consents::{address, closed};
+use crate::consents::{address, alike, closed};
 use crate::pair::body;
 use crate::posted::Posted;
 use crate::problem::{application_wants_passkey, refused};
@@ -86,7 +86,7 @@ pub(crate) async fn asking<S: Shell>(
     offered(serde_json::to_vec(&body).ok(), None)
 }
 
-pub(crate) async fn resumed<S: Shell>(
+pub(crate) async fn consent_question<S: Shell>(
     shell: &S,
     core: &Core,
     clients: &Clients,
@@ -96,20 +96,72 @@ pub(crate) async fn resumed<S: Shell>(
     let Some(ticket) = ticket_of(posted) else {
         return refused(ProblemType::Malformed);
     };
-    told_of(shell, core, clients, provider, posted, &ticket, Said::Login).await
+    let Some(browser) = known(posted.request()) else {
+        return refused(ProblemType::Rejected);
+    };
+    let now = shell.now();
+    let mut e = shell.entropy();
+    let claim = match claimed(shell, core, posted.request(), now, &mut e).await {
+        Ok(Some(claim)) => claim,
+        Ok(None) => return refused(ProblemType::Anonymous),
+        Err(answer) => return answer,
+    };
+    let asked = Browser::new(browser.binding(), Some(claim));
+    let step = provider.consent_question(&ticket, &asked, now);
+    let body = match carried(shell, core, step, now, &mut e).await {
+        Ok(Outcome::NeedConsent(need)) => {
+            let scopes: Vec<&str> = need.scopes().iter().map(|s| s.as_str()).collect();
+            api::ConsentQuestion {
+                client_id: need.client().as_str().to_owned(),
+                client_name: need.client_name().map(|name| name.as_str().to_owned()),
+                alike: alike(shell, clients, need.client(), need.client_name()).await,
+                scope: Some(scopes.join(" ")),
+                resource: need.resource().map(|r| r.as_str().to_owned()),
+                remember: need.rememberable(),
+            }
+        }
+        Ok(Outcome::Closed(who)) => api::ConsentQuestion {
+            client_id: who.client().as_str().to_owned(),
+            client_name: who.client_name().map(|name| name.as_str().to_owned()),
+            alike: false,
+            scope: None,
+            resource: None,
+            remember: false,
+        },
+        Ok(Outcome::Respond(response)) => {
+            return match told(response.status().as_u16(), 0) {
+                Told::Refused(kind) => refused(kind),
+                Told::Go => unsupported(),
+            };
+        }
+        Ok(_) => return unsupported(),
+        Err(answer) => return answer,
+    };
+    offered(serde_json::to_vec(&body).ok(), None)
+}
+
+pub(crate) async fn resumed<S: Shell>(
+    shell: &S,
+    core: &Core,
+    provider: &Provider,
+    posted: &Posted,
+) -> Response<Vec<u8>> {
+    let Some(ticket) = ticket_of(posted) else {
+        return refused(ProblemType::Malformed);
+    };
+    told_of(shell, core, provider, posted, &ticket, Said::Login).await
 }
 
 pub(crate) async fn decided<S: Shell>(
     shell: &S,
     core: &Core,
-    clients: &Clients,
     provider: &Provider,
     posted: &Posted,
 ) -> Response<Vec<u8>> {
     let Some((ticket, said)) = decision_of(posted) else {
         return refused(ProblemType::Malformed);
     };
-    told_of(shell, core, clients, provider, posted, &ticket, said).await
+    told_of(shell, core, provider, posted, &ticket, said).await
 }
 
 pub(crate) async fn carried<S: Shell>(
@@ -142,7 +194,6 @@ pub(crate) async fn carried<S: Shell>(
 async fn told_of<S: Shell>(
     shell: &S,
     core: &Core,
-    clients: &Clients,
     provider: &Provider,
     posted: &Posted,
     ticket: &Ticket,
@@ -175,7 +226,7 @@ async fn told_of<S: Shell>(
         Ok(Outcome::Respond(response)) => answered(&response),
         Ok(Outcome::NeedLogin(need)) => onward(login(&need)),
         Ok(Outcome::NeedAmr(_)) => application_wants_passkey(),
-        Ok(Outcome::NeedConsent(need)) => onward(address(shell, clients, &need).await),
+        Ok(Outcome::NeedConsent(need)) => onward(address(&need)),
         Ok(Outcome::Closed(who)) => onward(closed(&who)),
         Ok(_) => unsupported(),
         Err(answer) => answer,

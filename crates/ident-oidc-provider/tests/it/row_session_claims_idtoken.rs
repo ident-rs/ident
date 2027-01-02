@@ -3,7 +3,8 @@ use crate::token_rig;
 
 use common::Result;
 use common::rig::{GENERATION, NOW, browser, code_of, consent, login, query, session_claim};
-use ident_oidc_provider::{Decision, Grant};
+use ident_base::{BrowserBinding, Secret};
+use ident_oidc_provider::{Browser, Decision, Grant};
 use token_rig::{AUTH_TIME, Fixture, NONCE, half_hash, id_head, id_payload, tokens};
 
 #[test]
@@ -44,10 +45,10 @@ fn a_session_logged_in_through_a_ticket_reaches_the_id_token_by_the_login_and_by
     let claim = session_claim("alice", AUTH_TIME, GENERATION)?;
     let q = query(&[("nonce", NONCE), ("prompt", "consent")], &[])?;
     let asked = login(f.rig.get(&q, &bare, NOW)?)?;
-    let logged_in = Decision::LoggedIn(claim);
+    let logged_in = Decision::LoggedIn(claim.clone());
     let ask = consent(f.rig.resume(asked.ticket(), &bare, logged_in, NOW)?)?;
     let grant = Decision::Consented(Grant::new(ask.scopes().clone(), None));
-    let later = browser(Some(("alice", NOW.secs())))?;
+    let later = Browser::new(BrowserBinding::from(&Secret::new([7; 32])), Some(claim));
     let code = code_of(f.rig.resume(ask.ticket(), &later, grant, NOW)?)?;
     let t = tokens(&f.redeem(&code, NOW)?)?;
     assert_eq!(

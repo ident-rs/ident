@@ -280,7 +280,9 @@ fn nothing_else_is_opened_to_another_origin() -> Check {
 
 const LOGIN_APPLICATION: &str = "/api/v1/login/application";
 const CONSENT: &str = "/api/v1/consent";
+const CONSENT_QUESTION: &str = "/api/v1/consent/question";
 const SIGN_OUT: &str = "/api/v1/sign-out";
+const SIGN_OUT_QUESTION: &str = "/api/v1/sign-out/question";
 const DEVICE_VERIFY: &str = "/api/v1/device/verify";
 const DEVICE_APPROVE: &str = "/api/v1/device/approve";
 const REVOKE: &str = "/api/v1/account/consents/x";
@@ -332,7 +334,9 @@ fn only_bounded_json_reaches_an_operation() -> Check {
             RESUME_PATH,
             LOGIN_APPLICATION,
             CONSENT,
+            CONSENT_QUESTION,
             SIGN_OUT,
+            SIGN_OUT_QUESTION,
             DEVICE_VERIFY,
             DEVICE_APPROVE,
         ]

@@ -151,7 +151,7 @@ fn an_application_is_added_changed_given_another_secret_and_removed() -> Check {
         ident_base::b64url_decode(&secret).map_or(0, |raw| raw.len()),
         32
     );
-    assert!(told(&home.enters("app")?));
+    assert!(told(&home, &home.enters("app")?));
 
     let own = digest_text(&home)?;
     let at = version(&home)?;

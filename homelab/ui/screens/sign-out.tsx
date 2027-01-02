@@ -9,6 +9,7 @@ import { askedOut, headingOf } from '../script/leaving.ts';
 import type { Presses, Seen, State } from '../script/leaving.ts';
 
 const SAYS = {
+    loading: 'Reading.',
     sending: 'Sending.',
     leaving: 'Taking you back. If this page stays, go back to the application.',
     'signed-out': <>Applications you signed in to may stay open. <Link to="/login">Sign in</Link></>,
@@ -24,7 +25,7 @@ const SAYS = {
 const SignOut = ({ seen: { said, of, view, moved, going }, presses: { press } }: { seen: Seen; presses: Presses }) => (
     <Places at={view} moved={moved}>
         <Says said={said} words={SAYS} />
-        {view === 'question' && <>
+        {view === 'question' && of !== null && <>
             <p>{of.client === '' ? 'An application' : <Client strong of={of} />} asks to sign you out.</p>
             <p>Applications you signed in to may stay open.</p>
             <Choice><Button busy={going} does={() => press(false)}>Do not sign out</Button><Button busy={going} does={() => press(true)}>Sign out</Button></Choice>

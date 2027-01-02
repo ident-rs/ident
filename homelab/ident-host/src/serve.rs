@@ -30,12 +30,12 @@ use crate::posted::Posted;
 use crate::problem::refused;
 use crate::ready::ready;
 use crate::recover::{by_code, by_email};
-use crate::resume::{asking, decided, resumed};
+use crate::resume::{asking, consent_question, decided, resumed};
 use crate::route::only_get;
 use crate::services;
 use crate::sessions::{account, logout, session_revoke, sessions, sessions_end, step_up};
 use crate::setup::setup;
-use crate::signout::{end_session, sign_out};
+use crate::signout::{end_session, sign_out, sign_out_question};
 use crate::start::start;
 use crate::token::{token, userinfo};
 use crate::untold::untold;
@@ -205,7 +205,9 @@ async fn first_party<S: Shell>(
         | Post::Route(
             Route::LoginApplication
             | Route::Consent
+            | Route::ConsentQuestion
             | Route::SignOut
+            | Route::SignOutQuestion
             | Route::DeviceVerify
             | Route::DeviceApprove,
         ) => {
@@ -222,17 +224,21 @@ async fn first_party<S: Shell>(
                 Post::Route(Route::LoginApplication) => {
                     asking(shell, core, &provider, posted).await
                 }
-                Post::Route(Route::Consent) => {
-                    decided(shell, core, &deployment.clients, &provider, posted).await
+                Post::Route(Route::Consent) => decided(shell, core, &provider, posted).await,
+                Post::Route(Route::ConsentQuestion) => {
+                    consent_question(shell, core, &deployment.clients, &provider, posted).await
                 }
                 Post::Route(Route::SignOut) => sign_out(shell, core, &provider, posted).await,
+                Post::Route(Route::SignOutQuestion) => {
+                    sign_out_question(shell, &provider, posted).await
+                }
                 Post::Route(Route::DeviceVerify) => {
                     device::verify(shell, core, &provider, posted).await
                 }
                 Post::Route(Route::DeviceApprove) => {
                     device::approve(shell, core, &provider, posted).await
                 }
-                _ => resumed(shell, core, &deployment.clients, &provider, posted).await,
+                _ => resumed(shell, core, &provider, posted).await,
             }
         }
         Post::Route(
