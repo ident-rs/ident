@@ -1,3 +1,6 @@
+use core::future::Future;
+use core::pin::Pin;
+
 use http::{Method, Request, Response};
 use ident_accounts::Core;
 use ident_oidc_provider::{Lifetimes, Provider, Refused, Route as ProviderRoute};
@@ -131,6 +134,14 @@ pub(crate) async fn provider<S: Shell>(
     Some((ring, provider))
 }
 
+/// Keeps each route future off the caller's stack frame, which is tight on `wasm32`.
+#[inline(never)]
+fn boxed<'a, T: 'a, F: Future<Output = T> + 'a>(
+    make: impl FnOnce() -> F,
+) -> Pin<Box<dyn Future<Output = T> + 'a>> {
+    Box::pin(make())
+}
+
 async fn first_party<S: Shell>(
     shell: &S,
     core: &Core,
@@ -139,69 +150,103 @@ async fn first_party<S: Shell>(
     posted: &Posted,
 ) -> Response<Vec<u8>> {
     match post {
-        Post::Route(Route::LoginPasskey) => login(shell, core, posted).await,
-        Post::Route(Route::PasskeyStart) => start(shell, core, posted).await,
-        Post::Route(Route::Setup) => setup(shell, core, posted).await,
-        Post::Route(Route::EnrolPasskeyStart) => enrol_start(shell, core, posted).await,
-        Post::Route(Route::EnrolPasskeyFinish) => enrol_finish(shell, core, posted).await,
-        Post::Route(Route::ConsentRevoke) => revoke(shell, core, &deployment.clients, posted).await,
-        Post::Route(Route::Logout) => logout(shell, core, posted).await,
-        Post::Route(Route::SessionRevoke) => session_revoke(shell, core, posted).await,
-        Post::Route(Route::SessionsEnd) => sessions_end(shell, core, posted).await,
-        Post::Route(Route::StepUpPasskey) => step_up(shell, core, posted).await,
-        Post::Route(Route::Redeem) => redeem(shell, core, posted).await,
-        Post::Route(Route::EnrolOpen) => enrol_open(shell, core, posted).await,
-        Post::Route(Route::Rename) => rename(shell, core, posted).await,
-        Post::Route(Route::PasskeyRename) => passkey_rename(shell, core, posted).await,
-        Post::Route(Route::PasskeyRemove) => passkey_remove(shell, core, posted).await,
-        Post::Route(Route::PairRemove) => pair_remove(shell, core, posted).await,
-        Post::Route(Route::CodesRenew) => codes_renew(shell, core, posted).await,
-        Post::Route(Route::DeviceLink) => device_link(shell, core, posted).await,
-        Post::Route(Route::LoginPair) => pair::login(shell, core, posted).await,
-        Post::Route(Route::StepUpPair) => pair::step_up(shell, core, posted).await,
-        Post::Route(Route::EnrolPairStart) => pair::enrol_start(shell, core, posted).await,
-        Post::Route(Route::EnrolPairFinish) => pair::enrol_finish(shell, core, posted).await,
-        Post::Route(Route::RecoverCode) => by_code(shell, core, posted).await,
+        Post::Route(Route::LoginPasskey) => boxed(|| login(shell, core, posted)).await,
+        Post::Route(Route::PasskeyStart) => boxed(|| start(shell, core, posted)).await,
+        Post::Route(Route::Setup) => boxed(|| setup(shell, core, posted)).await,
+        Post::Route(Route::EnrolPasskeyStart) => boxed(|| enrol_start(shell, core, posted)).await,
+        Post::Route(Route::EnrolPasskeyFinish) => boxed(|| enrol_finish(shell, core, posted)).await,
+        Post::Route(Route::ConsentRevoke) => {
+            boxed(|| revoke(shell, core, &deployment.clients, posted)).await
+        }
+        Post::Route(Route::Logout) => boxed(|| logout(shell, core, posted)).await,
+        Post::Route(Route::SessionRevoke) => boxed(|| session_revoke(shell, core, posted)).await,
+        Post::Route(Route::SessionsEnd) => boxed(|| sessions_end(shell, core, posted)).await,
+        Post::Route(Route::StepUpPasskey) => boxed(|| step_up(shell, core, posted)).await,
+        Post::Route(Route::Redeem) => boxed(|| redeem(shell, core, posted)).await,
+        Post::Route(Route::EnrolOpen) => boxed(|| enrol_open(shell, core, posted)).await,
+        Post::Route(Route::Rename) => boxed(|| rename(shell, core, posted)).await,
+        Post::Route(Route::PasskeyRename) => boxed(|| passkey_rename(shell, core, posted)).await,
+        Post::Route(Route::PasskeyRemove) => boxed(|| passkey_remove(shell, core, posted)).await,
+        Post::Route(Route::PairRemove) => boxed(|| pair_remove(shell, core, posted)).await,
+        Post::Route(Route::CodesRenew) => boxed(|| codes_renew(shell, core, posted)).await,
+        Post::Route(Route::DeviceLink) => boxed(|| device_link(shell, core, posted)).await,
+        Post::Route(Route::LoginPair) => boxed(|| pair::login(shell, core, posted)).await,
+        Post::Route(Route::StepUpPair) => boxed(|| pair::step_up(shell, core, posted)).await,
+        Post::Route(Route::EnrolPairStart) => {
+            boxed(|| pair::enrol_start(shell, core, posted)).await
+        }
+        Post::Route(Route::EnrolPairFinish) => {
+            boxed(|| pair::enrol_finish(shell, core, posted)).await
+        }
+        Post::Route(Route::RecoverCode) => boxed(|| by_code(shell, core, posted)).await,
         Post::Route(Route::RecoverEmail) if !deployment.mails => refused(ProblemType::Missing),
         Post::Route(Route::RecoverEmail) => by_email(shell, core, posted),
-        Post::Route(Route::Invite) => admin::invite(shell, core, deployment, posted).await,
-        Post::Route(Route::Delete) => admin::delete(shell, core, posted).await,
-        Post::Route(Route::Disable) => admin::disable(shell, core, posted).await,
-        Post::Route(Route::Enable) => admin::enable(shell, core, posted).await,
-        Post::Route(Route::Open) => admin::open(shell, core, posted).await,
-        Post::Route(Route::SetGroups) => admin::set_groups(shell, core, deployment, posted).await,
-        Post::Route(Route::GroupMake) => groups::make(shell, core, deployment, posted).await,
-        Post::Route(Route::GroupRename) => groups::rename(shell, core, deployment, posted).await,
-        Post::Route(Route::GroupRemove) => groups::remove(shell, core, deployment, posted).await,
-        Post::Route(Route::ChangeName) => admin::change_name(shell, core, posted).await,
-        Post::Route(Route::ChangeEmail) => admin::change_email(shell, core, posted).await,
-        Post::Route(Route::Vouch) => admin::vouch(shell, core, posted).await,
-        Post::Route(Route::SetEnd) => admin::set_end(shell, core, posted).await,
-        Post::Route(Route::SetRole) => admin::set_role(shell, core, posted).await,
-        Post::Route(Route::AdminLink) => admin::link(shell, core, deployment.mails, posted).await,
-        Post::Route(Route::UserSessionEnd) => admin::user_session_end(shell, core, posted).await,
-        Post::Route(Route::UserSessionsEnd) => admin::user_sessions_end(shell, core, posted).await,
-        Post::Route(Route::ApplicationAdd) => manage::add(shell, core, deployment, posted).await,
+        Post::Route(Route::Invite) => {
+            boxed(|| admin::invite(shell, core, deployment, posted)).await
+        }
+        Post::Route(Route::Delete) => boxed(|| admin::delete(shell, core, posted)).await,
+        Post::Route(Route::Disable) => boxed(|| admin::disable(shell, core, posted)).await,
+        Post::Route(Route::Enable) => boxed(|| admin::enable(shell, core, posted)).await,
+        Post::Route(Route::Open) => boxed(|| admin::open(shell, core, posted)).await,
+        Post::Route(Route::SetGroups) => {
+            boxed(|| admin::set_groups(shell, core, deployment, posted)).await
+        }
+        Post::Route(Route::GroupMake) => {
+            boxed(|| groups::make(shell, core, deployment, posted)).await
+        }
+        Post::Route(Route::GroupRename) => {
+            boxed(|| groups::rename(shell, core, deployment, posted)).await
+        }
+        Post::Route(Route::GroupRemove) => {
+            boxed(|| groups::remove(shell, core, deployment, posted)).await
+        }
+        Post::Route(Route::ChangeName) => boxed(|| admin::change_name(shell, core, posted)).await,
+        Post::Route(Route::ChangeEmail) => boxed(|| admin::change_email(shell, core, posted)).await,
+        Post::Route(Route::Vouch) => boxed(|| admin::vouch(shell, core, posted)).await,
+        Post::Route(Route::SetEnd) => boxed(|| admin::set_end(shell, core, posted)).await,
+        Post::Route(Route::SetRole) => boxed(|| admin::set_role(shell, core, posted)).await,
+        Post::Route(Route::AdminLink) => {
+            boxed(|| admin::link(shell, core, deployment.mails, posted)).await
+        }
+        Post::Route(Route::UserSessionEnd) => {
+            boxed(|| admin::user_session_end(shell, core, posted)).await
+        }
+        Post::Route(Route::UserSessionsEnd) => {
+            boxed(|| admin::user_sessions_end(shell, core, posted)).await
+        }
+        Post::Route(Route::ApplicationAdd) => {
+            boxed(|| manage::add(shell, core, deployment, posted)).await
+        }
         Post::Route(Route::ApplicationReplace) => {
-            manage::replace(shell, core, deployment, posted).await
+            boxed(|| manage::replace(shell, core, deployment, posted)).await
         }
         Post::Route(Route::ApplicationRemove) => {
-            manage::remove(shell, core, deployment, posted).await
+            boxed(|| manage::remove(shell, core, deployment, posted)).await
         }
         Post::Route(Route::ApplicationSecret) => {
-            manage::renew(shell, core, deployment, posted).await
+            boxed(|| manage::renew(shell, core, deployment, posted)).await
         }
-        Post::Route(Route::ServiceAdd) => services::add(shell, core, posted).await,
-        Post::Route(Route::ServicesOrder) => services::order(shell, core, posted).await,
-        Post::Route(Route::ServiceReplace) => services::replace(shell, core, posted).await,
-        Post::Route(Route::ServiceRemove) => services::remove(shell, core, posted).await,
-        Post::Route(Route::LogoReplace) => services::logo_replace(shell, core, posted).await,
-        Post::Route(Route::PictureAdd) => services::picture_add(shell, core, posted).await,
-        Post::Route(Route::ServiceHide) => services::hide(shell, core, posted).await,
-        Post::Route(Route::ReminderDismiss) => messages::dismiss(shell, core, posted).await,
-        Post::Route(Route::Export) => exported(shell, core, posted).await,
-        Post::Route(Route::MessageSend) => messages::send(shell, core, deployment, posted).await,
-        Post::Route(Route::MessageRemove) => messages::remove(shell, core, posted).await,
+        Post::Route(Route::ServiceAdd) => boxed(|| services::add(shell, core, posted)).await,
+        Post::Route(Route::ServicesOrder) => boxed(|| services::order(shell, core, posted)).await,
+        Post::Route(Route::ServiceReplace) => {
+            boxed(|| services::replace(shell, core, posted)).await
+        }
+        Post::Route(Route::ServiceRemove) => boxed(|| services::remove(shell, core, posted)).await,
+        Post::Route(Route::LogoReplace) => {
+            boxed(|| services::logo_replace(shell, core, posted)).await
+        }
+        Post::Route(Route::PictureAdd) => {
+            boxed(|| services::picture_add(shell, core, posted)).await
+        }
+        Post::Route(Route::ServiceHide) => boxed(|| services::hide(shell, core, posted)).await,
+        Post::Route(Route::ReminderDismiss) => {
+            boxed(|| messages::dismiss(shell, core, posted)).await
+        }
+        Post::Route(Route::Export) => boxed(|| exported(shell, core, posted)).await,
+        Post::Route(Route::MessageSend) => {
+            boxed(|| messages::send(shell, core, deployment, posted)).await
+        }
+        Post::Route(Route::MessageRemove) => boxed(|| messages::remove(shell, core, posted)).await,
         Post::Resume
         | Post::Route(
             Route::LoginApplication
@@ -212,10 +257,10 @@ async fn first_party<S: Shell>(
             | Route::DeviceVerify
             | Route::DeviceApprove,
         ) => {
-            let Some((ring, provider)) = provider(shell, deployment).await else {
+            let Some((ring, provider)) = boxed(|| provider(shell, deployment)).await else {
                 return unavailable();
             };
-            if hold(shell, &ring, &provider, &deployment.clients)
+            if boxed(|| hold(shell, &ring, &provider, &deployment.clients))
                 .await
                 .is_none()
             {
@@ -223,23 +268,28 @@ async fn first_party<S: Shell>(
             }
             match post {
                 Post::Route(Route::LoginApplication) => {
-                    asking(shell, core, &provider, posted).await
+                    boxed(|| asking(shell, core, &provider, posted)).await
                 }
-                Post::Route(Route::Consent) => decided(shell, core, &provider, posted).await,
+                Post::Route(Route::Consent) => {
+                    boxed(|| decided(shell, core, &provider, posted)).await
+                }
                 Post::Route(Route::ConsentQuestion) => {
-                    consent_question(shell, core, &deployment.clients, &provider, posted).await
+                    boxed(|| consent_question(shell, core, &deployment.clients, &provider, posted))
+                        .await
                 }
-                Post::Route(Route::SignOut) => sign_out(shell, core, &provider, posted).await,
+                Post::Route(Route::SignOut) => {
+                    boxed(|| sign_out(shell, core, &provider, posted)).await
+                }
                 Post::Route(Route::SignOutQuestion) => {
-                    sign_out_question(shell, &provider, posted).await
+                    boxed(|| sign_out_question(shell, &provider, posted)).await
                 }
                 Post::Route(Route::DeviceVerify) => {
-                    device::verify(shell, core, &provider, posted).await
+                    boxed(|| device::verify(shell, core, &provider, posted)).await
                 }
                 Post::Route(Route::DeviceApprove) => {
-                    device::approve(shell, core, &provider, posted).await
+                    boxed(|| device::approve(shell, core, &provider, posted)).await
                 }
-                _ => resumed(shell, core, &provider, posted).await,
+                _ => boxed(|| resumed(shell, core, &provider, posted)).await,
             }
         }
         Post::Route(
@@ -352,23 +402,23 @@ async fn answer<S: Shell>(
             (None, Route::AdminService) => services::whole(shell, core, &request).await,
             (None, Route::Consents) => consents(shell, core, &deployment.clients, &request).await,
             (None, Route::DirectoryRoster) => {
-                directory::roster(shell, core, deployment, &request).await
+                boxed(|| directory::roster(shell, core, deployment, &request)).await
             }
             (None, _) => unsupported(),
         },
         Hand::Machine(route) => match (over(shell, Some(route.limit())).await, route) {
             (Some(refusal), _) => refusal,
             (None, Route::DirectoryGroupMake) => {
-                directory::group_make(shell, deployment, &request).await
+                boxed(|| directory::group_make(shell, deployment, &request)).await
             }
             (None, Route::DirectoryGroupRename) => {
-                directory::group_rename(shell, deployment, &request).await
+                boxed(|| directory::group_rename(shell, deployment, &request)).await
             }
             (None, Route::DirectoryGroupRemove) => {
-                directory::group_remove(shell, deployment, &request).await
+                boxed(|| directory::group_remove(shell, deployment, &request)).await
             }
             (None, Route::DirectorySetMemberships) => {
-                directory::set_memberships(shell, deployment, &request).await
+                boxed(|| directory::set_memberships(shell, deployment, &request)).await
             }
             (None, _) => unsupported(),
         },
@@ -376,7 +426,7 @@ async fn answer<S: Shell>(
             Err(kind) => refused(kind),
             Ok(posted) => match over(shell, count::posted(post)).await {
                 Some(refusal) => refusal,
-                None => first_party(shell, core, deployment, post, &posted).await,
+                None => boxed(|| first_party(shell, core, deployment, post, &posted)).await,
             },
         },
         Hand::Outside => {
