@@ -1,6 +1,6 @@
 # Applications
 
-For a deployment made as [DEPLOY.md](DEPLOY.md) says.
+For a deployment made as [DEPLOY.md](DEPLOY.md) says. Ready-made recipes for Grafana, Immich, Nextcloud, Open WebUI, Forgejo/Gitea, Home Assistant and oauth2-proxy are in [APP-GUIDES.md](APP-GUIDES.md).
 
 ## Add one on the page
 

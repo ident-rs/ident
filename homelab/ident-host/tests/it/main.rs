@@ -1,6 +1,7 @@
 mod account;
 mod admin;
 mod api;
+mod app_guides;
 mod applications;
 mod authorize;
 mod backup;
@@ -10,6 +11,7 @@ mod client;
 mod common;
 mod consent;
 mod cookie;
+mod cost;
 mod custody;
 mod device;
 mod enrol;
