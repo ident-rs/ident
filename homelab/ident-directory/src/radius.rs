@@ -23,8 +23,24 @@ pub const ATTR_USER_NAME: u8 = 1;
 pub const ATTR_USER_PASSWORD: u8 = 2;
 pub const ATTR_NAS_IP_ADDRESS: u8 = 4;
 pub const ATTR_NAS_PORT: u8 = 5;
+pub const ATTR_SERVICE_TYPE: u8 = 6;
 pub const ATTR_REPLY_MESSAGE: u8 = 18;
+pub const ATTR_STATE: u8 = 24;
+pub const ATTR_VENDOR_SPECIFIC: u8 = 26;
+pub const ATTR_CALLING_STATION_ID: u8 = 31;
+pub const ATTR_TUNNEL_TYPE: u8 = 64;
+pub const ATTR_TUNNEL_MEDIUM_TYPE: u8 = 65;
+pub const ATTR_EAP_MESSAGE: u8 = 79;
 pub const ATTR_MESSAGE_AUTHENTICATOR: u8 = 80;
+pub const ATTR_TUNNEL_PRIVATE_GROUP_ID: u8 = 81;
+
+pub const SERVICE_TYPE_CALL_CHECK: u32 = 10;
+pub const VENDOR_ID_MICROSOFT: u32 = 311;
+pub const MS_MPPE_SEND_KEY: u8 = 16;
+pub const MS_MPPE_RECV_KEY: u8 = 17;
+pub const TUNNEL_TYPE_VLAN: u32 = 13;
+pub const TUNNEL_MEDIUM_TYPE_IEEE802: u32 = 6;
+pub const MAX_EAP_ATTR_LEN: usize = 253;
 
 /// RADIUS packet codes handled by this helper (RFC 2865 section 3).
 #[non_exhaustive]
@@ -33,6 +49,7 @@ pub enum PacketCode {
     AccessRequest = 1,
     AccessAccept = 2,
     AccessReject = 3,
+    AccessChallenge = 11,
 }
 
 impl PacketCode {
@@ -41,6 +58,7 @@ impl PacketCode {
             Self::AccessRequest => 1,
             Self::AccessAccept => 2,
             Self::AccessReject => 3,
+            Self::AccessChallenge => 11,
         }
     }
 
@@ -49,6 +67,7 @@ impl PacketCode {
             1 => Ok(Self::AccessRequest),
             2 => Ok(Self::AccessAccept),
             3 => Ok(Self::AccessReject),
+            11 => Ok(Self::AccessChallenge),
             _ => Err(Error::new(ErrorKind::Unsupported)),
         }
     }
@@ -63,7 +82,7 @@ pub struct RadiusAttribute {
 
 impl fmt::Debug for RadiusAttribute {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        if self.kind == ATTR_USER_PASSWORD {
+        if self.kind == ATTR_USER_PASSWORD || self.kind == ATTR_VENDOR_SPECIFIC {
             f.debug_struct("RadiusAttribute")
                 .field("kind", &self.kind)
                 .field("value", &"(redacted)")
@@ -79,7 +98,7 @@ impl fmt::Debug for RadiusAttribute {
 
 impl Drop for RadiusAttribute {
     fn drop(&mut self) {
-        if self.kind == ATTR_USER_PASSWORD {
+        if self.kind == ATTR_USER_PASSWORD || self.kind == ATTR_VENDOR_SPECIFIC {
             self.value.zeroize();
         }
     }
@@ -120,6 +139,241 @@ impl RadiusPacket {
         let raw = self.find_attr(ATTR_MESSAGE_AUTHENTICATOR)?;
         raw.first_chunk::<16>().filter(|_| raw.len() == 16).copied()
     }
+
+    pub fn state(&self) -> Option<&[u8]> {
+        self.find_attr(ATTR_STATE)
+    }
+
+    pub fn service_type(&self) -> Option<u32> {
+        let raw = self.find_attr(ATTR_SERVICE_TYPE)?;
+        let arr: [u8; 4] = raw.try_into().ok()?;
+        Some(u32::from_be_bytes(arr))
+    }
+
+    pub fn calling_station_id(&self) -> Option<&str> {
+        let raw = self.find_attr(ATTR_CALLING_STATION_ID)?;
+        core::str::from_utf8(raw).ok()
+    }
+
+    /// Reassembles all `EAP-Message` (79) attributes in order.
+    pub fn eap_message(&self) -> Option<Vec<u8>> {
+        let mut out = Vec::new();
+        let mut found = false;
+        for attr in &self.attributes {
+            if attr.kind == ATTR_EAP_MESSAGE {
+                found = true;
+                out.extend_from_slice(&attr.value);
+            }
+        }
+        found.then_some(out)
+    }
+}
+
+/// Splits an EAP packet into one or more `EAP-Message` (79) attributes (<=253 bytes each).
+pub fn encode_eap_message_attrs(eap: &[u8]) -> Vec<RadiusAttribute> {
+    if eap.is_empty() {
+        return Vec::new();
+    }
+    eap.chunks(MAX_EAP_ATTR_LEN)
+        .map(|chunk| RadiusAttribute {
+            kind: ATTR_EAP_MESSAGE,
+            value: chunk.to_vec(),
+        })
+        .collect()
+}
+
+/// Encodes RFC 3580 dynamic VLAN attributes (`Tunnel-Type=13`, `Tunnel-Medium-Type=6`, `Tunnel-Private-Group-Id`).
+pub fn encode_vlan_attrs(vlan_id: u16) -> Vec<RadiusAttribute> {
+    vec![
+        RadiusAttribute {
+            kind: ATTR_TUNNEL_TYPE,
+            value: TUNNEL_TYPE_VLAN.to_be_bytes().to_vec(),
+        },
+        RadiusAttribute {
+            kind: ATTR_TUNNEL_MEDIUM_TYPE,
+            value: TUNNEL_MEDIUM_TYPE_IEEE802.to_be_bytes().to_vec(),
+        },
+        RadiusAttribute {
+            kind: ATTR_TUNNEL_PRIVATE_GROUP_ID,
+            value: vlan_id.to_string().into_bytes(),
+        },
+    ]
+}
+
+/// Normalizes a MAC address string to lowercase colon-separated `aa:bb:cc:dd:ee:ff`.
+pub fn normalize_mac(raw: &str) -> Option<String> {
+    let hex: String = raw
+        .bytes()
+        .filter(|b| !matches!(b, b':' | b'-' | b'.'))
+        .map(|b| char::from(b.to_ascii_lowercase()))
+        .collect();
+    if hex.len() != 12 || !hex.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return None;
+    }
+    let bytes = hex.as_bytes();
+    let mut parts = Vec::with_capacity(6);
+    for chunk in bytes.as_chunks::<2>().0 {
+        let part = core::str::from_utf8(chunk).ok()?;
+        parts.push(part);
+    }
+    Some(parts.join(":"))
+}
+
+/// Returns true when the packet is a MAC Auth Bypass (`Service-Type=Call-Check`) request.
+pub fn is_mab_request(packet: &RadiusPacket) -> bool {
+    packet.service_type() == Some(SERVICE_TYPE_CALL_CHECK)
+}
+
+/// Encrypts a single 32-byte MPPE key into an RFC 2548 vendor-specific attribute.
+fn encode_mppe_key_vsa(
+    vendor_type: u8,
+    shared_secret: &SecretBytes,
+    request_authenticator: &[u8; 16],
+    mut salt: [u8; 2],
+    key: &[u8; 32],
+) -> RadiusAttribute {
+    // RFC 2548 sections 2.4.2 / 2.4.3: MSB of salt MUST be 1.
+    salt[0] |= 0x80;
+    let mut plain = Zeroizing::new([0u8; 48]);
+    if let Some(slot) = plain.get_mut(0) {
+        *slot = 32;
+    }
+    if let Some(dst) = plain.get_mut(1..33) {
+        dst.copy_from_slice(key);
+    }
+    let mut cipher = [0u8; 48];
+    let mut prev_block: Option<[u8; 16]> = None;
+    for (idx, chunk) in plain.as_chunks::<16>().0.iter().enumerate() {
+        let b = match prev_block {
+            None => digest_parts(&[shared_secret.expose(), request_authenticator, &salt]),
+            Some(ref c) => digest_parts(&[shared_secret.expose(), c]),
+        };
+        let mut c = [0u8; 16];
+        for ((dst, p), pad) in c.iter_mut().zip(chunk.iter()).zip(b.iter()) {
+            *dst = p ^ pad;
+        }
+        let start = idx.saturating_mul(16);
+        let end = start.saturating_add(16);
+        if let Some(dst) = cipher.get_mut(start..end) {
+            dst.copy_from_slice(&c);
+        }
+        prev_block = Some(c);
+    }
+
+    let mut value = Vec::with_capacity(56);
+    value.extend_from_slice(&VENDOR_ID_MICROSOFT.to_be_bytes());
+    value.push(vendor_type);
+    value.push(52); // 1(type) + 1(len) + 2(salt) + 48(ciphertext)
+    value.extend_from_slice(&salt);
+    value.extend_from_slice(&cipher);
+    RadiusAttribute {
+        kind: ATTR_VENDOR_SPECIFIC,
+        value,
+    }
+}
+
+/// Encodes `MS-MPPE-Recv-Key` (`msk[0..32]`, sub-type 17) and `MS-MPPE-Send-Key`
+/// (`msk[32..64]`, sub-type 16) per RFC 2548 and RFC 5216/9190.
+pub fn encode_ms_mppe_keys(
+    shared_secret: &SecretBytes,
+    request_authenticator: &[u8; 16],
+    salt_recv: [u8; 2],
+    salt_send: [u8; 2],
+    msk: &[u8; 64],
+) -> Result<Vec<RadiusAttribute>, Error> {
+    let recv_key: [u8; 32] = msk
+        .get(..32)
+        .ok_or_else(|| Error::new(ErrorKind::Malformed))?
+        .try_into()
+        .map_err(|_| Error::new(ErrorKind::Malformed))?;
+    let send_key: [u8; 32] = msk
+        .get(32..64)
+        .ok_or_else(|| Error::new(ErrorKind::Malformed))?
+        .try_into()
+        .map_err(|_| Error::new(ErrorKind::Malformed))?;
+    let mut salt_send = salt_send;
+    if (salt_send[0] | 0x80) == (salt_recv[0] | 0x80) && salt_send[1] == salt_recv[1] {
+        salt_send[1] = salt_send[1].wrapping_add(1);
+    }
+    Ok(vec![
+        encode_mppe_key_vsa(
+            MS_MPPE_RECV_KEY,
+            shared_secret,
+            request_authenticator,
+            salt_recv,
+            &recv_key,
+        ),
+        encode_mppe_key_vsa(
+            MS_MPPE_SEND_KEY,
+            shared_secret,
+            request_authenticator,
+            salt_send,
+            &send_key,
+        ),
+    ])
+}
+
+/// Decrypts an RFC 2548 `MS-MPPE-Send-Key` / `MS-MPPE-Recv-Key` VSA value.
+pub fn decode_ms_mppe_key_vsa(
+    vsa_value: &[u8],
+    shared_secret: &SecretBytes,
+    request_authenticator: &[u8; 16],
+) -> Result<(u8, Zeroizing<Vec<u8>>), Error> {
+    if vsa_value.len() < 8 {
+        return Err(Error::new(ErrorKind::Malformed));
+    }
+    let vid_arr: [u8; 4] = vsa_value
+        .get(..4)
+        .ok_or_else(|| Error::new(ErrorKind::Malformed))?
+        .try_into()
+        .map_err(|_| Error::new(ErrorKind::Malformed))?;
+    if u32::from_be_bytes(vid_arr) != VENDOR_ID_MICROSOFT {
+        return Err(Error::new(ErrorKind::Unsupported));
+    }
+    let vendor_type = *vsa_value
+        .get(4)
+        .ok_or_else(|| Error::new(ErrorKind::Malformed))?;
+    let vendor_len = usize::from(
+        *vsa_value
+            .get(5)
+            .ok_or_else(|| Error::new(ErrorKind::Malformed))?,
+    );
+    if vendor_len != vsa_value.len().saturating_sub(4) || vendor_len < 4 {
+        return Err(Error::new(ErrorKind::Malformed));
+    }
+    let salt: [u8; 2] = vsa_value
+        .get(6..8)
+        .ok_or_else(|| Error::new(ErrorKind::Malformed))?
+        .try_into()
+        .map_err(|_| Error::new(ErrorKind::Malformed))?;
+    let ciphertext = vsa_value
+        .get(8..)
+        .ok_or_else(|| Error::new(ErrorKind::Malformed))?;
+    if ciphertext.is_empty() || !ciphertext.len().is_multiple_of(16) {
+        return Err(Error::new(ErrorKind::Malformed));
+    }
+    let mut plain = Zeroizing::new(Vec::with_capacity(ciphertext.len()));
+    let mut prev_block: Option<[u8; 16]> = None;
+    for chunk in ciphertext.as_chunks::<16>().0 {
+        let b = match prev_block {
+            None => digest_parts(&[shared_secret.expose(), request_authenticator, &salt]),
+            Some(ref c) => digest_parts(&[shared_secret.expose(), c]),
+        };
+        for (c, pad) in chunk.iter().zip(b.iter()) {
+            plain.push(c ^ pad);
+        }
+        prev_block = Some(*chunk);
+    }
+    let key_len = usize::from(
+        *plain
+            .first()
+            .ok_or_else(|| Error::new(ErrorKind::Malformed))?,
+    );
+    let key = plain
+        .get(1..1usize.saturating_add(key_len))
+        .ok_or_else(|| Error::new(ErrorKind::Malformed))?
+        .to_vec();
+    Ok((vendor_type, Zeroizing::new(key)))
 }
 
 /// Parses a RADIUS packet from raw UDP bytes, enforcing RFC 2865 bounds.
@@ -269,7 +523,10 @@ pub fn encode_response(
     attributes: &[RadiusAttribute],
     shared_secret: &SecretBytes,
 ) -> Result<Vec<u8>, Error> {
-    if !matches!(code, PacketCode::AccessAccept | PacketCode::AccessReject) {
+    if !matches!(
+        code,
+        PacketCode::AccessAccept | PacketCode::AccessReject | PacketCode::AccessChallenge
+    ) {
         return Err(Error::new(ErrorKind::Malformed));
     }
 

@@ -1,6 +1,6 @@
 [package]
 name = "ident-directory"
-description = "Minimal LDAPv3 and RADIUS sidecar helper for ident, requiring password + TOTP or a scoped app token"
+description = "Minimal LDAPv3/LDAPS and RADIUS/EAP-TLS sidecar helper for ident"
 authors.workspace = true
 version.workspace = true
 edition.workspace = true
@@ -10,11 +10,18 @@ repository.workspace = true
 readme = "README.md"
 publish = false
 
+[[bin]]
+name = "directory"
+path = "src/main.rs"
+
 [dependencies]
 ident-base = { workspace = true, features = ["std"] }
 ident-expose.workspace = true
 ident-factor = { workspace = true, features = ["std"] }
 ident-jose.workspace = true
+ident-tls = { path = "../ident-tls" }
+ed25519-dalek = { workspace = true, features = ["pkcs8", "pem", "zeroize"] }
+getrandom.workspace = true
 hmac = { workspace = true, features = ["zeroize"] }
 sha2.workspace = true
 subtle.workspace = true
@@ -24,6 +31,7 @@ serde_json = { workspace = true, features = ["std"] }
 
 [dev-dependencies]
 ident-testkit.workspace = true
+p256 = { workspace = true, features = ["ecdsa", "pkcs8", "std"] }
 
 # a shell: its TCP/UDP listeners open OS sockets, so disallowed_methods is deny for those narrow expects
 [lints.rust]

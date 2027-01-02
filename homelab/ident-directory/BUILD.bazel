@@ -2,11 +2,15 @@ load("//.bazel:defs.bzl", "ident_crate")
 
 ident_crate(
     name = "ident-directory",
+    bins = {
+        "directory": "src/main.rs",
+    },
     dev_deps = ["//crates/ident-testkit"],
     deps = [
         "//crates/ident-base",
         "//crates/ident-expose",
         "//crates/ident-factor",
         "//crates/ident-jose",
+        "//homelab/ident-tls",
     ],
 )

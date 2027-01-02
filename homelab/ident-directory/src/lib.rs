@@ -1,17 +1,22 @@
-//! Minimal LDAPv3 and RADIUS sidecar helper for ident.
+//! Minimal LDAPv3/LDAPS and RADIUS/EAP-TLS sidecar helper for ident.
 //!
-//! Enforces ident's multi-factor invariant: every bind or RADIUS request must
-//! carry a password + TOTP pair or a scoped, validly signed application token.
-//! Bare passwords are never accepted.
+//! Supports IEEE 802.1X EAP-TLS (RFC 5216 and RFC 9190) with dynamic VLAN
+//! assignment (RFC 3580), MS-MPPE key derivation (RFC 2548), optional MAC Auth
+//! Bypass allowlists, native LDAPS, remote roster syncing with an atomic disk
+//! cache, and legacy LDAP/RADIUS PAP binds requiring password + TOTP or a
+//! scoped application token.
 
 #![forbid(unsafe_code)]
 
 pub mod auth;
 pub mod ber;
+pub mod cli;
+pub mod eap_tls;
 pub mod ldap;
 mod md5;
 pub mod radius;
 pub mod server;
+pub mod sync;
 
 use core::fmt;
 
