@@ -662,6 +662,26 @@ dependencies = [
 ]
 
 [[package]]
+name = "ident-mcp"
+version = "0.1.2"
+dependencies = [
+ "ed25519-dalek",
+ "getrandom 0.4.4",
+ "http",
+ "ident-accounts",
+ "ident-base",
+ "ident-host",
+ "ident-oidc-provider",
+ "ident-testkit",
+ "ident-tls",
+ "p256",
+ "serde",
+ "serde_json",
+ "sha2",
+ "zeroize",
+]
+
+[[package]]
 name = "ident-oidc-provider"
 version = "0.1.2"
 dependencies = [

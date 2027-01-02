@@ -1,0 +1,51 @@
+[package]
+name = "ident-mcp"
+description = "Scoped stdio MCP server for ident roster inspection, apps.json validation, and opt-in group changes"
+authors.workspace = true
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+readme = "README.md"
+publish = false
+
+[[bin]]
+name = "ident-mcp"
+path = "src/main.rs"
+
+[dependencies]
+ident-base = { workspace = true, features = ["std"] }
+ident-host.workspace = true
+ident-tls = { path = "../ident-tls" }
+ed25519-dalek = { workspace = true, features = ["pkcs8", "pem", "zeroize"] }
+getrandom.workspace = true
+serde = { workspace = true, features = ["derive", "std"] }
+serde_json = { workspace = true, features = ["std"] }
+zeroize.workspace = true
+
+[dev-dependencies]
+http.workspace = true
+ident-accounts.workspace = true
+ident-base = { workspace = true, features = ["rand_core", "std"] }
+ident-oidc-provider.workspace = true
+ident-testkit.workspace = true
+p256 = { workspace = true, features = ["ecdsa", "pkcs8", "std"] }
+sha2.workspace = true
+
+[lints.rust]
+unsafe_code = "forbid"
+unreachable_pub = "forbid"
+renamed_and_removed_lints = "forbid"
+
+[lints.clippy]
+unwrap_used = "forbid"
+expect_used = "forbid"
+panic = "forbid"
+indexing_slicing = "forbid"
+as_conversions = "forbid"
+print_stdout = "forbid"
+dbg_macro = "forbid"
+disallowed_methods = "deny"
+disallowed_types = "deny"
+disallowed_macros = "deny"
