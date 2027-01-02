@@ -633,6 +633,26 @@ dependencies = [
 ]
 
 [[package]]
+name = "ident-standalone"
+version = "0.1.2"
+dependencies = [
+ "getrandom",
+ "hkdf",
+ "http",
+ "ident-accounts",
+ "ident-base",
+ "ident-factor",
+ "ident-host",
+ "ident-jose",
+ "ident-oidc-provider",
+ "ident-testkit",
+ "ident-webauthn-rp",
+ "serde",
+ "serde_json",
+ "sha2",
+]
+
+[[package]]
 name = "ident-store-memory"
 version = "0.1.2"
 dependencies = [
