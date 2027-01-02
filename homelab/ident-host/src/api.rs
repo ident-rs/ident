@@ -328,6 +328,26 @@ impl SignOut {
     }
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SignOutQuestionRequest {
+    request: String,
+}
+
+impl SignOutQuestionRequest {
+    pub(crate) fn read(self) -> String {
+        self.request
+    }
+}
+
+#[derive(Serialize)]
+pub struct SignOutQuestion {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) client_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) client_name: Option<String>,
+}
+
 #[derive(Serialize)]
 pub struct SignedOut {
     signed_out: bool,
@@ -409,6 +429,7 @@ mod tests {
             super::DeviceQuestion<'_>,
             super::DeviceDecision,
             super::SignOut,
+            super::SignOutQuestionRequest,
             super::SignedOut,
             super::Invited,
             super::Link,

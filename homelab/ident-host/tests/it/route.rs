@@ -58,6 +58,7 @@ const ALLOW: &[(&str, &str)] = &[
     ("/api/v1/consent", "POST"),
     ("/api/v1/consent/question", "POST"),
     ("/api/v1/sign-out", "POST"),
+    ("/api/v1/sign-out/question", "POST"),
     ("/api/v1/admin/users", "GET, POST"),
     ("/api/v1/admin/users/x7", "GET, DELETE"),
     ("/api/v1/admin/users/x7/disable", "POST"),
@@ -309,7 +310,7 @@ fn nothing_but_the_table_resolves() -> Check {
 
 #[test]
 fn a_known_path_under_another_method_is_405_with_its_methods() -> Check {
-    assert_eq!(ALLOW.len(), 46 + PAGES.len() + 1);
+    assert_eq!(ALLOW.len(), 47 + PAGES.len() + 1);
     for &(path, allow) in ALLOW {
         let named: Vec<&str> = allow.split(", ").collect();
         for verb in VERBS {

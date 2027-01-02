@@ -30,12 +30,6 @@ pub(crate) fn spelt(text: &str) -> String {
     out
 }
 
-pub(crate) fn called(name: Option<&Name>) -> String {
-    name.map_or_else(String::new, |name| {
-        format!("&client_name={}", spelt(name.as_str()))
-    })
-}
-
 fn page(ticket: &Ticket) -> String {
     format!("{}#ticket={}", Page::Consent.path(), ticket.as_str())
 }

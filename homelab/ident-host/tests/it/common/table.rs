@@ -32,6 +32,7 @@ pub(crate) const TABLE: &[(Route, &str, &str)] = &[
     (Route::Consent, "POST", "/consent"),
     (Route::ConsentQuestion, "POST", "/consent/question"),
     (Route::SignOut, "POST", "/sign-out"),
+    (Route::SignOutQuestion, "POST", "/sign-out/question"),
     (Route::Users, "GET", "/admin/users"),
     (Route::Invite, "POST", "/admin/users"),
     (Route::User, "GET", "/admin/users/{id}"),

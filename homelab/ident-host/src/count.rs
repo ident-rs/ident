@@ -36,6 +36,7 @@ mod tests {
             Route::Consent,
             Route::ConsentQuestion,
             Route::SignOut,
+            Route::SignOutQuestion,
             Route::ConsentRevoke,
             Route::Logout,
             Route::SessionRevoke,

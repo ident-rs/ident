@@ -19,6 +19,7 @@ use ident_testkit::seeded;
 const ID: &str = "https://example.org";
 const JSON: &str = "application/json";
 const CONFIRM: &str = "/api/v1/sign-out";
+const QUESTION: &str = "/api/v1/sign-out/question";
 const OUT: &str = "https://app.example.org/out";
 const CLEARED: &str = "__Host-ident=; Path=/; Secure; HttpOnly; SameSite=Lax; Max-Age=0";
 const KEPT: &str = r#"{"signed_out":false}"#;
@@ -119,6 +120,17 @@ impl Site {
         self.send(resume_request(
             "POST",
             CONFIRM,
+            &[ID],
+            &[JSON],
+            body,
+            cookies,
+        )?)
+    }
+
+    fn question(&self, body: &str, cookies: &[String]) -> Result<Response<Vec<u8>>, String> {
+        self.send(resume_request(
+            "POST",
+            QUESTION,
             &[ID],
             &[JSON],
             body,
@@ -256,13 +268,27 @@ fn a_sign_out_without_proof_is_asked_on_the_page_and_a_no_keeps_the_session() ->
     assert!(kept() == before);
     assert_eq!(*site.rig.mem.counted.borrow(), []);
     let to = asked(&got)?;
-    assert_eq!(member(to, "client_id")?, "app");
-    assert_eq!(member(to, "client_name")?, "The notes");
+    assert!(!to.contains("&client_id="), "{to}");
+    assert!(!to.contains("&client_name="), "{to}");
     let carried = member(to, "request")?;
     assert_eq!(
         carried,
         "client_id=app&post_logout_redirect_uri=https%3A%2F%2Fapp.example.org%2Fout&state=s+1%26client_id%3Dx"
     );
+    let told = site.question(&format!(r#"{{"request":"{carried}"}}"#), &site.cookies())?;
+    assert_eq!(
+        shape(&told),
+        json(r#"{"client_id":"app","client_name":"The notes"}"#.to_owned())
+    );
+    assert!(site.alive()?);
+
+    let unknown = site.question(r#"{"request":"client_id=stranger"}"#, &site.cookies())?;
+    assert_eq!(shape(&unknown), json("{}".to_owned()));
+    let differ = site.question(
+        &format!(r#"{{"request":"id_token_hint={}&client_id=other"}}"#, site.hint),
+        &site.cookies(),
+    )?;
+    assert_eq!(shape(&differ), problem(400, REJECTED));
     assert!(site.alive()?);
 
     let no = site.confirm(&said(&carried, false), &site.cookies())?;
@@ -287,9 +313,15 @@ fn a_post_from_another_site_comes_without_the_cookie_and_is_asked() -> Check {
     let fields = format!("id_token_hint={}&post_logout_redirect_uri={OUT}", site.hint);
     let got = site.form(&fields, &[])?;
     let to = asked(&got)?;
+    assert!(!to.contains("&client_id="), "{to}");
     assert!(site.alive()?);
     let carried = member(to, "request")?;
-    assert_eq!(member(to, "client_id")?, "app");
+    let told = site.question(&format!(r#"{{"request":"{carried}"}}"#), &site.cookies())?;
+    assert_eq!(
+        shape(&told),
+        json(r#"{"client_id":"app","client_name":"The notes"}"#.to_owned())
+    );
+    assert!(site.alive()?, "inspecting a hinted sign-out keeps the session");
     let yes = site.confirm(&said(&carried, true), &site.cookies())?;
     ended(&yes, Some(OUT))?;
     assert!(!site.alive()?);

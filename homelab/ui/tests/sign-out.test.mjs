@@ -1,14 +1,11 @@
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
-import { join } from 'node:path';
 import { test } from 'node:test';
-import { askedOut, leaveOf, leaving } from '../script/leaving.ts';
-import { post, saysOf, states } from './single.mjs';
+import { askedOut, clientOf, leaveOf, leaving } from '../script/leaving.ts';
+import { drawing, opened, post, saysOf, states, wordsOf } from './single.mjs';
 
-const read = (file) => readFileSync(join(import.meta.dirname, '..', file), 'utf8');
 const PAGE = 'https://id.example/sign-out';
 const FIELDS = 'post_logout_redirect_uri=https%3A%2F%2Fapp.example%2Fout&state=a%26b+c';
-const HELD = `${PAGE}#request=${encodeURIComponent(FIELDS)}&client_id=notes-app`;
+const HELD = `${PAGE}#request=${encodeURIComponent(FIELDS)}`;
 const BACK = 'https://app.example/out?state=a%26b+c';
 
 const json = (body) => () => new Response(JSON.stringify(body));
@@ -20,7 +17,7 @@ const page = (t, answer, go = () => {}) => {
         seen.sent.push([method, path, body]);
         return answer();
     });
-    const press = leaving(leaveOf(HELD).request, {
+    const press = leaving(leaveOf(HELD), {
         request: post,
         here: () => PAGE,
         go: (to) => (seen.went.push(to), go()),
@@ -90,18 +87,54 @@ test('a browser that refuses to leave is signed out all the same', async (t) => 
     assert.deepEqual(seen.shown, ['sending', 'leaving', 'signed-out']);
 });
 
-test('the request is read as the host spells it, also one without a field or a known application', () => {
-    assert.deepEqual(leaveOf(HELD), { request: FIELDS, client: 'notes-app', name: '' });
-    assert.deepEqual(leaveOf(`${HELD}&client_name=The%20notes`), { request: FIELDS, client: 'notes-app', name: 'The notes' });
-    assert.deepEqual(leaveOf(`${PAGE}#request=state%3Dx`), { request: 'state=x', client: '', name: '' });
-    assert.deepEqual(leaveOf(`${PAGE}#request=`), { request: '', client: '', name: '' });
-    assert.deepEqual(leaveOf(`${PAGE}#request=a%3Db%26client_id%3Dother&client_id=%3Cimg%2Fsrc%3Dx%3E`), { request: 'a=b&client_id=other', client: '<img/src=x>', name: '' });
+test('only a bare request fragment is accepted, never client fields in the address', () => {
+    assert.equal(leaveOf(HELD), FIELDS);
+    assert.equal(leaveOf(`${PAGE}#request=state%3Dx`), 'state=x');
+    assert.equal(leaveOf(`${PAGE}#request=`), '');
+    const broken = ['', '#', '#request', '#client_id=a', '#client_id=a&request=b', '#request=%', '#request=%E0%A4%A', '#request=a%0Ab', '#request=a%20b', '#request=a=b', '#request=a&client_id=b', '#request=a&client_id=b&client_name=The%20notes', '#request=a&client_name=b', '#request=a&request=b', '#request=a&more=1', '#xrequest=a', '?request=a'];
+    for (const hash of broken) assert.equal(leaveOf(PAGE + hash), null, hash);
 });
 
-test('a fragment that is missing or broken anywhere is no request', () => {
-    const broken = ['', '#', '#request', '#client_id=a', '#client_id=a&request=b', '#request=%', '#request=%E0%A4%A', '#request=a%0Ab', '#request=a%20b', '#request=a=b', '#request=a&client_id=', '#request=a&client_name=b', '#request=a&client_id=b&client_name=%0A', '#request=a&client_id=%',
-        '#request=a&client_id=a%20b', '#request=a&client_id=%E2%80%AEapp', '#request=a&client_id=b&client_id=c', '#request=a&request=b', '#request=a&more=1', '#xrequest=a', '?request=a'];
-    for (const hash of broken) assert.equal(leaveOf(PAGE + hash), null, hash);
+test('the client details are read from the host answer', () => {
+    assert.deepEqual(clientOf({}), { client: '', name: '' });
+    assert.deepEqual(clientOf({ client_id: 'notes-app' }), { client: 'notes-app', name: '' });
+    assert.deepEqual(clientOf({ client_id: 'notes-app', client_name: 'The notes' }), { client: 'notes-app', name: 'The notes' });
+    assert.deepEqual(clientOf({ client_id: '<img/src=x>' }), { client: '<img/src=x>', name: '' });
+    for (const bad of [
+        null,
+        { client_id: '' },
+        { client_id: 'a b' },
+        { client_id: '\u202Eapp' },
+        { client_name: 'The notes' },
+        { client_id: 'notes-app', client_name: '' },
+        { client_id: 'notes-app', client_name: 'a\nb' },
+        { client_id: 'notes-app', client_name: 'n'.repeat(65) },
+    ]) {
+        assert.equal(clientOf(bad), null, JSON.stringify(bad));
+    }
+});
+
+test('the page asks the host which application asked, and refuses a rejected request', async (t) => {
+    const asked = [];
+    t.mock.method(globalThis, 'fetch', async (path, init = {}) => {
+        asked.push([init.method ?? 'GET', path, init.body]);
+        return json({ client_id: 'notes-app', client_name: 'The notes' })();
+    });
+    const { load } = opened(t, HELD);
+    const { draw } = await drawing('sign-out');
+    const one = await load(askedOut);
+    assert.deepEqual(asked, [['POST', '/api/v1/sign-out/question', JSON.stringify({ request: FIELDS })]]);
+    assert.match(wordsOf(draw(one.seen)), /The notes \(notes-app\) asks to sign you out\./);
+});
+
+test('a rejected sign-out request shows refused without offering to sign out', async (t) => {
+    t.mock.method(globalThis, 'fetch', problem('rejected', 400));
+    const { load } = opened(t, HELD);
+    const { draw } = await drawing('sign-out');
+    const one = await load(askedOut);
+    assert.equal(one.seen.said.state, 'refused');
+    assert.equal(one.seen.view, 'over');
+    assert.doesNotMatch(wordsOf(draw(one.seen)), /asks to sign you out/);
 });
 
 test('the page says each state but ready, and has two buttons that differ in name alone', async (t) => {

@@ -4,6 +4,7 @@ import type { Fields } from '../script/saying.ts';
 export const asked = { client: 'notes-app', name: 'The family notes' };
 
 export const fixtures = {
+    loading: {},
     ready: asked,
     sending: asked,
     leaving: {},

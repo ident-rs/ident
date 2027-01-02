@@ -174,6 +174,10 @@ const fn first_party(rest: &[&[u8]]) -> Entries {
             post: api(Route::SignOut),
             ..NONE
         },
+        [b"sign-out", b"question"] => Entries {
+            post: api(Route::SignOutQuestion),
+            ..NONE
+        },
         [b"admin", b"users"] => Entries {
             get: api(Route::Users),
             post: api(Route::Invite),
