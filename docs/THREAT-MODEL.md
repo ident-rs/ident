@@ -416,10 +416,16 @@ In the workspace, only a crate that depends on [`ident-expose`](../crates/ident-
 
 **Open:** a setting that swaps the compiler, a replaced tool or a stolen maintainer login.
 
-## Directory roster endpoint
+## Directory API endpoints
 
 ### Expose accounts via `GET /api/v1/directory/roster`
 
 Requires an `Authorization: Bearer <at+jwt>` signed by the deployment's own `AccessToken` key ring with `typ: at+jwt`, exact `iss`, `aud` equal to `<issuer>/api/v1/directory`, `scope` containing `directory:read`, `sub == client_id` (machine `client_credentials` tokens only; user tokens are refused with 403), and valid `exp`/`nbf`/`iat`. Returns `Cache-Control: no-store` and only `{username, name, email, active, groups}` (no secrets, sessions, credentials, or audit entries).
 
 **Open:** a compromised machine key can read the full user list until removed from `apps.json` and deployed (and its last token expires within five minutes).
+
+### Opt-in scoped group management (`groups:write`)
+
+`POST /api/v1/directory/groups`, `PATCH /api/v1/directory/groups/{name}`, `DELETE /api/v1/directory/groups/{name}`, and `PUT /api/v1/directory/memberships/{username}` use the same machine-only `at+jwt` verification and additionally require `scope` to contain `groups:write` (never granted unless explicitly declared in `apps.json`). They cannot touch admin roles, recovery links, email vouching, account standing/deletion, sessions, or credentials. Every mutation writes an audit entry attributed to the machine `client_id` before applying.
+
+**Open:** a compromised `groups:write` machine key can alter groups and memberships (including access to group-gated applications) until removed from `apps.json` and deployed (and its last token expires within five minutes).

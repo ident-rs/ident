@@ -129,4 +129,69 @@ impl Core {
             },
         ))
     }
+
+    /// Reads an account's groups without a session, for machine-scoped group sync only.
+    pub fn account_groups(account: &AccountId, now: UnixTime) -> Step<Verdict<Groups>> {
+        let key = Key::Identity(account.clone());
+        let (domain, keys) = (Domain::Account(account.clone()), vec![key.clone()]);
+        Step::Load(Load::new(domain, keys, now, contended, move |rows, _| {
+            done(match read(rows, &key, identity_of) {
+                Read::Held((_, held)) => Ok(held.groups.clone()),
+                Read::Absent => Err(Refusal::Missing),
+                Read::Unreadable => Err(Refusal::Unavailable),
+            })
+        }))
+    }
+
+    /// Sets an account's groups without a user session, guarded by `from`.
+    /// No route may reach this before verifying a scoped machine token and auditing.
+    pub fn set_account_groups(
+        account: &AccountId,
+        from: Groups,
+        groups: Groups,
+        now: UnixTime,
+    ) -> Step<Verdict<()>> {
+        let (owner, domain) = (account.clone(), Domain::Account(account.clone()));
+        let key = Key::Identity(account.clone());
+        let keys = vec![
+            key.clone(),
+            Key::AuditHead(account.clone()),
+            Key::Untold(account.clone()),
+        ];
+        Step::Load(Load::new(
+            domain.clone(),
+            keys,
+            now,
+            contended,
+            move |rows, mut e| {
+                let (row, identity) = match read(rows, &key, identity_of) {
+                    Read::Held(held) => held,
+                    Read::Absent => return done(Err(Refusal::Missing)),
+                    Read::Unreadable => return done(Err(Refusal::Unavailable)),
+                };
+                if identity.groups == groups {
+                    return done(Ok(()));
+                }
+                if identity.groups != from {
+                    return done(Err(Refusal::Changed));
+                }
+                let changed = Record::from_row(Row::Identity(Identity {
+                    groups: groups.clone(),
+                    ..identity.clone()
+                }));
+                let builder = Effect::builder(&mut e).update(key.clone(), row, changed, None);
+                let by = By {
+                    lost: Some(UntoldRow::default()),
+                    ..By::default()
+                };
+                let builder = append_by(builder, rows, &owner, by, now, AuditEvent::GroupsChanged);
+                let Some(builder) = builder else {
+                    return done(Err(Refusal::Unavailable));
+                };
+                put(domain.clone(), Some(builder), || {
+                    Step::Done(finished(Ok(())))
+                })
+            },
+        ))
+    }
 }

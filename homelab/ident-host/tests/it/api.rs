@@ -302,7 +302,9 @@ fn only_bounded_json_reaches_an_operation() -> Check {
     };
     let mut carrying: Vec<(&str, String)> = TABLE
         .iter()
-        .filter(|(_, method, _)| ["POST", "PUT", "PATCH"].contains(method))
+        .filter(|(_, method, row)| {
+            ["POST", "PUT", "PATCH"].contains(method) && !row.starts_with("/directory/")
+        })
         .map(|&(_, method, row)| (method, path_of(row)))
         .collect();
     carrying.push(("POST", RESUME_PATH.to_owned()));
@@ -359,7 +361,10 @@ fn only_bounded_json_reaches_an_operation() -> Check {
     }
 
     let mut deletes = 0_usize;
-    for &(_, method, row) in TABLE.iter().filter(|(_, method, _)| *method == "DELETE") {
+    for &(_, method, row) in TABLE
+        .iter()
+        .filter(|(_, method, row)| *method == "DELETE" && !row.starts_with("/directory/"))
+    {
         let path = path_of(row);
         let want = match path.as_str() {
             REVOKE

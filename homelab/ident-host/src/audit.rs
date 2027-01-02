@@ -73,6 +73,7 @@ enum Actor {
     Administrator,
     Person,
     Operator,
+    Machine,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -86,6 +87,8 @@ pub(crate) struct Who {
     session: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     browser: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    client_id: Option<String>,
 }
 
 fn named(browser: Option<&BrowserName>) -> Option<String> {
@@ -99,7 +102,19 @@ impl Who {
         username: None,
         session: None,
         browser: None,
+        client_id: None,
     };
+
+    pub(crate) fn machine(client_id: &str) -> Self {
+        Self {
+            kind: Actor::Machine,
+            id: None,
+            username: None,
+            session: None,
+            browser: None,
+            client_id: Some(client_id.to_owned()),
+        }
+    }
 
     pub(crate) fn person(
         id: &AccountId,
@@ -112,6 +127,7 @@ impl Who {
             username: Some(username.as_str().to_owned()),
             session: None,
             browser: named(browser),
+            client_id: None,
         }
     }
 
@@ -122,6 +138,7 @@ impl Who {
             username: Some(who.username().as_str().to_owned()),
             session: Some(who.session().to_string()),
             browser: named(who.browser()),
+            client_id: None,
         }
     }
 
@@ -131,7 +148,7 @@ impl Who {
         let id = AccountId::parse(self.id.as_deref()?).ok()?;
         let most = match self.kind {
             Actor::Administrator => MAX_A_DAY,
-            Actor::Person | Actor::Operator => MAX_A_DAY * 2,
+            Actor::Person | Actor::Operator | Actor::Machine => MAX_A_DAY * 2,
         };
         Some((id, most))
     }

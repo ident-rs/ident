@@ -9,6 +9,7 @@ pub(crate) enum Hand {
     Health,
     Backup,
     Read(Route),
+    Machine(Route),
     Posted(Post),
     Outside,
 }
@@ -58,6 +59,12 @@ pub(crate) const fn hand(target: &Target) -> Hand {
             | Route::History
             | Route::DirectoryRoster),
         ) => Hand::Read(*route),
+        Target::Api(
+            route @ (Route::DirectoryGroupMake
+            | Route::DirectoryGroupRename
+            | Route::DirectoryGroupRemove
+            | Route::DirectorySetMemberships),
+        ) => Hand::Machine(*route),
         Target::Api(route) => Hand::Posted(Post::Route(*route)),
         Target::Resume => Hand::Posted(Post::Resume),
         Target::Outside => Hand::Outside,

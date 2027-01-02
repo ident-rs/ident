@@ -350,6 +350,19 @@ const fn first_party(rest: &[&[u8]]) -> Entries {
             get: api(Route::DirectoryRoster),
             ..NONE
         },
+        [b"directory", b"groups"] => Entries {
+            post: api(Route::DirectoryGroupMake),
+            ..NONE
+        },
+        [b"directory", b"groups", [_, ..]] => Entries {
+            patch: api(Route::DirectoryGroupRename),
+            delete: api(Route::DirectoryGroupRemove),
+            ..NONE
+        },
+        [b"directory", b"memberships", [_, ..]] => Entries {
+            put: api(Route::DirectorySetMemberships),
+            ..NONE
+        },
         _ => NONE,
     }
 }

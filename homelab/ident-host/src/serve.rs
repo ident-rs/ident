@@ -263,7 +263,11 @@ async fn first_party<S: Shell>(
             | Route::Untold
             | Route::Messages
             | Route::History
-            | Route::DirectoryRoster,
+            | Route::DirectoryRoster
+            | Route::DirectoryGroupMake
+            | Route::DirectoryGroupRename
+            | Route::DirectoryGroupRemove
+            | Route::DirectorySetMemberships,
         ) => unsupported(),
     }
 }
@@ -349,6 +353,22 @@ async fn answer<S: Shell>(
             (None, Route::Consents) => consents(shell, core, &deployment.clients, &request).await,
             (None, Route::DirectoryRoster) => {
                 directory::roster(shell, core, deployment, &request).await
+            }
+            (None, _) => unsupported(),
+        },
+        Hand::Machine(route) => match (over(shell, Some(route.limit())).await, route) {
+            (Some(refusal), _) => refusal,
+            (None, Route::DirectoryGroupMake) => {
+                directory::group_make(shell, deployment, &request).await
+            }
+            (None, Route::DirectoryGroupRename) => {
+                directory::group_rename(shell, deployment, &request).await
+            }
+            (None, Route::DirectoryGroupRemove) => {
+                directory::group_remove(shell, deployment, &request).await
+            }
+            (None, Route::DirectorySetMemberships) => {
+                directory::set_memberships(shell, deployment, &request).await
             }
             (None, _) => unsupported(),
         },
