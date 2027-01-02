@@ -512,16 +512,18 @@ impl SecretJwk {
     }
 
     pub fn public(&self) -> Option<Jwk> {
-        let bits = match self.meta.use_name {
-            Some("sig") => SIGN + VERIFY,
-            Some(_) => ENC,
-            None => u8::MAX,
+        let (use_name, bits) = match (self.meta.use_name, self.meta.usage.0) {
+            (Some("sig"), _) => (Some("sig"), SIGN + VERIFY),
+            (Some(name), _) => (Some(name), ENC),
+            (None, ENC) => (Some("enc"), ENC),
+            (None, _) => (None, u8::MAX),
         };
         match self.material {
             Private::Oct(_) => None,
             _ => Some(Jwk {
                 meta: Meta {
                     usage: Usage(bits),
+                    use_name,
                     ops: Vec::new(),
                     ..self.meta.clone()
                 },

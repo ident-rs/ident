@@ -199,6 +199,48 @@ fn the_public_half_keeps_use_and_drops_key_ops() {
     );
 }
 
+#[test]
+fn the_public_half_of_an_encryption_only_key_ops_key_verifies_nothing() {
+    use crate::{AnyVerifyKey, Es256, SigningAlg};
+    let ec = ec_private();
+    for op in [
+        "encrypt",
+        "decrypt",
+        "wrapKey",
+        "unwrapKey",
+        "deriveKey",
+        "deriveBits",
+    ] {
+        let ops = format!("[\"{op}\"]");
+        let public = SecretJwk::decode(text(&with(&ec, "key_ops", &ops)).as_bytes())
+            .ok()
+            .and_then(|s| s.public());
+        assert_eq!(
+            public
+                .as_ref()
+                .map(|p| (p.meta.usage.0, p.meta.ops.len(), p.meta.use_name)),
+            Some((ENC, 0, Some("enc"))),
+            "{op}"
+        );
+        let verified = public
+            .as_ref()
+            .map(|p| p.verify_key::<Es256>().err().map(|e| e.kind()));
+        assert_eq!(verified, Some(Some(ErrorKind::KeyUse)), "{op}");
+        let any = public.as_ref().map(|p| {
+            AnyVerifyKey::from_jwk_for(p, SigningAlg::Es256)
+                .err()
+                .map(|e| e.kind())
+        });
+        assert_eq!(any, Some(Some(ErrorKind::KeyUse)), "{op}");
+        let round_trip = public
+            .as_ref()
+            .and_then(|p| serde_json::to_string(p).ok())
+            .and_then(|json| Jwk::decode(json.as_bytes()).ok())
+            .map(|p| p.verify_key::<Es256>().err().map(|e| e.kind()));
+        assert_eq!(round_trip, Some(Some(ErrorKind::KeyUse)), "{op}");
+    }
+}
+
 #[cfg(feature = "es512")]
 #[test]
 fn p521_keys_decode() {
