@@ -12,6 +12,7 @@ use serde_json::value::RawValue;
 use crate::apps::{inspect_configured, plan_or_write_app_change};
 use crate::client::{
     Roster, acquire_write_token, create_group, fetch_roster, remove_group, set_memberships,
+    validate_group_name, validate_username,
 };
 use crate::config::Config;
 use crate::{Error, ErrorKind};
@@ -209,9 +210,7 @@ pub fn compute_group_plan(
 
     let mut to_create = Vec::new();
     for g in create_groups {
-        if g.is_empty() {
-            return Err(Error::new(ErrorKind::Validation, "empty group name"));
-        }
+        validate_group_name(g)?;
         if !existing_groups.contains(g) && !to_create.contains(g) {
             to_create.push(g.clone());
         }
@@ -220,9 +219,7 @@ pub fn compute_group_plan(
 
     let mut to_remove = Vec::new();
     for g in remove_groups {
-        if g.is_empty() {
-            return Err(Error::new(ErrorKind::Validation, "empty group name"));
-        }
+        validate_group_name(g)?;
         if !to_remove.contains(g) {
             to_remove.push(g.clone());
         }
@@ -231,12 +228,16 @@ pub fn compute_group_plan(
 
     let mut membership_changes = Vec::new();
     for (username, desired_raw) in memberships {
+        validate_username(username)?;
         let Some(current) = user_map.get(username.as_str()) else {
             return Err(Error::new(
                 ErrorKind::Validation,
                 format!("unknown user in roster: {username}"),
             ));
         };
+        for g in desired_raw {
+            validate_group_name(g)?;
+        }
         let mut desired = desired_raw.clone();
         desired.sort();
         desired.dedup();
@@ -496,6 +497,21 @@ pub fn run_stdio<R: BufRead, W: Write>(
         if read == 0 {
             break;
         }
+        let trimmed_len = buf
+            .strip_suffix(b"\n")
+            .unwrap_or(&buf)
+            .strip_suffix(b"\r")
+            .unwrap_or(buf.strip_suffix(b"\n").unwrap_or(&buf))
+            .len();
+        if read > buf.len() || trimmed_len > MAX_RPC_LINE_BYTES {
+            let err = rpc_error_null(-32600, "request line too large");
+            writeln!(writer, "{err}")
+                .map_err(|e| Error::new(ErrorKind::Io, format!("stdout write failed: {e}")))?;
+            writer
+                .flush()
+                .map_err(|e| Error::new(ErrorKind::Io, format!("stdout flush failed: {e}")))?;
+            continue;
+        }
         let line = match core::str::from_utf8(&buf) {
             Ok(s) => s,
             Err(_) => {
@@ -534,23 +550,23 @@ fn read_bounded_line<R: BufRead>(
         }
         if let Some(pos) = avail.iter().position(|b| *b == b'\n') {
             let take = pos.saturating_add(1);
-            if total.saturating_add(take) <= max_bytes
-                && let Some(slice) = avail.get(..take)
-            {
-                out.extend_from_slice(slice);
+            if out.len() < max_bytes {
+                let keep = take.min(max_bytes.saturating_sub(out.len()));
+                if let Some(slice) = avail.get(..keep) {
+                    out.extend_from_slice(slice);
+                }
             }
             reader.consume(take);
             return Ok(total.saturating_add(take));
         }
         let len = avail.len();
-        if total.saturating_add(len) <= max_bytes {
-            out.extend_from_slice(avail);
+        if out.len() < max_bytes {
+            let keep = len.min(max_bytes.saturating_sub(out.len()));
+            if let Some(slice) = avail.get(..keep) {
+                out.extend_from_slice(slice);
+            }
         }
         reader.consume(len);
         total = total.saturating_add(len);
-        if total > max_bytes {
-            // Drain remainder of oversized line so the stream stays synchronized.
-            continue;
-        }
     }
 }

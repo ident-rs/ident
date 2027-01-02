@@ -19,6 +19,7 @@ pub use server::{McpServer, run_stdio};
 pub enum ErrorKind {
     Config,
     Io,
+    NotFound,
     Tls,
     Auth,
     Forbidden,

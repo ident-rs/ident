@@ -359,19 +359,42 @@ fn fetch_token(cfg: &Config, scope: &str) -> Result<Zeroizing<String>, Error> {
     Ok(Zeroizing::new(reply.access_token))
 }
 
-fn validate_path_segment(segment: &str, label: &str) -> Result<(), Error> {
-    if segment.is_empty()
-        || segment.len() > 64
-        || !segment.bytes().all(|b| {
-            b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-' || b == b'_' || b == b'.'
-        })
-    {
-        return Err(Error::new(
-            ErrorKind::Validation,
-            format!("invalid {label}"),
-        ));
+pub fn validate_group_name(name: &str) -> Result<(), Error> {
+    if name.len() > 32 {
+        return Err(Error::new(ErrorKind::Validation, "invalid group name"));
     }
-    Ok(())
+    match name.as_bytes().split_first() {
+        Some((first, tail))
+            if first.is_ascii_lowercase()
+                && tail
+                    .iter()
+                    .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || *b == b'-') =>
+        {
+            Ok(())
+        }
+        _ => Err(Error::new(ErrorKind::Validation, "invalid group name")),
+    }
+}
+
+pub fn validate_username(name: &str) -> Result<(), Error> {
+    if name.len() > 32 || name.ends_with('.') || name.contains("..") {
+        return Err(Error::new(ErrorKind::Validation, "invalid username"));
+    }
+    match name.as_bytes().split_first() {
+        Some((first, tail))
+            if first.is_ascii_lowercase()
+                && tail.iter().all(|b| {
+                    b.is_ascii_lowercase()
+                        || b.is_ascii_digit()
+                        || *b == b'-'
+                        || *b == b'_'
+                        || *b == b'.'
+                }) =>
+        {
+            Ok(())
+        }
+        _ => Err(Error::new(ErrorKind::Validation, "invalid username")),
+    }
 }
 
 fn map_status_err(status: u16, body: &[u8]) -> Error {
@@ -416,7 +439,7 @@ pub fn acquire_write_token(cfg: &Config) -> Result<Zeroizing<String>, Error> {
 
 /// Creates a group via `POST /api/v1/directory/groups`.
 pub fn create_group(cfg: &Config, token: &str, name: &str) -> Result<(), Error> {
-    validate_path_segment(name, "group name")?;
+    validate_group_name(name)?;
     let payload = serde_json::to_vec(&GroupNameBody { name })
         .map_err(|_| Error::new(ErrorKind::Malformed, "failed to encode group body"))?;
     let auth = Zeroizing::new(format!("Bearer {token}"));
@@ -439,7 +462,7 @@ pub fn create_group(cfg: &Config, token: &str, name: &str) -> Result<(), Error> 
 
 /// Removes a group via `DELETE /api/v1/directory/groups/{name}`.
 pub fn remove_group(cfg: &Config, token: &str, name: &str) -> Result<(), Error> {
-    validate_path_segment(name, "group name")?;
+    validate_group_name(name)?;
     let path = format!("{GROUPS_PATH}/{name}");
     let auth = Zeroizing::new(format!("Bearer {token}"));
     let (status, body) = https_request(
@@ -463,9 +486,9 @@ pub fn set_memberships(
     username: &str,
     groups: &[String],
 ) -> Result<(), Error> {
-    validate_path_segment(username, "username")?;
+    validate_username(username)?;
     for g in groups {
-        validate_path_segment(g, "group name")?;
+        validate_group_name(g)?;
     }
     let path = format!("{MEMBERSHIPS_PATH}/{username}");
     let payload = serde_json::to_vec(&MembershipsBody { groups })

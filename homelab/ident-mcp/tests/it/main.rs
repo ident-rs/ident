@@ -691,3 +691,122 @@ fn apply_fails_closed_on_readonly_token_and_when_disabled() -> Check {
     let _ = fs::remove_dir_all(&dir);
     Ok(())
 }
+
+#[expect(
+    clippy::disallowed_methods,
+    reason = "regression test verifies stdio framing, atomic writes, and identifier rules"
+)]
+#[test]
+fn stdio_framing_atomic_write_and_name_validation() -> Check {
+    use ident_mcp::apps::atomic_write_0600;
+    use ident_mcp::client::{Roster, RosterUser, validate_group_name, validate_username};
+    use ident_mcp::server::{MAX_RPC_LINE_BYTES, compute_group_plan};
+    use std::io::BufReader;
+
+    let dir = temp_dir("bounds")?;
+    let apps_path = dir.join("apps.tmp");
+    let cfg = Config {
+        issuer: "https://localhost".to_owned(),
+        client_id: "mcp-config".to_owned(),
+        kid: "k1".to_owned(),
+        signing_key: SigningKey::from_bytes(&[0x33; 32]),
+        apps_path: apps_path.clone(),
+        directory_config_path: None,
+        ca_roots: RootCertStore::empty(),
+        allow_groups_write: false,
+        connect_addr: None,
+        server_name: None,
+    };
+    let server = McpServer::new(cfg);
+
+    // 1. Valid exact MAX_RPC_LINE_BYTES line + '\n' via 8,192-byte BufReader.
+    let prefix = r#"{"jsonrpc":"2.0","id":1,"method":"ping"}"#;
+    let mut exact = String::from(prefix);
+    exact.push_str(&" ".repeat(MAX_RPC_LINE_BYTES - prefix.len()));
+    exact.push('\n');
+    assert_eq!(exact.len(), MAX_RPC_LINE_BYTES + 1);
+
+    // 2. Oversized line whose prefix is valid JSON followed by whitespace + '\n'.
+    let mut oversized = String::from(r#"{"jsonrpc":"2.0","id":2,"method":"ping"}"#);
+    oversized.push_str(&" ".repeat(MAX_RPC_LINE_BYTES + 100 - oversized.len()));
+    oversized.push('\n');
+
+    let mut input = exact;
+    input.push_str(&oversized);
+    let mut output = Vec::new();
+    let reader = BufReader::with_capacity(8_192, Cursor::new(input.as_bytes()));
+    run_stdio(&server, reader, &mut output).map_err(|e| e.to_string())?;
+    let text = String::from_utf8(output).map_err(|e| e.to_string())?;
+    let lines: Vec<&str> = text.lines().collect();
+    assert_eq!(lines.len(), 2);
+    assert!(lines.first().is_some_and(|l| l.contains(r#""result":{}"#)));
+    assert!(
+        lines
+            .get(1)
+            .is_some_and(|l| l.contains("-32600") && l.contains("request line too large"))
+    );
+
+    // 3. Atomic write works when target itself ends in .tmp and enforces 0600 mode.
+    fs::write(&apps_path, b"old").map_err(|e| e.to_string())?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        fs::set_permissions(&apps_path, fs::Permissions::from_mode(0o644))
+            .map_err(|e| e.to_string())?;
+    }
+    atomic_write_0600(&apps_path, b"new").map_err(|e| e.to_string())?;
+    assert_eq!(
+        fs::read_to_string(&apps_path).map_err(|e| e.to_string())?,
+        "new"
+    );
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        let mode = fs::metadata(&apps_path)
+            .map_err(|e| e.to_string())?
+            .permissions()
+            .mode()
+            & 0o777;
+        assert_eq!(mode, 0o600);
+    }
+
+    // 4. Group & username validation rejects dot segments and malformed names.
+    for bad in [
+        "",
+        ".",
+        "..",
+        "BAD",
+        "has space",
+        "a_b",
+        "a.b",
+        &"a".repeat(33),
+    ] {
+        assert!(
+            validate_group_name(bad).is_err(),
+            "expected invalid group: {bad}"
+        );
+    }
+    for bad in ["", ".", "..", "a..b", "a.", "BAD", "1user", &"a".repeat(33)] {
+        assert!(
+            validate_username(bad).is_err(),
+            "expected invalid user: {bad}"
+        );
+    }
+    assert!(validate_group_name("ops-team-1").is_ok());
+    assert!(validate_username("alice.smith_1").is_ok());
+
+    let roster = Roster {
+        users: vec![RosterUser {
+            username: "ada".to_owned(),
+            name: "Ada".to_owned(),
+            email: "ada@example.org".to_owned(),
+            active: true,
+            groups: vec!["staff".to_owned()],
+        }],
+    };
+    assert!(compute_group_plan(&roster, &["..".to_owned()], &[], &BTreeMap::new()).is_err());
+    assert!(compute_group_plan(&roster, &[], &["BAD".to_owned()], &BTreeMap::new()).is_err());
+
+    let _ = fs::remove_dir_all(&dir);
+    Ok(())
+}

@@ -330,10 +330,6 @@ pub fn line_diff(before: &str, after: &str) -> String {
 
 /// Validates a proposed `apps.json`, computes diff against configured `apps_path`, and writes
 /// atomically (`0600` temp + `sync_all` + `rename`) ONLY when `write == true`.
-#[expect(
-    clippy::disallowed_methods,
-    reason = "shell reads configured apps.json to diff before optional atomic write"
-)]
 pub fn plan_or_write_app_change(
     apps_path: &Path,
     issuer: &str,
@@ -356,15 +352,10 @@ pub fn plan_or_write_app_change(
         });
     }
 
-    let current = match fs::read_to_string(apps_path) {
+    let current = match read_bounded(apps_path, MAX_LIST_BYTES) {
         Ok(s) => s,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
-        Err(e) => {
-            return Err(Error::new(
-                ErrorKind::Io,
-                format!("cannot read apps.json: {e}"),
-            ));
-        }
+        Err(err) if err.kind() == ErrorKind::NotFound => String::new(),
+        Err(err) => return Err(err),
     };
     let changed = current != proposed;
     let diff = line_diff(&current, proposed);
@@ -389,8 +380,14 @@ pub fn plan_or_write_app_change(
     reason = "shell reads configured local JSON file within size limit"
 )]
 fn read_bounded(path: &Path, max_bytes: usize) -> Result<String, Error> {
-    let bytes =
-        fs::read(path).map_err(|e| Error::new(ErrorKind::Io, format!("cannot read file: {e}")))?;
+    let bytes = fs::read(path).map_err(|e| {
+        let kind = if e.kind() == std::io::ErrorKind::NotFound {
+            ErrorKind::NotFound
+        } else {
+            ErrorKind::Io
+        };
+        Error::new(kind, format!("cannot read file: {e}"))
+    })?;
     if bytes.len() > max_bytes {
         return Err(Error::new(ErrorKind::TooLarge, "file exceeds size limit"));
     }
@@ -400,18 +397,41 @@ fn read_bounded(path: &Path, max_bytes: usize) -> Result<String, Error> {
 
 #[expect(
     clippy::disallowed_methods,
-    reason = "shell persists validated apps.json atomically via 0600 temp file + sync_all + rename"
+    reason = "native MCP shell generates random suffix for atomic temp file name"
+)]
+fn random_hex_suffix() -> Result<String, Error> {
+    let mut raw = [0u8; 8];
+    getrandom::fill(&mut raw)
+        .map_err(|_| Error::new(ErrorKind::Io, "failed to generate temp file suffix"))?;
+    let mut out = String::with_capacity(16);
+    for b in raw {
+        out.push_str(&format!("{b:02x}"));
+    }
+    Ok(out)
+}
+
+#[expect(
+    clippy::disallowed_methods,
+    reason = "shell persists validated apps.json atomically via unique 0600 temp file + sync_all + rename"
 )]
 pub fn atomic_write_0600(path: &Path, contents: &[u8]) -> Result<(), Error> {
-    if let Some(parent) = path.parent()
-        && !parent.as_os_str().is_empty()
-    {
+    let parent = match path.parent() {
+        Some(p) if !p.as_os_str().is_empty() => p,
+        _ => Path::new("."),
+    };
+    if !parent.as_os_str().is_empty() && parent != Path::new(".") {
         fs::create_dir_all(parent)
             .map_err(|e| Error::new(ErrorKind::Io, format!("cannot create parent dir: {e}")))?;
     }
-    let tmp = path.with_extension("tmp");
+    let file_name = path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .ok_or_else(|| Error::new(ErrorKind::Validation, "invalid destination file name"))?;
+    let suffix = random_hex_suffix()?;
+    let tmp = parent.join(format!(".{file_name}.tmp.{suffix}"));
+
     let mut opts = OpenOptions::new();
-    opts.write(true).create(true).truncate(true);
+    opts.write(true).create_new(true);
     #[cfg(unix)]
     {
         use std::os::unix::fs::OpenOptionsExt as _;
@@ -420,12 +440,32 @@ pub fn atomic_write_0600(path: &Path, contents: &[u8]) -> Result<(), Error> {
     let mut file: File = opts
         .open(&tmp)
         .map_err(|e| Error::new(ErrorKind::Io, format!("cannot create temp file: {e}")))?;
-    file.write_all(contents)
-        .map_err(|e| Error::new(ErrorKind::Io, format!("cannot write temp file: {e}")))?;
-    file.sync_all()
-        .map_err(|e| Error::new(ErrorKind::Io, format!("cannot sync temp file: {e}")))?;
+    let write_res = (|| -> Result<(), Error> {
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            file.set_permissions(fs::Permissions::from_mode(0o600))
+                .map_err(|e| {
+                    Error::new(ErrorKind::Io, format!("cannot set temp file mode: {e}"))
+                })?;
+        }
+        file.write_all(contents)
+            .map_err(|e| Error::new(ErrorKind::Io, format!("cannot write temp file: {e}")))?;
+        file.sync_all()
+            .map_err(|e| Error::new(ErrorKind::Io, format!("cannot sync temp file: {e}")))?;
+        Ok(())
+    })();
     drop(file);
-    fs::rename(&tmp, path)
-        .map_err(|e| Error::new(ErrorKind::Io, format!("cannot rename temp file: {e}")))?;
+    if let Err(err) = write_res {
+        let _ = fs::remove_file(&tmp);
+        return Err(err);
+    }
+    if let Err(e) = fs::rename(&tmp, path) {
+        let _ = fs::remove_file(&tmp);
+        return Err(Error::new(
+            ErrorKind::Io,
+            format!("cannot rename temp file: {e}"),
+        ));
+    }
     Ok(())
 }
