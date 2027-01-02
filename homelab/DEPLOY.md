@@ -43,6 +43,7 @@ The command reaches your account with a token. [Make one](https://dash.cloudflar
 | Account | Workers R2 Storage | Edit |
 | Account | Email Sending | Edit *(only if you want deploy to set up and remove the mail domain)* |
 | Zone | Workers Routes | Edit |
+| Zone | DNS | Edit *(optional: lets deploy and take-away also remove the `_dmarc` record Cloudflare auto-creates for a new mail domain)* |
 
 Cloudflare's template "Edit Cloudflare Workers" lacks Queues. Whoever has the token can replace or delete the deployment, so give it an end and keep it like a password.
 
@@ -103,9 +104,9 @@ Each member is the flag of that name, with `_` for `-`; `./ident cloudflare depl
 
 Without mail, you hand over each invitation and recovery link yourself, and nobody is told of a recovery, a changed address or a sign-in from a new browser. Some applications refuse a person whose address is not confirmed: an administrator confirms it under People, Account.
 
-Run `./ident cloudflare deploy --mail-from signin@id.example.org` and send yourself an invitation as a test. If the token has `Account, Email Sending: Edit` and the sender's domain is not onboarded yet, the command previews the missing DNS records, stops on any conflict with existing mail records, and sets up the domain after you confirm (at the apex of a domain, `--yes` alone is not enough, since SPF and DMARC there concern all mail of the domain). A domain that is already in Email Sending, enabled or disabled, is left as it is and never marked for removal. Without that permission, onboard the sender's domain yourself in the dashboard under Compute, Email Service, Email Sending first.
+Run `./ident cloudflare deploy --mail-from signin@id.example.org` and send yourself an invitation as a test. `./ident cloudflare dns-check` checks the mail domain's Email Sending status and DNS records without changing anything (add `--domain mail.example.org` to check another domain). If the token has `Account, Email Sending: Edit` and the sender's domain is not onboarded yet, the command previews the missing DNS records, stops on any conflict with existing mail records, and sets up the domain after you confirm (at the apex of a domain, `--yes` alone is not enough, since SPF and DMARC there concern all mail of the domain). A domain that is already in Email Sending, enabled or disabled, is left as it is and never marked for removal. Without that permission, onboard the sender's domain yourself in the dashboard under Compute, Email Service, Email Sending first.
 
-`--mail-from none` turns mail off; both `--mail-from none` and `take-away` remove a mail domain that this command made (which may also remove pre-existing DNS records that fit, such as a DMARC record), and leave one that was already there or whose setup did not finish recording its id. Setting up the first mail domain of a zone also switches Email Sending on for that zone; removing the domain later does not switch that zone setting off.
+`--mail-from none` turns mail off; both `--mail-from none` and `take-away` remove a mail domain that this command made, and leave one that was already there or whose setup did not finish recording its id. When a new mail domain has no `_dmarc` record beforehand, Cloudflare auto-creates `TXT _dmarc.<domain> "v=DMARC1; p=reject;"` and leaves it behind on delete (while leaving a pre-existing DMARC record intact). When the token also has `Zone, DNS: Edit`, `--mail-from none` and `take-away` remove that auto-created record only if it was absent beforehand and still holds Cloudflare's exact default; a pre-existing or edited DMARC record is never deleted. Setting up the first mail domain of a zone also switches Email Sending on for that zone; removing the domain later does not switch that zone setting off.
 
 ### Passwords
 

@@ -422,6 +422,10 @@ fn help_and_the_version_are_told_without_an_account_and_run_nothing() -> Check {
             "usage: ident cloudflare restore",
         ),
         ("cloudflare status --help", "usage: ident cloudflare status"),
+        (
+            "cloudflare dns-check --help",
+            "usage: ident cloudflare dns-check",
+        ),
     ] {
         let mut machine = founded()?;
         machine.said.clear();

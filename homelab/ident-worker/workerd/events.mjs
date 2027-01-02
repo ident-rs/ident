@@ -231,6 +231,23 @@ for (const how of [{ lines: 1 }, { answers: 2 }]) {
 }
 row("an_error_of_javascript_is_answered_with_an_id_and_a_line_too", same(thrown, [[500, true, 1, 200], [500, true, 1, 200]]), JSON.stringify(thrown));
 
+const lateMade = await drive.frame("8", 1, secs(), "never", "eight");
+await drive.apply("8", lateMade);
+const lateBefore = await drive.row("8", 1, secs());
+const queuedBefore = (await queued()).length;
+const lateAsked = good("the late purge", await send("/followups/purge/8", {}, HAND)).body;
+const lateSent = (await queued()).slice(queuedBefore);
+const latePurge = Buffer.concat([Buffer.from([2]), Buffer.from(lateMade.at.split("/")[1], "base64url")]);
+const expiredPurge = await deliver([message("p-late", seal(latePurge, { at: now - 90_000 }))]);
+const stillThere = await drive.row("8", 1, secs());
+const sweptLate = await event(cron, now);
+const lateAfter = await drive.row("8", 1, secs());
+row(
+  "a_purge_lost_after_a_day_is_carried_out_by_the_sweep",
+  lateAsked === "Ok(())" && lateSent.length === 1 && same(expiredPurge, answer(["p-late"])) && sweptLate === "ok" && same([lateBefore, stillThere, lateAfter], ["1 eight", "1 eight", "none"]),
+  JSON.stringify([lateAsked, lateSent.length, expiredPurge, sweptLate, lateBefore, stillThere, lateAfter]),
+);
+
 const log = site.log();
 const forms = bodies.flatMap((body) => [body, Buffer.from(body, "base64url").toString("base64"), Buffer.from(body, "base64url").toString("hex")]);
 const leaked = [...tokens, "@example.com", "gate@example.org", ...Object.values(secrets), ...forms].filter((text) => log.includes(text));

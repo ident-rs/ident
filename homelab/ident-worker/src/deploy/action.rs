@@ -9,9 +9,10 @@ use crate::machine::Machine;
 
 const PLATFORMS: [&str; 1] = [PLATFORM];
 
-const ACTIONS: [&str; 8] = [
+const ACTIONS: [&str; 9] = [
     "deploy",
     "status",
+    "dns-check",
     "backup",
     "link",
     "rotate",
@@ -24,6 +25,7 @@ const HELP: &str = "\
 usage: ident cloudflare ACTION [flags]
   deploy       makes a deployment, or updates it
   status       says what runs, whether it answers and when the last backup was made; changes nothing
+  dns-check    checks the DNS records of the mail domain; changes nothing
   backup       copies the last backup to this computer, and with --now makes one first
   link         makes a sign-in link for an administrator who has lost everything
   rotate       replaces the key-encryption key or the pepper
@@ -53,7 +55,7 @@ pub(crate) enum Action {
 fn usage(action: &str) -> Option<&'static str> {
     Some(match action {
         "deploy" => USAGE,
-        "status" | "backup" | "link" | "replace-key" | "rotate" => operate::USAGE,
+        "status" | "dns-check" | "backup" | "link" | "replace-key" | "rotate" => operate::USAGE,
         "restore" => restore::USAGE,
         "take-away" => take_away::USAGE,
         "secret" => SECRET,

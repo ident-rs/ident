@@ -73,6 +73,7 @@ impl Held for Provider {
             | ProviderKey::Groups
             | ProviderKey::Regroup
             | ProviderKey::Hidden
+            | ProviderKey::Purges
             | ProviderKey::Turned
             | ProviderKey::Log(_)
             | ProviderKey::LogHead => true,
@@ -204,6 +205,7 @@ mod tests {
             ProviderKey::Groups,
             ProviderKey::Regroup,
             ProviderKey::Hidden,
+            ProviderKey::Purges,
             ProviderKey::Turned,
             ProviderKey::Log(7),
             ProviderKey::LogHead,

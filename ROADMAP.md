@@ -14,8 +14,6 @@ A change that finishes an item deletes it here.
 
 In no order.
 
-- **Followups.** A clean-up that is lost after a day is carried out later.
-- **DNS check.** A command checks the DNS records of the mail domain.
 - **Accessibility.** Every page is usable by keyboard and screen reader.
 - **LDAP and RADIUS.** Through a helper that runs beside the applications.
 - **First proof in Lean.** Of one property of the code that accepts tokens or sessions.

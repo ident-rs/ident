@@ -8,7 +8,7 @@ use sha2::{Digest as _, Sha256};
 use crate::backup::{ACCOUNT, DIRECTORY, END, PASSKEYS, PROVIDER, ROW, TITLE};
 use crate::{
     Address, BackupMac, ProviderKey, RingEntry, RingKey, SecretKind, applications, audit,
-    backup_key, client, groups, ring, services, untold,
+    backup_key, client, followup, groups, ring, services, untold,
 };
 
 #[non_exhaustive]
@@ -343,6 +343,7 @@ fn kind(line: &Line, made: &BTreeSet<Vec<u8>>) -> Option<Option<u32>> {
             ProviderKey::Groups => groups::is_names(bytes),
             ProviderKey::Regroup => groups::is_moving(bytes),
             ProviderKey::Hidden => services::is_hidden(bytes),
+            ProviderKey::Purges => followup::is_purges(bytes),
             ProviderKey::Log(_) => audit::is_entry(bytes),
             ProviderKey::LogHead => audit::Head::read(bytes).is_some(),
         };

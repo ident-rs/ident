@@ -424,6 +424,7 @@ fn a_change_of_the_provider_under_the_walk_fails_the_run() -> Check {
         (903, ProviderKey::Applications),
         (904, ProviderKey::Groups),
         (905, ProviderKey::Regroup),
+        (906, ProviderKey::Purges),
     ] {
         let hook = move |store: &mut MemStore<ProviderKey, Vec<u8>>| {
             let effect = Effect::created(&mut seeded(seed), key, vec![1], None);
